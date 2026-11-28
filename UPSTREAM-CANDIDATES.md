@@ -360,6 +360,13 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Expect pushback: a proxy on another machine (nginx on a server, say) no longer passes on its caller's address, so the bridge sees the proxy. The event API stays closed through it, as before, since its callers were never this computer or the tailnet.
 - Test first: `test_another_machine_cannot_claim_to_be_here_or_on_the_tailnet` was written first and seen failing.
 
+### 26. uv's cache found where uv keeps it on Windows — fork "Find uv's cache where uv keeps it on Windows"
+
+- What: the suite's guard on writes under the owner's home (`tests/conftest.py`) opens uv's cache where uv itself keeps it: `%LOCALAPPDATA%\uv\cache` on Windows, the XDG cache folder elsewhere, or `UV_CACHE_DIR`. It took `~/.cache/uv` everywhere, so on Windows every test also set `UV_CACHE_DIR` to a folder uv never uses.
+- Why upstream would want it: on Windows, a run that adds a package with `uv run --with` (pytest-xdist, say) passes every test and still exits 1. Python compiles the added package inside uv's cache, the guard refuses that write at collection, and `pytest_sessionfinish` fails the run.
+- Expect pushback: it repeats uv's own rule for where its cache is. The test compares it with `uv cache dir`, so a change in uv shows up.
+- Test first: `test_uv_s_cache_is_open_where_uv_itself_keeps_it` was written first and seen failing.
+
 ## Not for upstream
 
 - The owner's setup around the fork (Windows service scripts, the server proxy, its values and working notes), kept in a private repository: specific to that setup.
