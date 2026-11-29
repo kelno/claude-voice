@@ -433,6 +433,17 @@ READ_START = 300
 # A finished turn's last message, a report most often, comes back whole up to this length, from a
 # read as from a wait, even past the read's page (owner, 2026-11-12).
 FINAL_CHARS = 12_000
+# A question's result shows the unread messages the session wrote before the question (ledger F250):
+# this many at most, the newest, and says where the older ones are.
+EARLIER_KEPT = 10
+EARLIER_LEFT = (
+    "{count} older messages the session wrote before your question aren't shown: "
+    "read_session_output(after={after}) reads them."
+)
+EARLIER_CUT = (
+    "The last message before your question is cut at 12,000 characters: "
+    "read_session_output(turn={index}) pages through it."
+)
 # A relayed message in a read: the relay knows what it sent, and a long one took the page from the
 # reply (seen live, 2026-11-12).
 RELAYED_STUB = "[relayed message] "
@@ -2389,6 +2400,47 @@ def build_server(
     def read_from(sid: str, mark: dict[str, Any], d: dict[str, Any]) -> int:
         """Where a followed session's unread turns start: following.read_from."""
         return following.read_from(all_turns(sid, str(d.get("cwd") or mark.get("cwd"))), mark)
+
+    def unread_rest(d: dict[str, Any], mark: dict[str, Any] | None, before: int, asked_at: int) -> list[dict[str, Any]]:
+        """The session's messages the relay hasn't read that came before its question, which landed
+        at `asked_at` (`before` when it isn't in view), by the relay's mark as it stood before
+        the question (`mark`): the question's result moves the read mark past them, so it shows them
+        (ledger F250). From where a wait would read (following.read_from): after a send the relay
+        is still following, its reply and the rest of the turn it last read; otherwise, only that
+        rest, up to any other message."""
+        if mark is None:
+            return []
+        followed = following.stance(mark) == "followed" and mark.get("sent") is not None
+        start = read_from(str(d.get("sessionId")), mark if followed else {"seen": mark["seen"], "sent": before - 1}, d)
+        # RULE: a question shows the unread rest of the turn the relay last read
+        return [t for t in numbered_turns(d) if t["role"] == "assistant" and start < t["index"] < asked_at]
+
+    def shown_before(rest: list[dict[str, Any]], max_chars: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """What a question's result shows of the unread rest before it (unread_rest), and the fields
+        that say so. The newest EARLIER_KEPT messages: Claude Code holds a message to a busy session
+        until its turn ends, so the last one is that turn's final words, kept whole up to FINAL_CHARS
+        like a reply, the others cut to max_chars like any turn; the older ones are counted, with
+        where to read them."""
+        if not rest:
+            return [], {}
+        # RULE: a question's result keeps only the newest unread turns and says where the rest is
+        kept, left = rest[-EARLIER_KEPT:], rest[:-EARLIER_KEPT]
+        notes = []
+        # RULE: the unread turn's final words come whole in a question's result
+        for t in kept[:-1]:
+            t["text"] = transcripts.clip(t["text"], max(max_chars, 20))
+        last = kept[-1]
+        if len(last["text"]) > FINAL_CHARS:
+            last["text"] = transcripts.clip(last["text"], FINAL_CHARS)
+            notes.append(EARLIER_CUT.format(index=last["index"]))
+        if left:
+            notes.insert(0, EARLIER_LEFT.format(count=len(left), after=left[0]["index"] - 1))
+        fields: dict[str, Any] = {"before_question": len(kept)}
+        if left:
+            fields["earlier_left"] = len(left)
+        if notes:
+            fields["earlier_note"] = " ".join(notes)
+        return kept, fields
 
     def follow_state(sid: str, mark: dict[str, Any], d: dict[str, Any]) -> tuple[str, str | None]:
         """Where a followed, running session stands, and its latest message: following.follow_state."""
@@ -5082,7 +5134,8 @@ def build_server(
         (the conversation now lives in moved_to; nothing sent), or "needs_choice" (it waits for its
         user to pick one of question.options). A session Claude Code closed on its own, a parked
         one a PC shutdown closed, or one whose relay channel was lost, is resumed first; resumed
-        says so."""
+        says so; turns may start with messages it wrote before your question that you hadn't read
+        (before_question counts them), not part of the answer, though the owner hears them too."""
         began = asyncio.get_running_loop().time()  # a resume and the delivery count toward the wait
         target, resumed = await find_live_or_wake(session)
         woke = {"resumed": resumed} if resumed else {}
@@ -5103,11 +5156,13 @@ def build_server(
             woke = {"resumed": out["restarted"]}
             target = find_live(str(target["sessionId"]))  # its new process
 
+        ensure_handle()
+        mark = mine().get(str(target["sessionId"]))
+        was = dict(mark) if mark else None  # as it stood before the question: follow_sent moves it
         # Followed from here, as after a send, so a wait or a news line made while the question
         # waits sees the session working; the question's own result then moves the read mark.
-        # RULE: a question follows its session from its delivery
         probe = message.strip()[:80]
-        ensure_handle()
+        # RULE: a question follows its session from its delivery
         follow_sent(target, before - 1, probe)
         relays.save()
         target, status, blocked = await await_reply(target, before, was_busy, probe, wait_seconds, began)
@@ -5116,6 +5171,10 @@ def build_server(
             unfollow_sent(target, before - 1)
         fresh = numbered_turns(target, origins=True)[before:] if status != "session_ended" else []
         new, start = _reply_turns(fresh, probe, before, status, was_busy)
+        # Up to the question where it landed: a busy session may write the rest of its turn first.
+        earlier, before_note = shown_before(
+            unread_rest(target, was, before, start if start >= before else before), max_chars
+        )
         final = reply_is_final(status, new)
         reply = reply_of(new, max_chars, final)
         return {
@@ -5124,7 +5183,8 @@ def build_server(
             "session_ended": status == "session_ended",
             **reply,
             "reply_final": final,
-            "turns": new,
+            "turns": [*earlier, *new],
+            **before_note,
             "next_after": new[-1]["index"] if new else start,
             **({"question": blocked["question"]} if status == "needs_choice" and blocked else {}),
             **typed,

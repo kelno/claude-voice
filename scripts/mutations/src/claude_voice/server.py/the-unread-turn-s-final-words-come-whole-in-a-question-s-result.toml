@@ -1,0 +1,5 @@
+[[rule]]
+name = "the unread turn's final words come whole in a question's result"
+file = "src/claude_voice/server.py"
+find = 'for t in kept\[:-1\]:$'
+replace = 'for t in kept:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a question's result keeps only the newest unread turns and says where the rest is"
+file = "src/claude_voice/server.py"
+find = 'kept, left = rest\[-EARLIER_KEPT:\], rest\[:-EARLIER_KEPT\]$'
+replace = 'kept, left = rest, []'

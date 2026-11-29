@@ -1,0 +1,5 @@
+[[rule]]
+name = "a question shows the unread rest of the turn the relay last read"
+file = "src/claude_voice/server.py"
+find = 'return \[t for t in numbered_turns\(d\) if t\["role"\] == "assistant" and start < t\["index"\] < asked_at\]'
+replace = 'return list()'

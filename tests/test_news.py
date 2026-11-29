@@ -696,6 +696,148 @@ async def test_a_reply_written_between_the_relay_s_last_read_and_its_next_send_i
     assert out["reply"] == "The draft is done."
 
 
+async def test_a_question_shows_the_unread_rest_of_the_turn_the_relay_last_read(served):
+    # As for a message (ledger F250), but asked: the question's result moved the read mark to its
+    # reply, past the full proposal the relay had never seen, which no later read showed.
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "I'm writing it now."))
+        await call(c, "wait_for_session")
+        desk.transcript.append(turn("assistant", "Here is the full proposal."))
+        desk.set("busy")
+        asking = asyncio.create_task(call(c, "ask_active_session", session="billing-ab", message="Is it done?"))
+        deadline = asyncio.get_running_loop().time() + 10
+        while not any("Is it done?" in str(t.message["content"]) for t in desk.transcript):
+            assert asyncio.get_running_loop().time() < deadline, "the question never landed"
+            await asyncio.sleep(0.01)
+        desk.transcript.append(turn("assistant", "Yes, it is done."))
+        desk.set("idle")
+        asked = await asking
+        after = await call(c, "wait_for_session")
+    assert [t["text"] for t in asked["turns"]] == ["Here is the full proposal.", "Yes, it is done."]
+    assert asked["reply"] == "Yes, it is done." and asked["reply_final"] is True
+    assert after["status"] == "nothing_to_wait_for"
+
+
+async def ask_and_answer(c, desk, question, answer, before_question=()):
+    """Ask a busy session, and once the question lands, put `before_question` just ahead of it, as
+    Claude Code does when it holds a message until the turn running ends; then answer it."""
+    desk.set("busy")
+    asking = asyncio.create_task(call(c, "ask_active_session", session="billing-ab", message=question))
+    deadline = asyncio.get_running_loop().time() + 10
+    while not any(question in str(t.message["content"]) for t in desk.transcript):
+        assert asyncio.get_running_loop().time() < deadline, "the question never landed"
+        await asyncio.sleep(0.01)
+    at = next(i for i, t in enumerate(desk.transcript) if question in str(t.message["content"]))
+    desk.transcript[at:at] = [turn("assistant", text) for text in before_question]
+    desk.transcript.append(turn("assistant", answer))
+    desk.set("idle")
+    return await asking
+
+
+async def test_a_question_shows_the_unread_rest_after_a_send_made_while_it_was_unread(served):
+    # The relay sent again while the rest of the turn was unread: a wait shows that rest, and so
+    # does a question (the branch's review, 2026-11-30).
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "I'm writing it now."))
+        await call(c, "wait_for_session")
+        desk.transcript.append(turn("assistant", "Here is the full proposal."))
+        await call(c, "message_active_session", session="billing-ab", message="Your turn ended mid-way.")
+        desk.transcript.append(turn("assistant", "The draft is done."))
+        asked = await ask_and_answer(c, desk, "Is it sent?", "Not yet.")
+        after = await call(c, "wait_for_session")
+    assert [t["text"] for t in asked["turns"]] == ["Here is the full proposal.", "The draft is done.", "Not yet."]
+    assert after["status"] == "nothing_to_wait_for"
+
+
+async def test_a_question_shows_the_reply_to_a_message_the_relay_never_waited_on(served):
+    # Sent, then asked something else at once, as a relay does by voice: the first reply was never read.
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+        desk.transcript.append(turn("assistant", "Export done, 3 errors."))
+        asked = await ask_and_answer(c, desk, "Is the draft sent?", "Yes, sent.")
+    assert [t["text"] for t in asked["turns"]] == ["Export done, 3 errors.", "Yes, sent."]
+    assert asked["before_question"] == 1  # the first turn shown came before the question
+
+
+async def test_the_unread_turn_s_final_words_come_whole_in_a_question_s_result(served):
+    # The rest the relay hadn't read is most often the turn's full report (ledger F250): cut to
+    # max_chars and then marked read, its body was lost (the branch's second review, 2026-11-30).
+    url, desk = served
+    http, client = conversation(url)
+    proposal = "The full proposal: " + "word " * 600
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "I'm writing it now."))
+        await call(c, "wait_for_session")
+        desk.transcript.append(turn("assistant", proposal))
+        asked = await ask_and_answer(c, desk, "Is it done?", "Yes, it is done.")
+    assert asked["turns"][0]["text"] == proposal
+
+
+async def test_a_question_s_result_keeps_only_the_newest_unread_turns_and_says_where_the_rest_is(served):
+    # A turn often writes dozens of messages between its tool calls: all of them in one result
+    # flooded the voice relay (the branch's second review, 2026-11-30).
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+        for i in range(25):
+            desk.transcript.append(turn("assistant", f"step {i}"))
+        asked = await ask_and_answer(c, desk, "Is the draft sent?", "Yes, sent.")
+    shown = [t["text"] for t in asked["turns"]]
+    assert shown == [f"step {i}" for i in range(15, 25)] + ["Yes, sent."]
+    assert asked["before_question"] == 10
+    assert asked["earlier_left"] == 15 and "read_session_output" in asked["earlier_note"]
+
+
+async def test_a_question_shows_what_a_busy_session_wrote_before_the_question_landed(served):
+    # Claude Code holds a message to a busy session until its turn ends: the rest of that turn lands
+    # between the relay's look and its question.
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "I'm writing it now."))
+        await call(c, "wait_for_session")
+        asked = await ask_and_answer(
+            c, desk, "Is it done?", "Yes, it is done.", before_question=["Here is the full proposal."]
+        )
+        after = await call(c, "wait_for_session")
+    assert [t["text"] for t in asked["turns"]] == ["Here is the full proposal.", "Yes, it is done."]
+    assert after["status"] == "nothing_to_wait_for"
+
+
+async def test_a_question_leaves_turns_another_message_started_unshown(served):
+    # Only the rest of the turn the relay was reading is the relay's: what the owner then asked the
+    # session at the PC, and its answer, are not.
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "Here is the draft."))
+        await call(c, "wait_for_session")
+        desk.transcript.append(turn("user", "Rename the branch."))  # the owner, at the PC
+        desk.transcript.append(turn("assistant", "Branch renamed."))
+        desk.set("busy")
+        asking = asyncio.create_task(call(c, "ask_active_session", session="billing-ab", message="Is it sent?"))
+        deadline = asyncio.get_running_loop().time() + 10
+        while not any("Is it sent?" in str(t.message["content"]) for t in desk.transcript):
+            assert asyncio.get_running_loop().time() < deadline, "the question never landed"
+            await asyncio.sleep(0.01)
+        desk.transcript.append(turn("assistant", "Not yet."))
+        desk.set("idle")
+        asked = await asking
+    assert [t["text"] for t in asked["turns"]] == ["Not yet."]
+
+
 async def test_turns_after_the_relay_s_last_read_that_another_message_started_stay_unshown(served):
     # Only the rest of the turn the relay was reading is unread news: what the owner, or another
     # relay, then asked the session at the PC and got answered is theirs, not the relay's.
