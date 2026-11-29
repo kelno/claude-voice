@@ -97,6 +97,7 @@ from . import (
     sign_in,
     software,
     stalled,
+    start_blocked,
     tailnet,
     titles,
     transcripts,
@@ -3131,27 +3132,31 @@ def build_server(
         if start_in is not None and start_in not in config.LAUNCHES:
             raise ToolError(f"start_in is one of: {', '.join(config.LAUNCHES)}")
         how, started_in, where_note = how_to_start(str(path), wanted, start_in, remote_control)
+        since = time.time()
         try:
             given = {k: v for k, v in options.items() if v is not None}
             printed = await start_background(str(path), wanted, **given, **how) or ""
         except Exception as exc:
             raise ToolError(f"Claude Code could not start a session: {exc}") from None
-        return await once_listed(path, lambda d: d.get("name") == wanted, wanted, printed, started_in, where_note)
+        named = lambda d: d.get("name") == wanted  # noqa: E731
+        return await once_listed(path, named, wanted, printed, since, started_in, where_note)
 
     async def wake_listed(path: Path, session_id: str) -> dict[str, Any]:
         """Continue a former background session in place and wait until it is listed. It runs with
         the options and name Claude Code saved for it, so it is found by its id."""
+        since = time.time()
         try:
             printed = await wake_background(str(path), session_id) or ""
         except Exception as exc:
             raise ToolError(f"Claude Code could not start a session: {exc}") from None
-        return await once_listed(path, lambda d: d.get("sessionId") == session_id, session_id, printed)
+        return await once_listed(path, lambda d: d.get("sessionId") == session_id, session_id, printed, since)
 
     async def once_listed(
         path: Path,
         match: Callable[[dict[str, Any]], bool],
         wanted: str,
         printed: str,
+        since: float,
         started_in: str = "background",
         where_note: str | None = None,
     ) -> dict[str, Any]:
@@ -3177,6 +3182,11 @@ def build_server(
                     **({"note": where_note} if where_note else {}),
                     **({"claude_code_note": " ".join(notes)} if notes else {}),
                 }
+            # RULE: a session waiting at a prompt before it starts is reported at once, with the prompt
+            at_prompt = start_blocked.waiting_at_start(jobs_dir, str(path), match, since)
+            if at_prompt:
+                store.record_started(str(at_prompt.get("sessionId")), str(at_prompt.get("name") or wanted), str(path))
+                raise ToolError(start_blocked.refusal(wanted, at_prompt))
             await asyncio.sleep(0.2)
         raise ToolError(f"{wanted} was started but did not appear among the running sessions")
 

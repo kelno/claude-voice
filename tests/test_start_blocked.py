@@ -1,0 +1,47 @@
+"""A started session that waits at a Claude Code prompt before it runs is reported at once."""
+
+import json
+import time
+
+from fakes import FakeClaude
+from mcp.client import Client
+
+from claude_voice.server import build_server
+from claude_voice.sessions import SessionManager
+from claude_voice.store import Store
+
+NEEDS = "approve 1 new project MCP server (vam) — attach to respond"
+
+
+def blocked_starter(jobs):
+    """Stands in for `claude --bg` in a folder whose new .mcp.json server isn't approved yet:
+    Claude Code writes the job record, blocked, and no live-session file."""
+
+    async def start(cwd, name, **how):
+        record = {"state": "blocked", "needs": NEEDS, "sessionId": "abcd1234-0000", "daemonShort": "abcd1234"}
+        (jobs / "abcd1234").mkdir()
+        (jobs / "abcd1234" / "state.json").write_text(json.dumps({**record, "name": name, "cwd": cwd}))
+
+    return start
+
+
+async def test_a_session_waiting_at_a_prompt_before_it_starts_is_reported_at_once_with_the_prompt(tmp_path):
+    root, live, jobs = tmp_path / "home", tmp_path / "live", tmp_path / "jobs"
+    for d in (root / "vam", live, jobs):
+        d.mkdir(parents=True)
+    m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
+    server = build_server(
+        m,
+        conversations=lambda **k: [],
+        live_dir=live,
+        jobs_dir=jobs,
+        start_background=blocked_starter(jobs),
+        start_seconds=10.0,
+        find_program=lambda n: None,
+    )
+    began = time.monotonic()
+    async with Client(server) as c:
+        bad = await c.call_tool("start_active_session", {"folder": "vam", "name": "scene"})
+    assert time.monotonic() - began < 5.0  # not the whole start wait
+    text = bad.content[0].text
+    assert bad.is_error and NEEDS in text and "`claude attach abcd1234`" in text
