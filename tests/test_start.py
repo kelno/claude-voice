@@ -600,6 +600,29 @@ async def test_a_session_can_be_started_on_a_chosen_model_and_effort(tmp_path, w
     assert "first reply" in out["note"] and "first reply" not in plain.get("note", "")
 
 
+class ChromeStarter(Starter):
+    async def __call__(self, cwd, name, chrome=None, **how):
+        self.chrome = chrome
+        await super().__call__(cwd, name)
+
+
+async def test_a_session_can_be_started_with_the_chrome_tools(tmp_path, world):
+    """A browser job (logging in to sites in the owner's Chrome) needs Claude in Chrome (F54)."""
+    starter = ChromeStarter(world[1])
+    async with Client(bridge(tmp_path, world, starter)) as c:
+        await c.call_tool("start_active_session", {"folder": "billing", "chrome": True})
+        with_chrome = starter.chrome
+        await c.call_tool("start_active_session", {"folder": "billing"})
+    assert with_chrome is True and starter.chrome is None  # left out, Claude Code's own setting decides
+
+
+def test_the_background_start_turns_chrome_on_when_asked():
+    from claude_voice.transcripts import background_command
+
+    assert "--chrome" in background_command("claude", "x", chrome=True)
+    assert "--chrome" not in background_command("claude", "x")
+
+
 @pytest.mark.parametrize(("field", "value"), [("model", "opus; rm -rf /"), ("model", ""), ("effort", "extreme")])
 async def test_only_a_well_formed_model_name_and_a_known_effort_reach_claude_code(tmp_path, world, field, value):
     starter = ModelStarter(world[1])

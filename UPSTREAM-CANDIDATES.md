@@ -143,6 +143,12 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Why: Claude Code's own default follows the account (Fable on the owner's), while the owner wants Opus for everyday work.
 - Expect pushback: a hard-coded model; upstream would more likely take it as a setting (an env variable, unset by default).
 
+### 6q'. Claude in Chrome for a started session — fork "Let a started session have the Claude in Chrome tools"
+
+- What: `start_active_session` takes `chrome`; true adds `--chrome` to the command, in the background as in a window. Tests: `tests/test_start.py`.
+- Why: a session the bridge starts otherwise has no browser tools unless the user turned on Claude Code's Chrome default, so a voice request for a job in the browser can't be handed to a new session.
+- Expect pushback: little; it is one optional flag. Upstream's test-first rule: the two tests fail without the change.
+
 ### 6r. "Remote Control" instead of "background" in the session tools — fork "Present the bridge's sessions as on Remote Control, not background"
 
 - What: titles and descriptions of the start, resume and stop tools say the sessions are on Remote Control, not "background"; kept by `tests/test_surface.py`.

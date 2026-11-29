@@ -3086,6 +3086,13 @@ def build_server(
             Field(description=CREATE_FOLDER_PARAM),
         ] = False,
         owner_chose: Annotated[bool, Field(description=START_OWNER_CHOSE_PARAM)] = False,
+        chrome: Annotated[
+            bool,
+            Field(
+                description="True gives it the Claude in Chrome tools, in the owner's own Chrome; "
+                "left out, Claude Code's setting decides."
+            ),
+        ] = False,
     ) -> dict[str, Any]:
         """Start new work: a session in a folder, on Remote Control on phone and PC.
         It is listed at once, so ask_active_session reaches it, and has no window unless the
@@ -3113,7 +3120,9 @@ def build_server(
                 "folder_created": folder_created,
                 **app_links.field(app_url(same.get("bridgeSessionId"))),
             }
-        out = await start_listed(path, name, start_in, remote_control, model=model or DEFAULT_MODEL, effort=effort)
+        out = await start_listed(
+            path, name, start_in, remote_control, model=model or DEFAULT_MODEL, effort=effort, chrome=chrome or None
+        )
         remote = start_settings.get()["remote_control"] if remote_control is None else remote_control
         out = await with_link(out, expected=bool(remote))
         # Claude Code accepts any model name at start and refuses an unknown one only
