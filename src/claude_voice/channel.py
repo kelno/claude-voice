@@ -88,6 +88,12 @@ def connect_once(link: Path, write: Callable[[Message], None], pid: int) -> None
     """One connection to the hub: say who this is, then carry messages until it ends."""
     info = json.loads(link.expanduser().read_text(encoding="utf-8"))
     with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=5) as sock:
+        # Dialling a port nothing listens on, again and again while the bridge is away, ends when
+        # the PC hands that same port to the channel's own end: TCP then connects the socket to
+        # itself, and the channel would read its own hello forever (seen 2026-11-29, ledger F271).
+        # RULE: a channel that reaches itself drops the connection and tries again
+        if sock.getsockname() == sock.getpeername():
+            raise ConnectionRefusedError("connected to itself: no hub on that port")
         sock.settimeout(None)
         stream = sock.makefile("rwb")
 

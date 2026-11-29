@@ -10,6 +10,8 @@ import asyncio
 import json
 import threading
 
+import pytest
+
 from claude_voice import channel
 from claude_voice.channel_hub import ChannelHub
 
@@ -88,3 +90,36 @@ async def test_a_message_reaches_the_session_through_the_bridges_hub(tmp_path):
         await asyncio.to_thread(worker.join, 5)
     assert out["delivered"] is True and out["path"] == "channel"
     assert [e["params"]["content"] for e in events] == ["Hi from the relay"]
+
+
+def test_a_channel_that_reaches_itself_drops_the_connection_and_tries_again(monkeypatch, tmp_path):
+    # Seen 2026-11-29 (ledger F271): while the bridge was away, a channel dialled the hub's old
+    # port every two seconds until the PC gave it that same port as its own, and TCP connected
+    # the socket to itself. It then read its own hello forever and never reached the new hub.
+    link = tmp_path / "channel.json"
+    link.write_text(json.dumps({"port": 56192, "secret": "s"}))
+
+    class Itself:
+        sent = b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def getsockname(self):
+            return ("127.0.0.1", 56192)
+
+        def getpeername(self):
+            return ("127.0.0.1", 56192)
+
+        def settimeout(self, value):
+            pass
+
+        def makefile(self, mode):
+            raise AssertionError("a connection to itself is not used")
+
+    monkeypatch.setattr(channel.socket, "create_connection", lambda address, timeout: Itself())
+    with pytest.raises(OSError):
+        channel.connect_once(link, write=lambda m: None, pid=1)

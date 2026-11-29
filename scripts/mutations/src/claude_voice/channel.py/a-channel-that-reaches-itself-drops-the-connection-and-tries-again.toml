@@ -1,0 +1,5 @@
+[[rule]]
+name = "a channel that reaches itself drops the connection and tries again"
+file = "src/claude_voice/channel.py"
+find = 'if sock\.getsockname\(\) == sock\.getpeername\(\):$'
+replace = 'if False:'
