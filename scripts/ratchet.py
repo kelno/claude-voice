@@ -75,6 +75,7 @@ LAYERS = {
             "folder_access",
             "channel",
             "channel_hub",
+            "channel_lost",
             "relay_notes",
             "wake_at_start",
             "window_settings",

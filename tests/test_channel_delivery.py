@@ -203,3 +203,86 @@ def test_the_channel_counts_as_set_up_once_its_plugin_is_installed(tmp_path):
     assert transcripts.channel_installed(record) is True
     record.write_text(json.dumps({"version": 2, "plugins": {}}))
     assert transcripts.channel_installed(record) is False
+
+
+def lost_channel_bridge(world, hub, status="idle", kind="bg"):
+    """A session started with the channel, whose channel never connects until the bridge
+    restarts it in place: stopping takes it off the live list, waking puts it back."""
+    tmp_path, root, live = world
+    record = live / f"{PID}.json"
+    row = json.loads(record.read_text()) | {"kind": kind, "status": status}
+    record.write_text(json.dumps(row))
+    done = []
+
+    async def stop(sid):
+        done.append(("stop", sid))
+        record.unlink()
+
+    async def wake(cwd, sid):
+        done.append(("wake", sid))
+        record.write_text(json.dumps(row | {"status": "idle"}))
+        hub.answer = {"delivered": True, "detail": "", "path": "channel"}
+        return ""
+
+    m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
+    srv = build_server(
+        m,
+        conversations=lambda directory=None, limit=None: [],
+        live_dir=live,
+        deliver=Courier(),
+        channels=hub,
+        read_transcript=lambda sid, directory: [],
+        poll_seconds=0.01,
+        projects_dir=tmp_path / "projects",
+        stop_background=stop,
+        wake_background=wake,
+    )
+    return srv, done
+
+
+async def test_a_session_whose_channel_was_lost_is_restarted_in_place_and_gets_the_message(world, monkeypatch):
+    # Seen 2026-11-29 (ledger F271): a parked session's channel was lost while the bridge was away,
+    # and every message to it failed, saying the owner had opened it, until the owner stopped it.
+    from claude_voice import channel_hub, server
+
+    monkeypatch.setattr(channel_hub, "started_with_channel", lambda pid: True)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_SECONDS", 0.05)
+    hub = Hub(None)
+    srv, done = lost_channel_bridge(world, hub)
+    async with Client(srv) as c:
+        out = (
+            await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+        ).structured_content
+    assert done == [("stop", "sid-1"), ("wake", "sid-1")]
+    assert out["delivered"] is True and "relay channel" in out["resumed"]
+    assert hub.handed[-1][1].startswith("hello")
+
+
+async def test_a_working_session_whose_channel_was_lost_is_not_restarted_mid_turn(world, monkeypatch):
+    from claude_voice import channel_hub, server
+
+    monkeypatch.setattr(channel_hub, "started_with_channel", lambda pid: True)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_SECONDS", 0.05)
+    srv, done = lost_channel_bridge(world, Hub(None), status="busy")
+    async with Client(srv) as c:
+        result = await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+    said = result.content[0].text
+    assert result.is_error and done == []
+    assert "lost its relay channel" in said and "idle" in said
+    assert "opened them" not in said  # the bridge started it: not the owner's to type to
+
+
+async def test_only_a_background_session_is_restarted_for_its_channel(world, monkeypatch):
+    from claude_voice import channel_hub, server
+
+    monkeypatch.setattr(channel_hub, "started_with_channel", lambda pid: True)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_SECONDS", 0.05)
+    srv, done = lost_channel_bridge(world, Hub(None), kind="interactive")
+    async with Client(srv) as c:
+        result = await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+    said = result.content[0].text
+    assert result.is_error and done == []
+    assert "lost its relay channel" in said and "window" in said

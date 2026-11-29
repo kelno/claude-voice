@@ -1,0 +1,5 @@
+[[rule]]
+name = "only a background session is restarted for its channel"
+file = "src/claude_voice/channel_lost.py"
+find = 'if target\.get\("kind"\) != "bg":$'
+replace = 'if False:'

@@ -1,0 +1,54 @@
+"""A session the bridge started with the relay channel, whose channel is gone: restarted in place.
+
+Seen 2026-11-29 (ledger F271): a parked session's channel stopped reaching the hub while the
+bridge was away, and every message to it failed with the error for a session the owner opened
+themselves, though the bridge had started it. A wake keeps the session's own flags, --channels
+among them, so a restart in place brings a fresh channel, with the conversation, name and Remote
+Control kept, as for a session that came back without its claude.ai connectors.
+
+The fork's own; it lives apart from upstream's files so a merge from upstream doesn't meet it there.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+# What the result's "resumed" says after a restart.
+RESTARTED = "its relay channel was lost; the bridge restarted it in place first, its conversation kept"
+MID_TURN = (
+    "'{name}' lost its relay channel, so the bridge can't write into it now. It is working, and the bridge"
+    " doesn't restart a session mid-turn: send again once it is idle, and the bridge restarts it in place"
+    " first, its conversation kept."
+)
+IN_A_WINDOW = (
+    "'{name}' lost its relay channel, so the bridge can't write into it. It runs in a window, which the"
+    " bridge can't restart: the owner types to it there, or closes it and attach_conversation brings it"
+    " back with its conversation."
+)
+FAILED = (
+    "'{name}' lost its relay channel, and restarting it in place failed: {why}. stop_active_session with"
+    " now=true, then attach_conversation, brings it back with its conversation."
+)
+
+
+async def restart(
+    target: dict[str, Any],
+    at_rest: Callable[[dict[str, Any]], bool],
+    restart_in_place: Callable[[dict[str, Any]], Awaitable[None]],
+    find: Callable[[str], dict[str, Any]],
+) -> tuple[dict[str, Any] | None, str]:
+    """Restart `target` in place to get its channel back: the session as it runs again, or None
+    with why not."""
+    name = str(target.get("name"))
+    # RULE: only a background session is restarted for its channel
+    if target.get("kind") != "bg":
+        return None, IN_A_WINDOW.format(name=name)
+    # RULE: a working session whose channel was lost is not restarted mid turn
+    if not at_rest(target):
+        return None, MID_TURN.format(name=name)
+    try:
+        await restart_in_place(target)
+        return find(str(target.get("sessionId"))), ""
+    except Exception as exc:  # the relay hears why, whatever it was
+        return None, FAILED.format(name=name, why=str(exc) or type(exc).__name__)

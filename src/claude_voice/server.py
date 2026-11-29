@@ -51,6 +51,7 @@ from . import (
     calllog,
     channel,
     channel_hub,
+    channel_lost,
     config,
     confirm,
     confirm_page,
@@ -4530,25 +4531,45 @@ def build_server(
         upstream's way, still sends by courier.
 
         A session started with the channel is waited for until it connects, for a message sent
-        right after a start or a resume. A message the channel took but never confirmed is
-        reported, not sent again: it may already be in the session."""
+        right after a start or a resume; one whose channel never comes is restarted in place
+        (channel_lost.py), its result's "restarted" saying so. A message the channel took but
+        never confirmed is reported, not sent again: it may already be in the session."""
         if channels is None:
             return {**await deliver(address(target), text), "path": "courier"}
-        sid, pid = str(target.get("sessionId")), int(target.get("pid") or 0)
-        # RULE: a session with a connected channel gets the message through it, not the courier
-        out = await channels.deliver(sid, text)
-        # RULE: a session started with the channel is waited for until it connects
-        if out is None and pid and channel_hub.started_with_channel(pid):
-            for _ in range(int(CHANNEL_CONNECT_SECONDS / CHANNEL_CONNECT_POLL_SECONDS)):
-                await asyncio.sleep(CHANNEL_CONNECT_POLL_SECONDS)
-                if (out := await channels.deliver(sid, text)) is not None:
-                    break
+        out, expected = await through_channel(target, text)
+        # RULE: a session whose channel was lost is restarted in place and gets the message
+        if out is None and expected:
+            again, why = await channel_lost.restart(
+                target, lambda d: session_state(d) == "idle", restart_in_place, find_live
+            )
+            if again is None:
+                log.info("channel lost -> %s, not delivered: %s", target.get("name"), why)
+                return {"delivered": False, "detail": why, "path": None}
+            log.info("channel lost -> %s, restarted in place", target.get("name"))
+            out, _ = await through_channel(again, text)
+            if out is not None:
+                out = {**out, "restarted": channel_lost.RESTARTED}
         # RULE: a session without a channel is not reached by the courier
         if out is None:
             log.info("no channel -> %s, not delivered", target.get("name"))
             return {"delivered": False, "detail": NO_CHANNEL.format(name=target.get("name")), "path": None}
         log.info("channel -> %s %s", target.get("name"), "delivered" if out.get("delivered") else "not delivered")
         return out
+
+    async def through_channel(target: dict[str, Any], text: str) -> tuple[dict[str, Any] | None, bool]:
+        """Hand `text` to the session's channel, waiting for it to connect when the session was
+        started with one: the outcome (None without a channel), and whether a channel was expected."""
+        sid, pid = str(target.get("sessionId")), int(target.get("pid") or 0)
+        # RULE: a session with a connected channel gets the message through it, not the courier
+        out = await channels.deliver(sid, text)
+        expected = out is None and bool(pid) and channel_hub.started_with_channel(pid)
+        # RULE: a session started with the channel is waited for until it connects
+        if expected:
+            for _ in range(int(CHANNEL_CONNECT_SECONDS / CHANNEL_CONNECT_POLL_SECONDS)):
+                await asyncio.sleep(CHANNEL_CONNECT_POLL_SECONDS)
+                if (out := await channels.deliver(sid, text)) is not None:
+                    break
+        return out, expected
 
     async def undelivered(out: dict[str, Any]) -> ToolError:
         """The error for a message that didn't reach its session: without a channel, why; otherwise
@@ -4720,8 +4741,8 @@ def build_server(
         """Send to a session and return at once; wait_for_session then gets the reply.
         Returns once delivered, in a few seconds; use it when your next step doesn't depend on the
         answer, then wait_for_session(after=next_after), or read_session_output(after=next_after)
-        later. A session Claude Code closed on its own, or a parked one a PC shutdown closed, is
-        resumed first; resumed says so."""
+        later. A session Claude Code closed on its own, a parked one a PC shutdown closed, or one
+        whose relay channel was lost, is resumed first; resumed says so."""
         target, resumed = await find_live_or_wake(session)
         woke = {"resumed": resumed} if resumed else {}
         moved = moved_to(target)
@@ -4742,6 +4763,8 @@ def build_server(
             return slow | behind
         if not out.get("delivered"):
             raise await undelivered(out)
+        if out.get("restarted"):
+            woke = {"resumed": out["restarted"]}
         return {
             "session": target["name"],
             "status": "delivered",
@@ -5037,8 +5060,9 @@ def build_server(
         its turn ended; continue with wait_for_session(after=next_after)), "session_ended" (it
         exited meanwhile), "not_received" (the message never reached its conversation), "moved"
         (the conversation now lives in moved_to; nothing sent), or "needs_choice" (it waits for its
-        user to pick one of question.options). A session Claude Code closed on its own, or a parked
-        one a PC shutdown closed, is resumed first; resumed says so."""
+        user to pick one of question.options). A session Claude Code closed on its own, a parked
+        one a PC shutdown closed, or one whose relay channel was lost, is resumed first; resumed
+        says so."""
         began = asyncio.get_running_loop().time()  # a resume and the delivery count toward the wait
         target, resumed = await find_live_or_wake(session)
         woke = {"resumed": resumed} if resumed else {}
@@ -5055,6 +5079,9 @@ def build_server(
         out = await send_into(target, relayed(message, await relay_note(waits=True)))
         if not out.get("delivered"):
             raise await undelivered(out)
+        if out.get("restarted"):
+            woke = {"resumed": out["restarted"]}
+            target = find_live(str(target["sessionId"]))  # its new process
 
         # Followed from here, as after a send, so a wait or a news line made while the question
         # waits sees the session working; the question's own result then moves the read mark.

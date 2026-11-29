@@ -1,0 +1,5 @@
+[[rule]]
+name = "a working session whose channel was lost is not restarted mid turn"
+file = "src/claude_voice/channel_lost.py"
+find = 'if not at_rest\(target\):$'
+replace = 'if False:'

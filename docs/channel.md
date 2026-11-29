@@ -6,7 +6,7 @@ A session started with the channel is waited for, up to 15 seconds, until its ch
 
 ## How the parts find each other
 
-- The hub (`src/claude_voice/channel_hub.py`) listens on `127.0.0.1`, on a port it picks at each start, and writes that port and a secret made at the same time to `~/.local/state/claude-voice/channel.json`. A channel reads the file, connects, and sends the secret first; a connection without it is refused. A channel reconnects by itself after a bridge restart.
+- The hub (`src/claude_voice/channel_hub.py`) listens on `127.0.0.1`, on a port it picks at each start, and writes that port and a secret made at the same time to `~/.local/state/claude-voice/channel.json`. A channel reads the file, connects, and sends the secret first; a connection without it is refused. A channel reconnects by itself after a bridge restart, dialling every two seconds while the bridge is away; a connection that reached the channel's own end, which TCP makes when the PC hands the channel the very port it dials, is dropped and dialled again. A background session started with the channel whose channel still hasn't connected when a message is sent is restarted in place first (`channel_lost.py`), its conversation, name and Remote Control kept; one mid-turn or in a window is not, and the relay is told why.
 - Which session a channel serves is found from its process: the Claude Code process that started it is one of its parents, and Claude Code's session registry (`~/.claude/sessions/<pid>.json`) names its session.
 - A message counts as delivered once the channel confirms it wrote the event to Claude Code. A message the channel took but never confirmed is reported as not delivered and not sent again, since it may already be in the session.
 
