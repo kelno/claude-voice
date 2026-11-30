@@ -366,6 +366,43 @@ def test_the_updater_on_windows_ends_the_bridge_so_its_launcher_starts_it_again(
     assert ended == [(4242, updater.RESTART_EXIT)]
 
 
+def test_a_restart_with_no_bridge_running_says_so():
+    # Seen 2026-11-30 (F278): the bridge had died and its script had stopped too, so the restart
+    # ended nothing and started nothing, and said nothing about it.
+    ended = []
+    other = [SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(port=9000), pid=7)]
+    with pytest.raises(RuntimeError, match="no bridge listens on port 8811"):
+        updater.restart_running_bridge(8811, connections=lambda: other, end=lambda pid, code: ended.append((pid, code)))
+    assert ended == []
+
+
+def test_a_rollback_on_windows_with_no_bridge_running_still_finishes(install, tmp_path):
+    # A new version that crashes at start leaves nothing listening when the rollback restarts:
+    # the script that runs the bridge starts the old version by itself, and the update's log
+    # must still say how it ended.
+    origin, clone = install
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    listening = [SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(port=8811), pid=4242)]
+    found = iter([listening, []])  # the update's restart finds the bridge; the rollback's, none
+    ended = []
+    log = tmp_path / "update.json"
+    outcome = updater.run(
+        clone,
+        log,
+        install=lambda folder: (True, "installed"),
+        tests=None,
+        restart=lambda: updater.restart_on_windows(
+            8811, connections=lambda: next(found), end=lambda pid, code: ended.append(pid)
+        ),
+        healthy=iter([False, True]).__next__,
+    )
+    assert outcome["result"] == "rolled_back" and git(clone, "rev-parse", "HEAD") == before
+    body = json.loads(log.read_text())
+    assert body["running"] is False and ended == [4242]
+    assert "healthy" in body["steps"][-1]["detail"]
+
+
 def test_the_updater_checks_the_bridge_on_the_address_it_listens_on():
     assert updater.health_host("10.0.0.2") == "10.0.0.2"
     assert updater.health_host("0.0.0.0") == "127.0.0.1" and updater.health_host("::") == "127.0.0.1"

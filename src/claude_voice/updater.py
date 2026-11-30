@@ -392,16 +392,36 @@ def _restart() -> None:
     subprocess.run(["systemctl", "--user", "restart", SERVICE], capture_output=True, timeout=120, check=False)
 
 
+#: A restart asked for by hand that finds no bridge says so rather than return as if it worked,
+#: since a bridge that isn't running may have no script waiting to start it again (2026-11-30, F278).
+NO_BRIDGE = "no bridge listens on port {port}, so nothing was restarted; start the bridge with the script that runs it"
+
+
 def restart_on_windows(
     port: int,
     connections: Callable[[], list[Any]] = lambda: psutil.net_connections(kind="tcp"),
     end: Callable[[int, int], None] = os.kill,
-) -> None:
-    """End the bridge listening on `port` with RESTART_EXIT, for its script to start it again."""
+) -> bool:
+    """End the bridge listening on `port` with RESTART_EXIT, for its script to start it again;
+    False when none listens. The updater goes on to its health check either way: after an update
+    that crashes at start, its rollback finds nothing listening while the script starts the old
+    version by itself."""
     for c in connections():
         if c.status == "LISTEN" and c.laddr and c.laddr.port == port and c.pid:
             end(c.pid, RESTART_EXIT)  # on Windows os.kill ends the process with this exit code
-            return
+            return True
+    return False
+
+
+def restart_running_bridge(
+    port: int,
+    connections: Callable[[], list[Any]] = lambda: psutil.net_connections(kind="tcp"),
+    end: Callable[[int, int], None] = os.kill,
+) -> None:
+    """Restart the bridge by hand (restart_on_windows), saying so when no bridge was running."""
+    # RULE: a restart with no bridge running says so
+    if not restart_on_windows(port, connections, end):
+        raise RuntimeError(NO_BRIDGE.format(port=port))
 
 
 def health_host(host: str) -> str:

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a restart with no bridge running says so"
+file = "src/claude_voice/updater.py"
+find = 'if not restart_on_windows\(port, connections, end\):'
+replace = 'if False:'
