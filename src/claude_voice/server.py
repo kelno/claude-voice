@@ -5134,8 +5134,8 @@ def build_server(
         (the conversation now lives in moved_to; nothing sent), or "needs_choice" (it waits for its
         user to pick one of question.options). A session Claude Code closed on its own, a parked
         one a PC shutdown closed, or one whose relay channel was lost, is resumed first; resumed
-        says so; turns may start with messages it wrote before your question that you hadn't read
-        (before_question counts them), not part of the answer, though the owner hears them too."""
+        says so; its turns may start with messages it wrote before your question that you hadn't
+        read (before_question counts them), which aren't its answer."""
         began = asyncio.get_running_loop().time()  # a resume and the delivery count toward the wait
         target, resumed = await find_live_or_wake(session)
         woke = {"resumed": resumed} if resumed else {}
