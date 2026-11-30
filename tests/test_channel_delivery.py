@@ -90,7 +90,8 @@ async def test_a_session_with_a_connected_channel_gets_the_message_through_it_no
         ).structured_content
     assert out["delivered"] is True
     assert [s for s, _ in hub.handed] == ["sid-1"]
-    assert hub.handed[0][1].startswith("hello\n\n[From the claude-voice bridge")  # the relay note still goes along
+    # the relay note still goes along
+    assert hub.handed[0][1].startswith("hello\n\n[Sent through the claude-voice bridge")
     assert courier.carried == []
 
 

@@ -1398,7 +1398,7 @@ async def test_the_one_line_of_a_relayed_message_starts_with_its_own_words(serve
     # A message relayed through the courier or the channel comes wrapped in a line and a tag that
     # took most of its one line, leaving the relay little of its words to tell it apart.
     url, desk = served
-    note = "[From the claude-voice bridge: this message comes from the relay, ...]"
+    note = "[Sent through the claude-voice bridge by the relay, ...]"
     channel = '<channel source="plugin:relay-channel:claude-voice" via="claude-voice bridge">'
     peer = 'Another Claude session sent a message:\n<cross-session-message from="uds:x" from-name="Relay">'
     desk.transcript.append(turn("user", f"{channel}\nWhich folder?\n\n{note}\n</channel>", "channel"))
