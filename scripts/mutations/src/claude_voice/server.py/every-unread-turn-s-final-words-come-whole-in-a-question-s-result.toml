@@ -1,0 +1,5 @@
+[[rule]]
+name = "every unread turn's final words come whole in a question's result"
+file = "src/claude_voice/server.py"
+find = 'if t\["index"\] not in ends:$'
+replace = 'if True:'

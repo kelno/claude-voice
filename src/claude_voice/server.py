@@ -441,8 +441,7 @@ EARLIER_LEFT = (
     "read_session_output(after={after}) reads them."
 )
 EARLIER_CUT = (
-    "The last message before your question is cut at 12,000 characters: "
-    "read_session_output(turn={index}) pages through it."
+    "A message before your question is cut at 12,000 characters: read_session_output(turn={index}) pages through it."
 )
 # A relayed message in a read: the relay knows what it sent, and a long one took the page from the
 # reply (seen live, 2026-11-12).
@@ -2163,9 +2162,14 @@ def build_server(
         if signin_due and signin_told.get(handle or conversation) != today:
             items.extend(signin_due)
             signin_told[handle or conversation] = today
-        step = await next_step(active_before, tool == "wait_for_session" and not args.get("session"), live)
+        # A question's result that left out or cut unread messages says so in its next step, since the
+        # relay acts on that and the read mark is already past them (the branch's third review).
+        unshown = structured.get("earlier_note") if tool == "ask_active_session" else None
+        step = await next_step(
+            active_before, tool == "wait_for_session" and not args.get("session"), live, unshown=bool(unshown)
+        )
         if tool in ("read_session_output", "wait_for_session", "ask_active_session"):
-            step = " ".join(filter(None, [partial_reply(structured), step])) or None
+            step = " ".join(filter(None, [unshown, partial_reply(structured), step])) or None
         if state.get("merged"):
             step = " ".join(filter(None, [MERGED.format(sessions=", ".join(state["merged"])), step]))
         if state.get("minted"):
@@ -2196,10 +2200,14 @@ def build_server(
         took = manager.clock() - since
         return f" for {round(took / 60)} min" if took >= 90 else f" for {round(took)} s"
 
-    async def next_step(active_before: set[str], waited_on_all: bool, live: dict[str, dict[str, Any]]) -> str | None:
+    async def next_step(
+        active_before: set[str], waited_on_all: bool, live: dict[str, dict[str, Any]], unshown: bool = False
+    ) -> str | None:
         """What follows for the relay from the state of the sessions it follows, or None.
         `active_before`: the sessions it was following before this call; `waited_on_all`: this call
-        was a wait on every followed session, which ends a follow too when there was none."""
+        was a wait on every followed session, which ends a follow too when there was none;
+        `unshown`: this call's result left out or cut messages the relay hadn't read, so it doesn't
+        say every reply is read."""
         sentences, paused = [], []
         marks = mine()
         for sid, mark in marks.items():
@@ -2230,12 +2238,12 @@ def build_server(
                 for sid in active_before
                 if sid in marks and sid in live and session_state(live[sid]) in ("busy", following.BACKGROUND)
             ]
+            read = [] if unshown else [NEXT_READ.format(left=left)]
             # RULE: a follow that ends on a session still working says more may come
             if later:
-                sentences.append(
-                    " ".join([NEXT_READ.format(left=left), *(NEXT_LATER_TURN.format(name=n) for n in later)])
-                )
-            else:
+                sentences.append(" ".join([*read, *(NEXT_LATER_TURN.format(name=n) for n in later)]))
+            # RULE: unread messages a question leaves out are in its next step
+            elif not unshown:
                 sentences.append(NEXT_DONE.format(left=left))
         return " ".join(sentences) or None
 
@@ -2415,24 +2423,38 @@ def build_server(
         # RULE: a question shows the unread rest of the turn the relay last read
         return [t for t in numbered_turns(d) if t["role"] == "assistant" and start < t["index"] < asked_at]
 
-    def shown_before(rest: list[dict[str, Any]], max_chars: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def turn_ends(d: dict[str, Any], asked_at: int) -> set[int]:
+        """The session's messages that end a turn, before its question at `asked_at`: those a user
+        turn follows, and the one just before the question, since Claude Code holds a message to a
+        busy session until its turn ends."""
+        turns = numbered_turns(d)
+        return {
+            t["index"]
+            for t, after in zip(turns, [*turns[1:], None], strict=True)
+            if t["role"] == "assistant"
+            and (t["index"] + 1 == asked_at or (after is not None and after["role"] == "user"))
+        }
+
+    def shown_before(
+        rest: list[dict[str, Any]], ends: set[int], max_chars: int
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """What a question's result shows of the unread rest before it (unread_rest), and the fields
-        that say so. The newest EARLIER_KEPT messages: Claude Code holds a message to a busy session
-        until its turn ends, so the last one is that turn's final words, kept whole up to FINAL_CHARS
-        like a reply, the others cut to max_chars like any turn; the older ones are counted, with
-        where to read them."""
+        that say so. The newest EARLIER_KEPT messages: each one that ends a turn (`ends`) is that
+        turn's final words, a report most often, kept whole up to FINAL_CHARS like a reply; the
+        others are cut to max_chars like any turn; the older ones are counted, with where to read
+        them."""
         if not rest:
             return [], {}
         # RULE: a question's result keeps only the newest unread turns and says where the rest is
         kept, left = rest[-EARLIER_KEPT:], rest[:-EARLIER_KEPT]
         notes = []
-        # RULE: the unread turn's final words come whole in a question's result
-        for t in kept[:-1]:
-            t["text"] = transcripts.clip(t["text"], max(max_chars, 20))
-        last = kept[-1]
-        if len(last["text"]) > FINAL_CHARS:
-            last["text"] = transcripts.clip(last["text"], FINAL_CHARS)
-            notes.append(EARLIER_CUT.format(index=last["index"]))
+        for t in kept:
+            # RULE: every unread turn's final words come whole in a question's result
+            if t["index"] not in ends:
+                t["text"] = transcripts.clip(t["text"], max(max_chars, 20))
+            elif len(t["text"]) > FINAL_CHARS:
+                t["text"] = transcripts.clip(t["text"], FINAL_CHARS)
+                notes.append(EARLIER_CUT.format(index=t["index"]))
         if left:
             notes.insert(0, EARLIER_LEFT.format(count=len(left), after=left[0]["index"] - 1))
         fields: dict[str, Any] = {"before_question": len(kept)}
@@ -5172,8 +5194,9 @@ def build_server(
         fresh = numbered_turns(target, origins=True)[before:] if status != "session_ended" else []
         new, start = _reply_turns(fresh, probe, before, status, was_busy)
         # Up to the question where it landed: a busy session may write the rest of its turn first.
+        asked_at = start if start >= before else before
         earlier, before_note = shown_before(
-            unread_rest(target, was, before, start if start >= before else before), max_chars
+            unread_rest(target, was, before, asked_at), turn_ends(target, asked_at), max_chars
         )
         final = reply_is_final(status, new)
         reply = reply_of(new, max_chars, final)

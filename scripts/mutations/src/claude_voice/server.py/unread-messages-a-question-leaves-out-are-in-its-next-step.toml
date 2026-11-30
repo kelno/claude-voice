@@ -1,0 +1,5 @@
+[[rule]]
+name = "unread messages a question leaves out are in its next step"
+file = "src/claude_voice/server.py"
+find = 'elif not unshown:$'
+replace = 'else:'

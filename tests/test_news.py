@@ -798,6 +798,37 @@ async def test_a_question_s_result_keeps_only_the_newest_unread_turns_and_says_w
     assert asked["earlier_left"] == 15 and "read_session_output" in asked["earlier_note"]
 
 
+async def test_unread_messages_a_question_leaves_out_are_in_its_next_step(served):
+    # The relay acts on next_step, which said every reply was read and not to tell the owner,
+    # while earlier_note said some weren't shown (the branch's third review, 2026-11-30).
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+        for i in range(12):
+            desk.transcript.append(turn("assistant", f"step {i}"))
+        asked = await ask_and_answer(c, desk, "Is the draft sent?", "Yes, sent.")
+    assert asked["earlier_note"] in asked["next_step"]
+    assert "every reply is read" not in asked["next_step"]
+
+
+async def test_every_unread_turn_s_final_words_come_whole_in_a_question_s_result(served):
+    # The unread rest can span two turns: the first one's report came back cut to max_chars and was
+    # marked read (the branch's third review, 2026-11-30).
+    url, desk = served
+    http, client = conversation(url)
+    proposal = "The full proposal: " + "word " * 600
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "I'm writing it now."))
+        await call(c, "wait_for_session")
+        desk.transcript.append(turn("assistant", proposal))
+        await call(c, "message_active_session", session="billing-ab", message="Your turn ended mid-way.")
+        desk.transcript.append(turn("assistant", "The draft is done."))
+        asked = await ask_and_answer(c, desk, "Is it sent?", "Not yet.")
+    assert [t["text"] for t in asked["turns"]] == [proposal, "The draft is done.", "Not yet."]
+
+
 async def test_a_question_shows_what_a_busy_session_wrote_before_the_question_landed(served):
     # Claude Code holds a message to a busy session until its turn ends: the rest of that turn lands
     # between the relay's look and its question.
