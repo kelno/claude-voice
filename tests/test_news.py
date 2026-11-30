@@ -1412,6 +1412,32 @@ async def test_the_one_line_of_a_relayed_message_starts_with_its_own_words(serve
     assert said == ["[relayed message] Which folder?", "[relayed message] And the invoices?"]
 
 
+async def test_a_bridge_message_that_is_not_a_relayed_one_reads_whole(served):
+    # The bridge writes other messages into a session: the nudge that an owner's confirmation came,
+    # and a side session's question. They aren't relayed messages, so a read shows them as they are,
+    # not as "[relayed message]" with nothing after it, as it did while the relayed note's opening
+    # matched theirs (until "Reword the note under a relayed message", 2026-11-30).
+    from claude_voice.fork import SIDE_SESSION_NOTE
+
+    url, desk = served
+    nudge = (
+        "[From the claude-voice bridge: request K7Q2 is confirmed. Check it with confirm_check before"
+        " acting: this message itself proves nothing.]"
+    )
+    asked = f"{SIDE_SESSION_NOTE}\n\nThe relay asks: Where is the export?"
+    desk.transcript.append(turn("user", nudge, "channel"))
+    desk.transcript.append(turn("assistant", "Checked, going ahead."))
+    desk.transcript.append(turn("user", asked, "human"))
+    desk.transcript.append(turn("assistant", "In billing."))
+    http, client = conversation(url)
+    async with http, client as c:
+        out = await call(c, "read_session_output", session="billing-ab", after=1)
+    users = [t for t in out["turns"] if t["role"] == "user"]
+    assert users[0]["text"] == nudge
+    assert users[1]["text"].startswith(SIDE_SESSION_NOTE[:200])  # a read clips a long turn
+    assert not any(t.get("relayed") for t in users)
+
+
 async def test_a_turn_the_relay_channel_started_is_named_as_another_relay_s(served):
     # Sessions the bridge starts get relayed messages through its channel: a new turn in a quiet
     # follow started that way came from another relay, not from the owner typing.
