@@ -3906,15 +3906,34 @@ def build_server(
 
     async def restart_in_place(d: dict[str, Any]) -> None:
         """Stop a background session and resume it in place, its conversation,
-        name and Remote Control kept: a fresh start loads its claude.ai connectors again."""
-        sid = str(d.get("sessionId"))
+        name and Remote Control kept: a fresh start loads its claude.ai connectors again, and its
+        relay channel. Woken before Claude Code has settled the stop, it started a new, empty
+        session instead (ledger F271), so the wake waits for that, and for the session to be
+        listed again under its own id."""
+        sid, since = str(d.get("sessionId")), jobs.stamp()
         await stop_background(sid)
         deadline = time.monotonic() + start_seconds
         while any(x.get("sessionId") == sid for x in live_sessions()):
             if time.monotonic() > deadline:
                 raise RuntimeError("it was asked to stop but is still running")
             await asyncio.sleep(0.2)
-        await wake_background(str(d.get("cwd") or ""), sid)
+        # RULE: a stopped session is woken only once claude code has settled it
+        while time.monotonic() < deadline:
+            if jobs.settled_since(sid[:8], since, daemon_log):
+                break
+            await asyncio.sleep(0.2)
+        printed = await wake_background(str(d.get("cwd") or ""), sid) or ""
+        other = jobs.woken_as(printed)
+        # RULE: a wake that starts a new session instead is stopped and said
+        if other and other != sid[:8]:
+            await stop_background(other)
+            raise RuntimeError(f"Claude Code started a new session ({other}, now stopped) instead of resuming it")
+        deadline = time.monotonic() + start_seconds
+        # RULE: a restarted session is waited for until it is listed again
+        while not any(x.get("sessionId") == sid for x in live_sessions()):
+            if time.monotonic() > deadline:
+                raise RuntimeError("it was woken but Claude Code doesn't list it again")
+            await asyncio.sleep(0.2)
 
     async def resume_in(path: Path, label: str | None, claude_session_id: str) -> dict[str, Any]:
         """Continue a conversation that isn't running, in place where Claude Code can; one begun in

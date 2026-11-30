@@ -117,6 +117,30 @@ _SPAWN = re.compile(r"\[bg\] bg spawned (\S+)")
 _SPAWNED_AT = re.compile(r"^\[(\S+?)\] \[bg\] bg spawned (\S+)")
 
 
+_SETTLED_AT = re.compile(r"^\[(\S+?)\] \[bg\] bg settled (\S+)")
+
+
+# How a wake names the session it started: "claude attach <short id>" among the commands it prints.
+_ATTACH = re.compile(r"claude attach (\S+)")
+
+
+def settled_since(short: str, since: str, log: Path = DAEMON_LOG) -> bool:
+    """Whether Claude Code's daemon has settled background session `short` (a session id's first
+    8 characters) since `since` (stamp): only then may it be woken in place. A wake that came
+    17 ms sooner started a new, empty session instead (2026-11-30, ledger F271)."""
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    return any((m := _SETTLED_AT.search(line)) and m.group(2) == short and m.group(1) >= since for line in lines)
+
+
+def woken_as(printed: str) -> str | None:
+    """The short id of the session a wake started, from what it printed; None when it named none."""
+    m = _ATTACH.search(printed)
+    return m.group(1) if m else None
+
+
 def stamp(at: datetime | None = None) -> str:
     """A time, now by default, as Claude Code's daemon log stamps its lines (UTC, to the millisecond),
     so the two compare as text."""

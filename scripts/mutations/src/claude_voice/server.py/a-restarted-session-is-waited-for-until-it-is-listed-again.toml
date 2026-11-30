@@ -1,0 +1,5 @@
+[[rule]]
+name = "a restarted session is waited for until it is listed again"
+file = "src/claude_voice/server.py"
+find = 'while not any\(x\.get\("sessionId"\) == sid for x in live_sessions\(\)\):$'
+replace = 'while False:'

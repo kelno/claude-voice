@@ -7,6 +7,7 @@ every session is to run under the bridge (owner, 2026-11-21). Only a bridge buil
 channels, upstream's way, still sends by courier.
 """
 
+import asyncio
 import json
 import os
 
@@ -14,7 +15,7 @@ import pytest
 from fakes import FakeClaude
 from mcp.client import Client
 
-from claude_voice import transcripts
+from claude_voice import jobs, transcripts
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -206,24 +207,46 @@ def test_the_channel_counts_as_set_up_once_its_plugin_is_installed(tmp_path):
     assert transcripts.channel_installed(record) is False
 
 
-def lost_channel_bridge(world, hub, status="idle", kind="bg"):
+def lost_channel_bridge(world, hub, status="idle", kind="bg", settles_after=0.0, lists_after=0.0, copy=None):
     """A session started with the channel, whose channel never connects until the bridge
-    restarts it in place: stopping takes it off the live list, waking puts it back."""
+    restarts it in place: stopping takes it off the live list, and Claude Code's daemon log says
+    it settled `settles_after` seconds later; waking puts it back `lists_after` seconds later, or,
+    with `copy`, starts a new session under that short id instead, as Claude Code did once
+    (ledger F271)."""
     tmp_path, root, live = world
     record = live / f"{PID}.json"
     row = json.loads(record.read_text()) | {"kind": kind, "status": status}
     record.write_text(json.dumps(row))
-    done = []
+    daemon_log = tmp_path / "daemon.log"
+    daemon_log.write_text("")
+    done, later = [], []
+
+    def log(line):
+        with daemon_log.open("a") as f:
+            f.write(f"[{jobs.stamp()}] [bg] {line}\n")
+
+    async def settle(sid):
+        await asyncio.sleep(settles_after)
+        done.append(("settled", sid))
+        log(f"bg settled {sid[:8]} (killed)")
 
     async def stop(sid):
         done.append(("stop", sid))
-        record.unlink()
+        if record.exists():
+            record.unlink()
+            later.append(asyncio.create_task(settle(sid)))
+
+    async def listed():
+        await asyncio.sleep(lists_after)
+        record.write_text(json.dumps(row | {"status": "idle"}))
+        hub.answer = {"delivered": True, "detail": "", "path": "channel"}
 
     async def wake(cwd, sid):
         done.append(("wake", sid))
-        record.write_text(json.dumps(row | {"status": "idle"}))
-        hub.answer = {"delivered": True, "detail": "", "path": "channel"}
-        return ""
+        if copy:
+            return f"  claude attach {copy}    open in this terminal\n"
+        later.append(asyncio.create_task(listed()))
+        return f"  claude attach {sid[:8]}    open in this terminal\n"
 
     m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
     srv = build_server(
@@ -237,8 +260,52 @@ def lost_channel_bridge(world, hub, status="idle", kind="bg"):
         projects_dir=tmp_path / "projects",
         stop_background=stop,
         wake_background=wake,
+        daemon_log=daemon_log,
+        start_seconds=5.0,
     )
     return srv, done
+
+
+def lost_channel_fast(monkeypatch):
+    from claude_voice import channel_hub, server
+
+    monkeypatch.setattr(channel_hub, "started_with_channel", lambda pid: True)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_SECONDS", 0.05)
+
+
+async def test_a_stopped_session_is_woken_only_once_claude_code_has_settled_it(world, monkeypatch):
+    # Seen 2026-11-30 (ledger F271): the wake reached Claude Code 17 ms before it had settled the
+    # stopped session, and Claude Code started a new, empty session instead of resuming it.
+    lost_channel_fast(monkeypatch)
+    srv, done = lost_channel_bridge(world, Hub(None), settles_after=0.3)
+    async with Client(srv) as c:
+        out = (
+            await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+        ).structured_content
+    assert done == [("stop", "sid-1"), ("settled", "sid-1"), ("wake", "sid-1")]
+    assert out["delivered"] is True
+
+
+async def test_a_wake_that_starts_a_new_session_instead_is_stopped_and_said(world, monkeypatch):
+    lost_channel_fast(monkeypatch)
+    srv, done = lost_channel_bridge(world, Hub(None), copy="b8b86e43")
+    async with Client(srv) as c:
+        result = await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+    said = result.content[0].text
+    assert result.is_error and ("stop", "b8b86e43") in done
+    assert "new session" in said and "attach_conversation" in said
+    assert ".." not in said
+
+
+async def test_a_restarted_session_is_waited_for_until_it_is_listed_again(world, monkeypatch):
+    lost_channel_fast(monkeypatch)
+    srv, done = lost_channel_bridge(world, Hub(None), lists_after=0.5)
+    async with Client(srv) as c:
+        out = (
+            await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+        ).structured_content
+    assert out["delivered"] is True and "relay channel" in out["resumed"]
 
 
 async def test_a_session_whose_channel_was_lost_is_restarted_in_place_and_gets_the_message(world, monkeypatch):
@@ -255,7 +322,7 @@ async def test_a_session_whose_channel_was_lost_is_restarted_in_place_and_gets_t
         out = (
             await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
         ).structured_content
-    assert done == [("stop", "sid-1"), ("wake", "sid-1")]
+    assert done == [("stop", "sid-1"), ("settled", "sid-1"), ("wake", "sid-1")]
     assert out["delivered"] is True and "relay channel" in out["resumed"]
     assert hub.handed[-1][1].startswith("hello")
 

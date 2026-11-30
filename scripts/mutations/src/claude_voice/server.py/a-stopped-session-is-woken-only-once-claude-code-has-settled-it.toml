@@ -1,0 +1,5 @@
+[[rule]]
+name = "a stopped session is woken only once claude code has settled it"
+file = "src/claude_voice/server.py"
+find = 'if jobs\.settled_since\(sid\[:8\], since, daemon_log\):$'
+replace = 'if True:'

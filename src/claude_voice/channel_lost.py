@@ -27,8 +27,9 @@ IN_A_WINDOW = (
     " back with its conversation."
 )
 FAILED = (
-    "'{name}' lost its relay channel, and restarting it in place failed: {why}. stop_active_session with"
-    " now=true, then attach_conversation, brings it back with its conversation."
+    "'{name}' lost its relay channel, and restarting it in place failed: {why}. attach_conversation with"
+    " claude_session_id {sid} brings it back with its conversation; if list_active_sessions still shows it"
+    " running, stop_active_session with now=true first."
 )
 
 
@@ -51,4 +52,5 @@ async def restart(
         await restart_in_place(target)
         return find(str(target.get("sessionId"))), ""
     except Exception as exc:  # the relay hears why, whatever it was
-        return None, FAILED.format(name=name, why=str(exc) or type(exc).__name__)
+        why = (str(exc) or type(exc).__name__).rstrip(".")
+        return None, FAILED.format(name=name, why=why, sid=target.get("sessionId"))
