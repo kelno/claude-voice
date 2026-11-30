@@ -1,0 +1,5 @@
+[[rule]]
+name = "a resumed session slow to be listed is answered as starting"
+file = "src/claude_voice/server.py"
+find = 'if slow\.session_id is None:'
+replace = 'if True:'

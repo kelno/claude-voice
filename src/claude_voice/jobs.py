@@ -13,7 +13,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -155,6 +155,20 @@ def spawned(log: Path = DAEMON_LOG) -> dict[str, str]:
     except OSError:
         return {}
     return {m.group(2): m.group(1) for line in lines if (m := _SPAWNED_AT.search(line))}
+
+
+#: How long after its spawn a background session Claude Code hasn't listed yet is taken for still
+#: starting. One with a long conversation was listed 20 to 25 s after its wake (2026-11-30, F285).
+STARTING_SECONDS = 120
+
+
+def still_starting(short: str, log: Path = DAEMON_LOG, now: datetime | None = None) -> bool:
+    """Whether Claude Code spawned background session `short` less than STARTING_SECONDS ago and
+    hasn't settled it since. Such a session is running or still coming up, so waking it again
+    could start a second copy."""
+    at = spawned(log).get(short)
+    recent = stamp((now or datetime.now(UTC)) - timedelta(seconds=STARTING_SECONDS))
+    return at is not None and at >= recent and not settled_since(short, at, log)
 
 
 @dataclass(frozen=True)

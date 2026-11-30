@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message to a closed session slow to come back says it was not sent"
+file = "src/claude_voice/server.py"
+find = 'raise ToolError\(start_blocked\.NOT_SENT\.format\(name=known\["name"\], why=why\)\) from None'
+replace = 'raise'

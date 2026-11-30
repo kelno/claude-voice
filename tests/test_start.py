@@ -102,7 +102,7 @@ async def test_a_folder_outside_the_root_is_refused(tmp_path, world):
 async def test_a_session_that_never_appears_is_reported_not_promised(tmp_path, world):
     async with Client(bridge(tmp_path, world, Starter(world[1], register=False))) as c:
         bad = await c.call_tool("start_active_session", {"folder": "billing", "name": "ghost"})
-    assert bad.is_error and "did not appear" in bad.content[0].text
+    assert bad.is_error and "hasn't listed it" in bad.content[0].text
 
 
 async def test_a_session_started_without_a_model_runs_on_opus(tmp_path, world):
@@ -375,6 +375,122 @@ async def test_a_conversation_claude_code_could_not_continue_in_place_is_reporte
     async with Client(resuming(tmp_path, world, Starter(world[1], copies=True))) as c:
         out = (await c.call_tool("attach_conversation", {"claude_session_id": OLD})).structured_content
     assert out["copied_from"] == OLD and out["claude_session_id"] == "sid-Invoice export"
+
+
+class SlowWaker(Starter):
+    """Stands in for `claude --resume <id> --bg` on a long conversation: Claude Code's daemon logs
+    the spawn at once, but the session is listed only after the bridge's wait."""
+
+    def __init__(self, live, daemon_log):
+        super().__init__(live, register=False)
+        self.daemon_log = daemon_log
+
+    async def wake(self, cwd, session_id):
+        from claude_voice import jobs
+
+        self.woken.append((cwd, session_id))
+        with self.daemon_log.open("a", encoding="utf-8") as f:
+            f.write(f"[{jobs.stamp()}] [bg] bg spawned {session_id[:8]} (fleet)\n")
+
+
+async def test_a_resumed_session_slow_to_be_listed_is_answered_as_starting(tmp_path, world):
+    # Seen 2026-11-30 (F285): a conversation closed three days earlier was listed 20 to 25 s after
+    # its wake, past the wait, and the tool answered with a failure the next listing contradicted.
+    async def known():
+        return {OLD}
+
+    log = tmp_path / "daemon.log"
+    log.write_text("")
+    waker = SlowWaker(world[1], log)
+    async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not res.is_error, res.content[0].text
+    out = res.structured_content
+    assert out["status"] == "starting" and out["claude_session_id"] == OLD
+    assert "list_active_sessions" in out["note"]
+
+
+async def test_a_session_still_starting_is_not_woken_again(tmp_path, world):
+    # Waking it a second time while Claude Code is still bringing it up could start a second copy.
+    async def known():
+        return {OLD}
+
+    log = tmp_path / "daemon.log"
+    log.write_text("")
+    waker = SlowWaker(world[1], log)
+    async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
+        await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+        again = (await c.call_tool("attach_conversation", {"claude_session_id": OLD})).structured_content
+    assert len(waker.woken) == 1
+    assert again["status"] == "starting" and again["claude_session_id"] == OLD
+
+
+async def test_a_resume_that_starts_a_new_session_instead_is_stopped_and_said(tmp_path, world):
+    # A wake that comes too soon after a stop makes Claude Code start a new, empty session (F271).
+    # Answered "starting" under the old id, it would leave that stray running and the old one down.
+    async def known():
+        return {OLD}
+
+    class StrayWaker(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            return "Started in the background.\nclaude attach deadbeef\n"
+
+    stopped = []
+
+    async def stop(session_id):
+        stopped.append(session_id)
+
+    waker = StrayWaker(world[1], register=False)
+    srv = resuming(tmp_path, world, waker, background_sessions=known, stop_background=stop)
+    async with Client(srv) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert res.is_error and "deadbeef" in res.content[0].text
+    assert stopped == ["deadbeef"]
+
+
+async def test_a_new_session_slow_to_be_listed_may_have_failed(tmp_path, world):
+    # A brand-new session has no long conversation to load, so a start Claude Code doesn't list
+    # in time may as well have failed.
+    async with Client(bridge(tmp_path, world, Starter(world[1], register=False))) as c:
+        bad = await c.call_tool("start_active_session", {"folder": "billing", "name": "ghost"})
+    assert bad.is_error and "may have failed" in bad.content[0].text
+
+
+async def test_a_wake_claude_code_never_started_is_not_answered_as_starting(tmp_path, world):
+    # The wake returned, but Claude Code's daemon logged no start: told it is starting, the agent
+    # would wait for a session that never comes.
+    async def known():
+        return {OLD}
+
+    log = tmp_path / "daemon.log"
+    log.write_text("")
+    waker = Starter(world[1], register=False)  # wakes nothing and logs nothing
+    async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert res.is_error and "no start" in res.content[0].text
+
+
+async def test_a_message_to_a_closed_session_slow_to_come_back_says_it_was_not_sent(tmp_path, world):
+    # The relay was sending a message, not starting anything, so it must hear the message is lost.
+    async def known():
+        return {OLD}
+
+    delivered = []
+
+    async def deliver(name, text):
+        delivered.append(name)
+        return {"delivered": True, "detail": ""}
+
+    root, live = world
+    log = tmp_path / "daemon.log"
+    log.write_text(f"[2026-11-13T00:19:50.365Z] [bg] bg retire {OLD[:8]}: settled, idle 2h [low memory]\n")
+    waker = SlowWaker(live, log)
+    server = resuming(tmp_path, world, waker, background_sessions=known, deliver=deliver, daemon_log=log)
+    Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
+    async with Client(server) as c:
+        res = await c.call_tool("message_active_session", {"session": "Prompt test", "message": "Hi"})
+    assert res.is_error and "wasn't sent" in res.content[0].text and delivered == []
 
 
 async def test_a_resumed_session_can_be_stopped_like_one_the_bridge_started(tmp_path, world):

@@ -150,7 +150,7 @@ class Reader:  # the served bridge warms its side-question reader; no real one h
         pass
 
 
-def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=()):
+def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=None):
     monkeypatch.setattr(transcripts, "shared_reader", Reader)
     work = tmp_path / "vault"
     work.mkdir()
@@ -183,6 +183,7 @@ def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=()):
         connectors_reachable=up,
         jobs_dir=jobs_dir,
         repo_config=config.load(settings(tmp_path, "Coordinator"), env={"HOME": str(tmp_path)}),
+        **({"daemon_log": daemon_log} if daemon_log else {}),
     )
     with store.db:  # what the bridge saw running before the shutdown
         for sid in was_live:
@@ -234,3 +235,19 @@ async def test_a_session_already_resumed_because_it_is_named_to_wake_at_start_is
         await settle(starter)
         await c.list_tools()
     assert starter.woken == [(str(work), COORDINATOR)]
+
+
+async def test_a_session_named_to_wake_at_start_that_is_still_starting_is_not_woken_again(tmp_path, monkeypatch):
+    # The bridge woke it, then stopped and started again before Claude Code listed it (a long
+    # conversation took 20 to 25 s, F285): waking it again could start a second copy.
+    from claude_voice import jobs
+
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    log = tmp_path / "daemon.log"
+    log.write_text(f"[{jobs.stamp()}] [bg] bg spawned {COORDINATOR[:8]} (fleet)\n")
+    srv, work, _ = served(tmp_path, monkeypatch, ended, starter, daemon_log=log)
+    async with Client(srv) as c:
+        await settle(starter)
+        await c.list_tools()
+    assert starter.woken == []

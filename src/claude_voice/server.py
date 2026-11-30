@@ -3233,12 +3233,37 @@ def build_server(
     async def wake_listed(path: Path, session_id: str) -> dict[str, Any]:
         """Continue a former background session in place and wait until it is listed. It runs with
         the options and name Claude Code saved for it, so it is found by its id."""
+        # RULE: a session still starting is not woken again
+        if jobs.still_starting(session_id[:8], daemon_log):
+            # Every caller comes through here: attach_conversation, a message to a closed session,
+            # and the wake at start after a bridge that stopped while it was bringing one up.
+            raise start_blocked.StillStarting(session_id, session_id, None)
         since = time.time()
         try:
             printed = await wake_background(str(path), session_id) or ""
         except Exception as exc:
             raise ToolError(f"Claude Code could not start a session: {exc}") from None
-        return await once_listed(path, lambda d: d.get("sessionId") == session_id, session_id, printed, since)
+        other = jobs.woken_as(printed)
+        # RULE: a resume that starts a new session instead is stopped and said
+        if other and other != session_id[:8]:
+            # Waited for under the old id, it would be answered as starting while the stray ran (F271).
+            await stop_background(other)
+            raise ToolError(
+                f"Claude Code started a new session ({other}, now stopped) instead of resuming {session_id}"
+            )
+        try:
+            return await once_listed(
+                path, lambda d: d.get("sessionId") == session_id, session_id, printed, since, session_id=session_id
+            )
+        except start_blocked.StillStarting:
+            woke_at = jobs.spawned(daemon_log).get(session_id[:8], "")
+            # RULE: a wake claude code never started is not answered as starting
+            if woke_at < jobs.stamp(datetime.fromtimestamp(since, UTC)):
+                raise ToolError(
+                    f"Claude Code was asked to resume {session_id}, but its daemon log shows no start since,"
+                    " so it isn't starting. Attach it again to try once more."
+                ) from None
+            raise
 
     async def once_listed(
         path: Path,
@@ -3248,9 +3273,11 @@ def build_server(
         since: float,
         started_in: str = "background",
         where_note: str | None = None,
+        session_id: str | None = None,
     ) -> dict[str, Any]:
         """The session just started in `path` once Claude Code lists it, recorded so the bridge may
-        stop it, with what Claude Code printed as notes."""
+        stop it, with what Claude Code printed as notes. `session_id` is the id it runs under,
+        when the start knows it."""
         notes = [line.strip() for line in printed.splitlines() if line.strip().startswith("note:")]
 
         def listed(d: dict[str, Any]) -> bool:
@@ -3277,7 +3304,7 @@ def build_server(
                 store.record_started(str(at_prompt.get("sessionId")), str(at_prompt.get("name") or wanted), str(path))
                 raise ToolError(start_blocked.refusal(wanted, at_prompt))
             await asyncio.sleep(0.2)
-        raise ToolError(f"{wanted} was started but did not appear among the running sessions")
+        raise start_blocked.StillStarting(wanted, session_id, start_seconds)
 
     async def with_link(out: dict[str, Any], expected: bool) -> dict[str, Any]:
         """A start's or resume's result with the session's app_url, once Remote Control has given
@@ -3895,6 +3922,7 @@ def build_server(
         It continues in place with its whole history, its own permission mode and folders, which makes it the
         way back to a session that stopped or that Claude Code closed.
         One still running is left as it is (already_running), so message it.
+        status starting means Claude Code is still bringing it up, and its note says what to do.
         One begun in the Claude desktop app is resumed as a copy under a new id, since the app won't take typing
         to it once the bridge runs it, and one the bridge copied already resumes that copy.
         In those cases, or should Claude Code start a copy itself, copied_from names the original, which you say
@@ -3938,7 +3966,14 @@ def build_server(
             raise ToolError(str(exc)) from None
         if not transcripts.SESSION_ID.fullmatch(claude_session_id):
             raise ToolError(f"Not a Claude Code session id: {claude_session_id!r}")
-        out = await resume_in(path, label, claude_session_id)
+        copied = {"copied_from": original} if original != claude_session_id else {}
+        try:
+            out = await resume_in(path, label, claude_session_id)
+        except start_blocked.StillStarting as slow:
+            # RULE: a resumed session slow to be listed is answered as starting
+            if slow.session_id is None:
+                raise
+            return {**start_blocked.starting(label or "", slow.session_id, under_root(str(path))), **copied}
         if out["claude_session_id"] != original:
             out["copied_from"] = original
         return await with_link(out, expected=True)  # a resume is on Remote Control
@@ -4057,7 +4092,11 @@ def build_server(
             path = manager.resolve_folder(str(known["cwd"]))
         except ValueError as exc:
             raise ToolError(str(exc)) from None
-        await resume_in(path, str(known["name"]), sid)
+        try:
+            await resume_in(path, str(known["name"]), sid)
+        except start_blocked.StillStarting:
+            # RULE: a message to a closed session slow to come back says it was not sent
+            raise ToolError(start_blocked.NOT_SENT.format(name=known["name"], why=why)) from None
         return find_live(sid), f"it was {why}, so the bridge resumed it in place first"
 
     def reachable() -> list[dict[str, Any]]:
