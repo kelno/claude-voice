@@ -143,10 +143,10 @@ class Keeper:
         except Exception as exc:
             self.stop_failed.add((sid, d.get("startedAt")))
             log.info("could not stop %s, archived in the Claude app: %s", name, exc)
-            self.record(name, "stop_failed", f"{name}: archived in the Claude app; stopping it failed: {exc}")
+            self.record(name, "stop_failed", f"{name} was archived in the Claude app, but stopping it failed: {exc}")
             return
         log.info("stopped %s: it was archived in the Claude app", name)
-        self.record(name, "stopped_archived", f"{name}: stopped, it was archived in the Claude app")
+        self.record(name, "stopped_archived", f"{name} was stopped because it was archived in the Claude app")
 
     async def _copy(self, d: dict[str, Any]) -> None:
         sid, name = str(d.get("sessionId")), str(d.get("name") or d.get("sessionId"))
@@ -167,9 +167,9 @@ class Keeper:
         except Exception as exc:
             self.failed.add(sid)
             log.info("could not copy the desktop session %s to the bridge: %s", name, exc)
-            self.record(name, "copy_failed", f"{name}: a desktop session; copying it to the bridge failed: {exc}")
+            self.record(name, "copy_failed", f"{name} is a desktop session, and copying it to the bridge failed: {exc}")
             return
         copy_name = str(made.get("name") or "")
         self.remember_copy(sid, {"copy": str(made.get("claude_session_id")), "name": copy_name, "at": self.clock()})
         log.info("copied the desktop session %s to the bridge as %s", name, copy_name)
-        self.record(name, "copied_to_bridge", f"{name}: a desktop session, copied to the bridge as {copy_name}")
+        self.record(name, "copied_to_bridge", f"{name}, a desktop session, was copied to the bridge as {copy_name}")

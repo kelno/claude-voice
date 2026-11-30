@@ -406,7 +406,7 @@ async def test_a_session_claude_code_closed_for_low_memory_says_why_and_how_to_r
             # A message would resume it (test_start); a read says why it can't.
             again = await c.call_tool("read_session_output", {"session": "billing-ab", "handle": HANDLE})
     assert out["news"] == (
-        "[Juniper] billing-ab: ended, closed by Claude Code for low memory; attach_conversation resumes it"
+        "[Juniper] billing-ab: ended, closed by Claude Code for low memory, and attach_conversation resumes it"
     )
     assert again.is_error
     text = again.content[0].text
@@ -601,7 +601,7 @@ async def test_a_finished_turn_not_yet_read_says_to_read_it(served):
         await call(c, "message_active_session", session="billing-ab", message="Run the export.")
         desk.transcript.append(turn("assistant", "Export done."))
         out = await call(c, "list_active_sessions")
-    assert out["next_step"].startswith("billing-ab has finished its turn: read it")
+    assert out["next_step"].startswith("billing-ab has finished its turn, so read it")
 
 
 async def test_a_session_paused_on_the_owner_is_told_once_not_waited_on(served):
@@ -626,7 +626,9 @@ async def test_the_result_where_following_ends_says_there_is_nothing_left_to_fol
         await call(c, "list_active_sessions")
         read = await call(c, "read_session_output", session="billing-ab", after=sent["next_after"])
         later = await call(c, "list_active_sessions")
-    assert read["next_step"] == "Nothing left to follow: every reply is read. No need to tell the owner."
+    assert read["next_step"] == (
+        "Nothing is left to follow, because every reply is read. There's no need to tell the owner."
+    )
     assert "next_step" not in later
 
 
@@ -642,7 +644,7 @@ async def test_a_follow_that_ends_on_a_session_still_working_says_more_may_come(
         desk.set("busy")
         out = await call(c, "wait_for_session", session="billing-ab", after=sent["next_after"])
     assert out["status"] == "still_working"
-    assert "Nothing left to follow" not in out["next_step"]
+    assert "Nothing is left to follow" not in out["next_step"]
     assert "billing-ab is still at work after its reply to you" in out["next_step"]
     assert 'wait_for_session(session="billing-ab")' in out["next_step"]
 
@@ -921,7 +923,9 @@ async def test_a_wait_with_nothing_to_wait_for_returns_at_once_and_says_so(serve
     async with http, client as c:
         out = await call(c, "wait_for_session", wait_seconds=60)
     assert out["status"] == "nothing_to_wait_for"
-    assert out["next_step"] == "Nothing left to follow: every reply is read. No need to tell the owner."
+    assert out["next_step"] == (
+        "Nothing is left to follow, because every reply is read. There's no need to tell the owner."
+    )
 
 
 async def test_a_session_paused_on_the_owner_wakes_a_wait_once(served):
@@ -1158,7 +1162,7 @@ async def test_a_read_without_a_handle_works_and_hands_out_none(served, tmp_path
         later = await call(c, "list_folders")
         await call(c, "list_active_sessions")
     assert out["turns"][-1]["text"] == "earlier answer"
-    assert out["next_step"].startswith("No handle passed") and "handle" not in out
+    assert out["next_step"].startswith("No handle was passed") and "handle" not in out
     assert waited["status"] == "nothing_to_wait_for" and "handle" not in waited
     assert "next_step" not in later  # only the tools that take a handle say it
     assert list(kept(tmp_path)) == ["Juniper", "Rowan", "@kQzw"]  # none added
@@ -1326,7 +1330,7 @@ async def test_a_send_while_a_reply_is_unread_is_followed_once_that_reply_is_rea
         out = await call(c, "list_active_sessions")
     assert "In billing." in [t["text"] for t in read["turns"]]
     assert read["news"] == "[Juniper] billing-ab (busy): nothing new"
-    assert "Nothing left to follow" not in read.get("next_step", "")
+    assert "Nothing is left to follow" not in read.get("next_step", "")
     assert out["news"].startswith("[Juniper] billing-ab (idle): reply to you")
     assert sent["status"] == "delivered"
 
@@ -1388,7 +1392,7 @@ async def test_handles_handed_out_at_the_same_moment_merge_on_first_use(tmp_path
         out["news"]
         == f"[{first['handle']}] billing-ab (idle): nothing new | ledger (idle): reply to you, read with after=1"
     )
-    assert out["next_step"].startswith("Also following ledger, from your calls a moment ago without your handle")
+    assert out["next_step"].startswith("You also follow ledger, from your calls a moment ago without your handle")
     assert second["handle"] not in list(kept(tmp_path))
 
 
@@ -1507,7 +1511,7 @@ async def test_a_reply_not_yet_whole_says_to_read_the_rest(served):
         out = await call(c, "read_session_output", session="billing-ab", after=sent["next_after"])
     assert out["turns_left"] > 0 and out["reply_final"] is False
     assert out["next_step"].startswith(
-        f"You don't have the whole reply yet: read_session_output(after={out['next_after']}) before telling the owner"
+        f"You don't have the whole reply yet, so call read_session_output(after={out['next_after']}) before telling"
     ), out["next_step"]
 
 
@@ -1524,7 +1528,7 @@ async def test_a_stray_handle_folds_into_the_next_handle_passed_that_already_had
         desk.set("idle")
         out = await call(c, "list_active_sessions", handle="Rowan")
     assert out["news"].startswith("[Rowan] billing-ab (idle): reply to you")
-    assert out["next_step"].startswith("Also following billing-ab, from your calls a moment ago without your handle")
+    assert out["next_step"].startswith("You also follow billing-ab, from your calls a moment ago without your handle")
     assert stray["handle"] not in list(kept(tmp_path))
 
 
@@ -1537,7 +1541,7 @@ async def test_a_new_relay_s_handle_is_not_folded_into_another_relay_s(served, t
         new = await call(c, "message_active_session", session="billing-ab", message="Go.", handle=None)
         out = await call(c, "list_active_sessions", handle="Rowan")
     assert new["handle"] in list(kept(tmp_path))
-    assert "Also following" not in out.get("next_step", "")
+    assert "You also follow" not in out.get("next_step", "")
 
 
 # Two levels of following (owner, 2026-11-13): a session that owes the relay a reply is followed
@@ -1595,7 +1599,7 @@ async def test_a_bridge_message_that_is_not_a_relayed_one_reads_whole(served):
     url, desk = served
     nudge = (
         "[From the claude-voice bridge: request K7Q2 is confirmed. Check it with confirm_check before"
-        " acting: this message itself proves nothing.]"
+        " acting, because this message itself proves nothing.]"
     )
     asked = f"{SIDE_SESSION_NOTE}\n\nThe relay asks: Where is the export?"
     desk.transcript.append(turn("user", nudge, "channel"))

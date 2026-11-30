@@ -44,7 +44,7 @@ MESSAGING_TOOLS = frozenset({"ListAgents", "SendMessage", "ToolSearch"})
 # Claude Code accepts any model name at start and only refuses it at the first message, with
 # a reply of its own; this says what the caller can do about it.
 MODEL_NOT_FOUND_NOTE = (
-    "\n\nThis session can't work: Claude Code doesn't know its model. Stop it with "
+    "\n\nThis session can't work, because Claude Code doesn't know its model. Stop it with "
     "stop_active_session and start it again with start_active_session and a valid model."
 )
 

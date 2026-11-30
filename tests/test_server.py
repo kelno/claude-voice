@@ -74,7 +74,7 @@ async def test_mistakes_come_back_as_readable_tool_errors(tmp_path, root):
         assert outside.is_error and "under" in outside.content[0].text
 
         unknown = await client.call_tool("read_session_output", {"session": "nope"})
-        assert unknown.is_error and "no running session" in unknown.content[0].text.lower()
+        assert unknown.is_error and "no session called 'nope' is running" in unknown.content[0].text.lower()
 
 
 async def test_tool_errors_are_tool_errors_not_crashes(tmp_path, root):

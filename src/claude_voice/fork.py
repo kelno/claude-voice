@@ -37,11 +37,11 @@ LEFTOVER_TURNS = 3
 SIDE_SESSION_NOTE = (
     "[From the claude-voice bridge: you are the side session, a fork of this conversation made "
     "just now to answer one question from the relay (the agent working with it through the bridge "
-    "for the owner: a voice assistant, or another session), "
-    "while the original session (the desk session) keeps working. You are read-only: read files "
-    "and look back through this conversation as you need, but change nothing; any tool that could "
+    "for the owner, either a voice assistant or another session), "
+    "while the original session (the desk session) keeps working. You are read-only, so read files "
+    "and look back through this conversation as you need, but change nothing, and any tool that could "
     "change something is refused. You know this conversation up to the fork, plus what you read "
-    "now. The owner sees neither the question nor your answer unless the relay passes them on: "
+    "now. The owner sees neither the question nor your answer unless the relay passes them on, so "
     "answer the relay in your reply text, self-contained, naming things rather than pointing "
     "back to earlier text.]"
 )
@@ -144,5 +144,5 @@ async def ask(
     if failure is not None:
         out.update(status="error", detail=f"Claude Code reported an error: {failure}")
     elif status == "answered" and not answer:
-        out.update(status="error", detail="the fork finished with no answer; nothing came back to report")
+        out.update(status="error", detail="the fork finished with no answer, and nothing came back to report")
     return out

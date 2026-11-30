@@ -41,9 +41,9 @@ PROXY = "https://mcp-proxy.anthropic.com/"  # where Claude Code reaches claude.a
 BUSY_MESSAGE = (
     "From the claude-voice bridge, not the owner: this session started without its claude.ai connectors "
     "(Claude Voice, Obsidian-MCP and the others are missing from your tools). The bridge will restart it as "
-    "soon as your turn ends and nothing of yours is still running; the conversation is kept and the connectors "
-    "should come back. Until then, at the start of your next reply to the owner, say in one line that your "
-    "claude.ai connectors are missing and will return when this session is restarted at rest. Then carry on "
+    "soon as your turn ends and nothing of yours is still running, and the restart keeps the conversation and "
+    "should bring the connectors back. Until then, at the start of your next reply to the owner, say in one line "
+    "that your claude.ai connectors are missing and will return when this session is restarted at rest. Then carry on "
     "with what you can do without them."
 )
 IN_A_WINDOW_MESSAGE = (
@@ -196,7 +196,7 @@ class Mender:
             if (case.tried != start or case.broke) and not case.told:
                 case.told = True
                 log.info("%s is still without its claude.ai connectors after the bridge's restart", name)
-                self.record(name, "connectors_still_missing", f"{name}: the restart didn't bring its connectors back")
+                self.record(name, "connectors_still_missing", f"The restart of {name} didn't bring its connectors back")
                 await self.send(d, RESTART_FAILED_MESSAGE)
             return
         # RULE: a session the bridge cannot restart is told to warn the owner
@@ -204,7 +204,11 @@ class Mender:
             if not case.told:
                 case.told = True
                 log.info("%s has no claude.ai connectors; it runs in a window, so it is told", name)
-                self.record(name, "connectors_missing", f"{name}: no claude.ai connectors; in a window, not restarted")
+                self.record(
+                    name,
+                    "connectors_missing",
+                    f"{name} has no claude.ai connectors but runs in a window, so it wasn't restarted",
+                )
                 await self.send(d, IN_A_WINDOW_MESSAGE)
             return
         # RULE: a busy session is not restarted mid turn
@@ -224,4 +228,4 @@ class Mender:
             log.info("could not restart %s for its claude.ai connectors: %s", name, exc)
             return
         log.info("restarted %s: it had started without its claude.ai connectors", name)
-        self.record(name, "connectors_restarted", f"{name}: restarted, it had no claude.ai connectors")
+        self.record(name, "connectors_restarted", f"{name} was restarted, since it had no claude.ai connectors")

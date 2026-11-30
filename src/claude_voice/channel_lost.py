@@ -15,21 +15,21 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 # What the result's "resumed" says after a restart.
-RESTARTED = "its relay channel was lost; the bridge restarted it in place first, its conversation kept"
+RESTARTED = "its relay channel was lost, so the bridge restarted it in place first and kept its conversation"
 MID_TURN = (
     "'{name}' lost its relay channel, so the bridge can't write into it now. It is working, and the bridge"
-    " doesn't restart a session mid-turn: send again once it is idle, and the bridge restarts it in place"
-    " first, its conversation kept."
+    " doesn't restart a session mid-turn, so send again once it is idle, and the bridge then restarts it in"
+    " place first and keeps its conversation."
 )
 IN_A_WINDOW = (
     "'{name}' lost its relay channel, so the bridge can't write into it. It runs in a window, which the"
-    " bridge can't restart: the owner types to it there, or closes it and attach_conversation brings it"
+    " bridge can't restart, so the owner types to it there, or closes it and attach_conversation brings it"
     " back with its conversation."
 )
 FAILED = (
     "'{name}' lost its relay channel, and restarting it in place failed: {why}. attach_conversation with"
-    " claude_session_id {sid} brings it back with its conversation; if list_active_sessions still shows it"
-    " running, stop_active_session with now=true first."
+    " claude_session_id {sid} brings it back with its conversation, but if list_active_sessions still shows"
+    " it running, call stop_active_session with now=true first."
 )
 
 

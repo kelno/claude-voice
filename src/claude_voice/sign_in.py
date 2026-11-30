@@ -16,12 +16,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-EXPIRED = "Claude Code's sign-in has run out: run claude on the PC and type /login, then send again."
+EXPIRED = "Claude Code's sign-in has run out, so run claude on the PC and type /login, then send again."
 # A sign-in made elsewhere can end this PC's without its date passing (2026-11-12), so the date
 # can't rule it out; a session's own answer shows it.
 MAYBE_ENDED = (
     'If sessions answer "Login expired", Claude Code\'s sign-in has ended even though its date '
-    "hasn't passed: run claude on the PC and type /login."
+    "hasn't passed, so run claude on the PC and type /login."
 )
 
 

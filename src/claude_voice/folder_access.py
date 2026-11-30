@@ -157,7 +157,7 @@ class Access:
         with self.db:
             gone = self.db.execute("DELETE FROM access_grants WHERE folder=?", (str(p),)).rowcount
         if not gone:
-            raise ValueError(f"{p} was not opened with open_folder; health lists the opened folders")
+            raise ValueError(f"{p} was not opened with open_folder, and health lists the opened folders")
         return p
 
 

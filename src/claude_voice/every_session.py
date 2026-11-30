@@ -29,7 +29,7 @@ TERMINAL_ENTRYPOINTS = (None, "cli")
 # offers nothing outside the app that closes one (desktop app 5.11492, read 2026-11-17).
 DESKTOP_WHY = (
     "it runs in the Claude desktop app, which starts it again or shows an error when its process is"
-    " ended from outside; the owner closes it there"
+    " ended from outside, so the owner closes it there"
 )
 
 

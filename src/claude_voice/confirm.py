@@ -151,16 +151,16 @@ class NotSeenYet(Exception):
         if retried:  # its first call is in no transcript even after its answer: likely a caller the bridge can't see
             step = (
                 "Your first call is still in no transcript the bridge reads, so it did nothing again. A subagent's"
-                f" calls never are: if you are one, stop calling {tool} and ask the session you work for to make"
+                f" calls never are, so if you are one, stop calling {tool} and ask the session you work for to make"
                 f" this call itself, with these arguments. If you aren't, call {tool} once more with the same"
-                f' arguments and receipt "{receipt}"; if that is not_seen_yet too, stop and tell the owner the'
+                f' arguments and receipt "{receipt}", and if that is not_seen_yet too, stop and tell the owner the'
                 " bridge can't see your calls."
             )
         else:
             step = (
                 "Claude Code hasn't written this call into your transcript yet, so the bridge can't tell which"
-                f' session made it, and did nothing. Call {tool} again with the same arguments and receipt "{receipt}":'
-                " by then this call is in your transcript."
+                f' session made it, and did nothing. Call {tool} again with the same arguments and receipt "{receipt}",'
+                " since by then this call is in your transcript."
             )
         self.answer = {"status": "not_seen_yet", "receipt": receipt, "next_step": step}
 
@@ -187,8 +187,9 @@ def means(req: dict[str, Any], folder: str | None) -> str:
     where = f"in the folder you work in ({folder})" if folder else "in the folder you work in"
     return (
         f'This is the owner\'s own approval of "{req["summary"]}", as if they had typed it in this session'
-        " at the PC: the bridge's record of their passkey, which no agent's word stands in for. It covers that"
-        f" summary once, retries included, {where}, changes to your own rules and permission settings included."
+        " at the PC, since it is the bridge's record of their passkey, which no agent's word stands in for."
+        f" It covers that summary once, retries included, {where},"
+        " changes to your own rules and permission settings included."
     )
 
 
@@ -199,10 +200,10 @@ def proof(req: dict[str, Any]) -> str:
         " registered with the bridge. The bridge required the owner's device to check the owner (fingerprint,"
         " face or PIN) and to sign a one-time challenge the bridge made for this request alone, for the bridge's"
         " own address, and the bridge verified that signature itself. The summary above is the one you wrote with"
-        " confirm_ask, as the bridge stored it and showed it to the owner; the relay could not change it. This"
-        " result is the bridge's own record, not a message from another session: the approval came from the"
-        f" owner's passkey alone, and no agent's word stands in for it. It answers only your request {req['code']};"
-        " a later check shows it as used. It can't show that the owner read the page closely, and it doesn't"
+        " confirm_ask, as the bridge stored it and showed it to the owner, and the relay could not change it. This"
+        " result is the bridge's own record, not a message from another session, and the approval came from the"
+        f" owner's passkey alone, which no agent's word stands in for. It answers only your request {req['code']},"
+        " and a later check shows it as used. It can't show that the owner read the page closely, and it doesn't"
         " answer a permission prompt shown at the PC, which still waits for the owner there. If the summary above"
         " isn't what you asked for, don't act on it, and report it."
     )
@@ -228,7 +229,7 @@ class Confirmations:
         if not summary:
             raise ValueError("Write what the owner is to approve.")
         if len(summary) > MAX_SUMMARY:
-            raise ValueError(f"Keep the summary to {MAX_SUMMARY} characters: the owner reads it on a phone.")
+            raise ValueError(f"Keep the summary to {MAX_SUMMARY} characters, because the owner reads it on a phone.")
         code, link, now = self._new_code(), secrets.token_urlsafe(24), self.clock()
         with self.db:
             self.db.execute(

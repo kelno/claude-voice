@@ -27,7 +27,7 @@ CLOSED_WITHIN_HOURS = 24
 # Containers of other issues rather than work a session does.
 SKIPPED_TYPES = ("epic",)
 # What fleet_recap says when asked for beads while none is set, for the asker to pass on.
-NOT_SET = "The bridge has no beads store: its config.toml names no beads_export."
+NOT_SET = "The bridge has no beads store, because its config.toml names no beads_export."
 
 
 class Unreadable(ValueError):

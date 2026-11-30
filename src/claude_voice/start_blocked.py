@@ -33,6 +33,6 @@ def refusal(wanted: str, record: dict[str, Any]) -> str:
     """What the caller is told about a session waiting at a prompt before it starts."""
     short = str(record.get("daemonShort") or str(record.get("sessionId", ""))[:8])
     return (
-        f"{wanted} was started but waits at a Claude Code prompt before it runs: {record['needs']}."
-        f" Nothing reaches it until the owner answers it: in a terminal, `claude attach {short}`."
+        f"{wanted} was started but waits at a Claude Code prompt before it runs, which says: {record['needs']}."
+        f" Nothing reaches it until the owner answers it in a terminal, with `claude attach {short}`."
     )

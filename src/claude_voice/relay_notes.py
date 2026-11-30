@@ -19,11 +19,11 @@ log = logging.getLogger("claude_voice")
 NOTE_BYTES = 32 * 1024
 # What the relay reads first: what these notes are, since the guide doesn't name them.
 OPENING = (
-    "The owner's notes for you as the relay, from their own setup: read them with the guide, "
-    "which they build on. A link [[path|text]] names another note; those given here are below."
+    "These are the owner's notes for you as the relay, from their own setup, so read them with the guide, "
+    "which they build on. A link [[path|text]] names another note, and those given here are below."
 )
 UNREAD = (
-    "The bridge couldn't read this note ({path}): work from the guide and the notes below, "
+    "The bridge couldn't read this note ({path}), so work from the guide and the notes below, "
     "and tell the owner once that the bridge couldn't read their note {name}."
 )
 FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
