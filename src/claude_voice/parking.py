@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 # may have read only the start of stop_active_session's description.
 SAY = (
     "{name} is parked, not stopped, so it stays in the owner's session list in the Claude app, at rest, "
-    "until Claude Code closes it about 8 hours after it last worked (sooner when memory runs low). "
+    "until Claude Code closes it about 8 hours after it last worked. "
     "Once closed, the app still lists it, shown offline, but a message typed to it there waits "
     "unseen until the bridge resumes it. stop_active_session with now=true stops it at once and "
     "takes it off that list."

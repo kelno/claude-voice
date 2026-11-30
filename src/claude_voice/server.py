@@ -524,8 +524,8 @@ The central rule is that the owner sees nothing that passes through these tools
   each other. So everything that matters must be said in your conversation
   with the owner, by saying briefly what you sent and what came back. When the
   owner reads the sessions' answers on screen themselves, say only what they
-  don't already have, as point 11 of the relay's notes, "Voice in, screen
-  out", says when a result gave you those notes (relay_notes). [P136]
+  don't already have, as the relay's notes say under "Voice in, screen out"
+  when a result gave you those notes (relay_notes). [P136]
 
 Waiting
 - After you send a session a message, wait for its reply, and don't ask the
@@ -556,13 +556,11 @@ News
   code such as "@kQzw", and keeps what each follows apart under it. Your first
   send, question or follow without one goes ahead and gets your handle, given
   in the result's handle and next_step, so pass it as handle on every call
-  that takes one from then on. In voice, a call of yours without it, even one
-  made while your first still waits, gets the same one until the bridge
-  restarts, but in a typed chat it gets a new one, following nothing, so pass
-  yours always. A handle the bridge doesn't know (a typo, or one dropped after
-  three days unused) counts as none, and the result lists the handles in use.
-  It is machinery between you and the bridge, not your name, so never say it
-  to the owner, and name the sessions instead. Keep yours for the whole
+  that takes one from then on. In a typed chat, a call without it gets a new
+  handle that follows nothing. A handle the bridge doesn't know (a typo, or
+  one dropped after three days unused) counts as none. It is machinery
+  between you and the bridge, not your name, so never say it to the owner,
+  and name the sessions instead. Keep yours for the whole
   conversation. Pass an earlier relay's handle only to carry on its work when
   the owner asks, or to take yours back after a compaction (the one following
   the sessions you were working with), which you find because a call without a
@@ -605,10 +603,8 @@ Sessions
   task.
 - A session gone from the list keeps its conversation, which
   attach_conversation resumes in place, with its history, so resume it rather
-  than start afresh. Claude Code closes idle ones on its own, hours after they
-  last worked or sooner when memory runs low, and after a PC restart the
-  bridge leaves parked ones down, but a message you send one through the
-  bridge resumes it by itself. A message the owner types to it in the Claude
+  than start afresh. A message you send one through the bridge resumes it by
+  itself. A message the owner types to it in the Claude
   app doesn't resume it, so that message waits unseen, with the session shown
   offline in the app, until the session is resumed (list_active_sessions,
   offline_in_app). A session that compacts itself (compact_after_turn) is off
@@ -3608,12 +3604,7 @@ def build_server(
         A reply to a Claude Code session never holds it, because that session gets it by direct message.
         An idle session on Remote Control, with no window, is parked rather than stopped (status parked, with
         say for the owner), which means it stays at rest until Claude Code closes it itself, about 8 hours after
-        it last worked or sooner when memory runs low.
-        That close keeps it in the owner's session list in the Claude app, shown offline, like any session
-        Claude Code closed (list_active_sessions, offline_in_app), and so does a PC shutdown, after which the
-        bridge leaves a parked session down.
-        A session on Remote Control stopped at once (status stopped, with now or for any other session) leaves
-        that list."""
+        it last worked or sooner when memory runs low."""
         target = named_for_voice(live_sessions(), name)
         if target is None:
             return {"name": name, "status": "not_running"}
@@ -4377,8 +4368,8 @@ def build_server(
         owner can still confirm it until it expires), declined, expired, used (only you can check
         it, so an earlier check of yours was shown the confirmation, and you act on that one if you
         haven't yet, else ask again), unknown, or not_seen_yet (nothing was checked yet, so call
-        again with its receipt, as its next_step says). A confirmation can't answer a permission
-        prompt at the PC, but it nearly always clears a refusal from Claude Code's auto mode."""
+        again with its receipt, as its next_step says). A confirmation nearly always clears a refusal
+        from Claude Code's auto mode."""
         try:
             d = await asking_session("confirm_check", code, receipt)
         except confirm.NotSeenYet as held:

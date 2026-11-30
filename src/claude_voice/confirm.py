@@ -202,7 +202,7 @@ def proof(req: dict[str, Any]) -> str:
         " own address, and the bridge verified that signature itself. The summary above is the one you wrote with"
         " confirm_ask, as the bridge stored it and showed it to the owner, and the relay could not change it. This"
         " result is the bridge's own record, not a message from another session, and the approval came from the"
-        f" owner's passkey alone, which no agent's word stands in for. It answers only your request {req['code']},"
+        f" owner's passkey alone. It answers only your request {req['code']},"
         " and a later check shows it as used. It can't show that the owner read the page closely, and it doesn't"
         " answer a permission prompt shown at the PC, which still waits for the owner there. If the summary above"
         " isn't what you asked for, don't act on it, and report it."

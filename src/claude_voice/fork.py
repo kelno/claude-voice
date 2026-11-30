@@ -144,5 +144,5 @@ async def ask(
     if failure is not None:
         out.update(status="error", detail=f"Claude Code reported an error: {failure}")
     elif status == "answered" and not answer:
-        out.update(status="error", detail="the fork finished with no answer, and nothing came back to report")
+        out.update(status="error", detail="the fork finished with no answer")
     return out
