@@ -3221,14 +3221,14 @@ def build_server(
         if start_in is not None and start_in not in config.LAUNCHES:
             raise ToolError(f"start_in is one of: {', '.join(config.LAUNCHES)}")
         how, started_in, where_note = how_to_start(str(path), wanted, start_in, remote_control)
-        since = time.time()
+        named = lambda d: d.get("name") == wanted  # noqa: E731
+        before = start_blocked.needs_before(jobs_dir, str(path), named)
         try:
             given = {k: v for k, v in options.items() if v is not None}
             printed = await start_background(str(path), wanted, **given, **how) or ""
         except Exception as exc:
             raise ToolError(f"Claude Code could not start a session: {exc}") from None
-        named = lambda d: d.get("name") == wanted  # noqa: E731
-        return await once_listed(path, named, wanted, printed, since, started_in, where_note)
+        return await once_listed(path, named, wanted, printed, before, started_in, where_note)
 
     async def wake_listed(path: Path, session_id: str) -> dict[str, Any]:
         """Continue a former background session in place and wait until it is listed. It runs with
@@ -3238,6 +3238,8 @@ def build_server(
             # Every caller comes through here: attach_conversation, a message to a closed session,
             # and the wake at start after a bridge that stopped while it was bringing one up.
             raise start_blocked.StillStarting(session_id, session_id, None)
+        by_id = lambda d: d.get("sessionId") == session_id  # noqa: E731
+        before = start_blocked.needs_before(jobs_dir, str(path), by_id)
         since = time.time()
         try:
             printed = await wake_background(str(path), session_id) or ""
@@ -3252,16 +3254,15 @@ def build_server(
                 f"Claude Code started a new session ({other}, now stopped) instead of resuming {session_id}"
             )
         try:
-            return await once_listed(
-                path, lambda d: d.get("sessionId") == session_id, session_id, printed, since, session_id=session_id
-            )
-        except start_blocked.StillStarting:
+            return await once_listed(path, by_id, session_id, printed, before, session_id=session_id)
+        except start_blocked.StillStarting as slow:
             woke_at = jobs.spawned(daemon_log).get(session_id[:8], "")
             # RULE: a wake claude code never started is not answered as starting
             if woke_at < jobs.stamp(datetime.fromtimestamp(since, UTC)):
                 raise ToolError(
                     f"Claude Code was asked to resume {session_id}, but its daemon log shows no start since,"
                     " so it isn't starting. Attach it again to try once more."
+                    + start_blocked.still_waiting_note(slow.waiting_on)
                 ) from None
             raise
 
@@ -3270,14 +3271,15 @@ def build_server(
         match: Callable[[dict[str, Any]], bool],
         wanted: str,
         printed: str,
-        since: float,
+        before: Mapping[str, str],
         started_in: str = "background",
         where_note: str | None = None,
         session_id: str | None = None,
     ) -> dict[str, Any]:
         """The session just started in `path` once Claude Code lists it, recorded so the bridge may
-        stop it, with what Claude Code printed as notes. `session_id` is the id it runs under,
-        when the start knows it."""
+        stop it, with what Claude Code printed as notes. `before` is what its job records said it
+        needed before the start (start_blocked.needs_before), and `session_id` the id it runs
+        under, when the start knows it."""
         notes = [line.strip() for line in printed.splitlines() if line.strip().startswith("note:")]
 
         def listed(d: dict[str, Any]) -> bool:
@@ -3299,12 +3301,14 @@ def build_server(
                     **({"claude_code_note": " ".join(notes)} if notes else {}),
                 }
             # RULE: a session waiting at a prompt before it starts is reported at once, with the prompt
-            at_prompt = start_blocked.waiting_at_start(jobs_dir, str(path), match, since)
+            at_prompt = start_blocked.waiting_at_start(jobs_dir, str(path), match, before)
             if at_prompt:
                 store.record_started(str(at_prompt.get("sessionId")), str(at_prompt.get("name") or wanted), str(path))
                 raise ToolError(start_blocked.refusal(wanted, at_prompt))
             await asyncio.sleep(0.2)
-        raise start_blocked.StillStarting(wanted, session_id, start_seconds)
+        # RULE: a start still waiting on the need it had before names it
+        waiting = start_blocked.still_waiting(jobs_dir, str(path), match, before)
+        raise start_blocked.StillStarting(wanted, session_id, start_seconds, waiting)
 
     async def with_link(out: dict[str, Any], expected: bool) -> dict[str, Any]:
         """A start's or resume's result with the session's app_url, once Remote Control has given
@@ -3973,7 +3977,8 @@ def build_server(
             # RULE: a resumed session slow to be listed is answered as starting
             if slow.session_id is None:
                 raise
-            return {**start_blocked.starting(label or "", slow.session_id, under_root(str(path))), **copied}
+            folder_shown = under_root(str(path))
+            return {**start_blocked.starting(label or "", slow.session_id, folder_shown, slow.waiting_on), **copied}
         if out["claude_session_id"] != original:
             out["copied_from"] = original
         return await with_link(out, expected=True)  # a resume is on Remote Control
@@ -4094,9 +4099,14 @@ def build_server(
             raise ToolError(str(exc)) from None
         try:
             await resume_in(path, str(known["name"]), sid)
-        except start_blocked.StillStarting:
+        except start_blocked.StillStarting as slow:
             # RULE: a message to a closed session slow to come back says it was not sent
-            raise ToolError(start_blocked.NOT_SENT.format(name=known["name"], why=why)) from None
+            not_sent = start_blocked.NOT_SENT.format(name=known["name"], why=why)
+            raise ToolError(not_sent + start_blocked.still_waiting_note(slow.waiting_on)) from None
+        except ToolError as exc:
+            # RULE: a message whose session could not be resumed says it was not sent
+            # Such as one stopped at a start prompt: without this, the sender takes it for delivered later (F289).
+            raise ToolError(f"{exc} The message wasn't sent.") from None
         return find_live(sid), f"it was {why}, so the bridge resumed it in place first"
 
     def reachable() -> list[dict[str, Any]]:

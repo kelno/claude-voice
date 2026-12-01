@@ -1,0 +1,5 @@
+[[rule]]
+name = "a start still waiting on the need it had before names it"
+file = "src/claude_voice/server.py"
+find = 'waiting = start_blocked\.still_waiting\(jobs_dir, str\(path\), match, before\)'
+replace = 'waiting = None'

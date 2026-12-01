@@ -1,0 +1,5 @@
+[[rule]]
+name = "a question the session asked before its start is not taken for a start prompt"
+file = "src/claude_voice/start_blocked.py"
+find = 'if record and record\.get\("state"\) == "blocked" and needs and before\.get\(path\) != needs:'
+replace = 'if record and record.get("state") == "blocked" and needs:'

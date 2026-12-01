@@ -9,7 +9,7 @@ A session can also simply be slow to come up: one woken with a long conversation
 agent might wake it again and start a second copy, so it is told it is still starting."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +28,33 @@ NOT_SENT = (
 )
 
 
+def still_waiting_note(record: dict[str, Any] | None) -> str:
+    """For a start whose wait ran out while the session's job record still shows the need it had
+    before the start: that need may be the session's own last question, or a Claude Code prompt
+    it stopped at again (a second wake in a folder with an unapproved server, say). Unnamed, the
+    caller would retry for ever, each try leaving one more process waiting (2026-11-29)."""
+    if not record:
+        return ""
+    return (
+        f" Its job record still shows it waiting, as before this start, on: {record.get('needs')}. That may be its"
+        " own last question to its owner, or a Claude Code prompt it stopped at again, which the owner answers in a"
+        f" terminal with `claude attach {_short(record)}`, so if it isn't listed within a minute, tell the owner that."
+    )
+
+
 class StillStarting(ToolError):
     """Claude Code started the session but hasn't listed it within the bridge's wait.
     `session_id` is the id it will run under when that is certain, which only a former background
-    session woken in place is: any other start may come up under a new id, or not at all."""
+    session woken in place is: any other start may come up under a new id, or not at all.
+    `waiting_on` is its job record when that still shows the need it had before the start."""
 
-    def __init__(self, wanted: str, session_id: str | None, seconds: float | None) -> None:
+    def __init__(
+        self,
+        wanted: str,
+        session_id: str | None,
+        seconds: float | None,
+        waiting_on: dict[str, Any] | None = None,
+    ) -> None:
         """`seconds` is how long the bridge waited for it, None when it didn't start it again
         because Claude Code was still bringing it up from an earlier start."""
         if seconds is None:
@@ -47,45 +68,88 @@ class StillStarting(ToolError):
             said = f"Claude Code started {wanted} but hasn't listed it after {seconds:g} s, {likely}."
         super().__init__(
             f"{said} list_active_sessions shows it once it's up,"
-            " so look there in a minute rather than starting it again."
+            f" so look there in a minute rather than starting it again.{still_waiting_note(waiting_on)}"
         )
         self.session_id = session_id
+        self.waiting_on = waiting_on
 
 
-def starting(name: str, session_id: str, folder: str) -> dict[str, Any]:
+def starting(name: str, session_id: str, folder: str, waiting_on: dict[str, Any] | None = None) -> dict[str, Any]:
     """The answer for a session Claude Code is still bringing up."""
     return {
         "name": name,
         "claude_session_id": session_id,
         "folder": folder,
         "status": "starting",
-        "note": STARTING_NOTE,
+        "note": STARTING_NOTE + still_waiting_note(waiting_on),
+    }
+
+
+def _short(record: dict[str, Any]) -> str:
+    return str(record.get("daemonShort") or str(record.get("sessionId", ""))[:8])
+
+
+def _records(
+    jobs_dir: Path, cwd: str, match: Callable[[dict[str, Any]], bool]
+) -> Iterator[tuple[str, dict[str, Any] | None]]:
+    """The job records of sessions in `cwd` matching `match`, by their path, and every record that
+    couldn't be read (being written, or held by another process) as None, since it may be one."""
+    for path in jobs_dir.glob("*/state.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            yield str(path), None
+            continue
+        if isinstance(record, dict) and record.get("cwd") == cwd and match(record):
+            yield str(path), record
+
+
+def needs_before(jobs_dir: Path, cwd: str, match: Callable[[dict[str, Any]], bool]) -> dict[str, str | None]:
+    """What each matching job record says its session needs, read just before a start, and None
+    for a record that couldn't be read then.
+
+    Claude Code also shows a session blocked when its own last turn asked its owner something,
+    with that question as what it needs, and keeps it there across a retire and a wake. Read
+    after a resume, it looked like a prompt the start had stopped at (2026-12-01, F289), so only
+    a need that wasn't there before the start counts as one. The file's time can't tell: on
+    Windows it can lag the clock read just before the start."""
+    return {
+        path: (str(record.get("needs") or "") if record else None) for path, record in _records(jobs_dir, cwd, match)
     }
 
 
 def waiting_at_start(
-    jobs_dir: Path, cwd: str, match: Callable[[dict[str, Any]], bool], since: float
+    jobs_dir: Path, cwd: str, match: Callable[[dict[str, Any]], bool], before: Mapping[str, str | None]
 ) -> dict[str, Any] | None:
-    """The job record of a session in `cwd` matching `match`, changed at or after `since` (a
-    time stamp in seconds), that Claude Code shows blocked with what it needs; or None."""
-    for path in jobs_dir.glob("*/state.json"):
-        try:
-            if path.stat().st_mtime < since:
-                continue
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(record, dict) or record.get("cwd") != cwd or not match(record):
-            continue
-        if record.get("state") == "blocked" and record.get("needs"):
+    """The job record of a session in `cwd` matching `match` that Claude Code shows blocked with
+    a need it didn't have before the start (`before`, from needs_before); or None. A prompt that
+    repeats the need the session had before isn't seen here, and the start's wait runs out
+    instead, with still_waiting naming it."""
+    for path, record in _records(jobs_dir, cwd, match):
+        needs = record.get("needs") if record else None
+        # RULE: a job record unreadable before the start is not taken for a start prompt
+        if path in before and before[path] is None:
+            continue  # what it needed then is unknown, so a need now may be the session's own question
+        # RULE: a question the session asked before its start is not taken for a start prompt
+        if record and record.get("state") == "blocked" and needs and before.get(path) != needs:
+            return record
+    return None
+
+
+def still_waiting(
+    jobs_dir: Path, cwd: str, match: Callable[[dict[str, Any]], bool], before: Mapping[str, str | None]
+) -> dict[str, Any] | None:
+    """The job record of a session in `cwd` matching `match` that still shows it blocked on the
+    very need it had before the start; or None."""
+    for path, record in _records(jobs_dir, cwd, match):
+        if record and record.get("state") == "blocked" and record.get("needs") and before.get(path) == record["needs"]:
             return record
     return None
 
 
 def refusal(wanted: str, record: dict[str, Any]) -> str:
     """What the caller is told about a session waiting at a prompt before it starts."""
-    short = str(record.get("daemonShort") or str(record.get("sessionId", ""))[:8])
     return (
         f"{wanted} was started but waits at a Claude Code prompt before it runs, which says: {record['needs']}."
-        f" Nothing reaches it until the owner answers it in a terminal, with `claude attach {short}`."
+        f" Nothing reaches it until the owner answers it in a terminal, with `claude attach {_short(record)}`."
     )

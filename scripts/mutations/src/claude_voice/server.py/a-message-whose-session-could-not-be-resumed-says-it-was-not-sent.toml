@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message whose session could not be resumed says it was not sent"
+file = "src/claude_voice/server.py"
+find = 'raise ToolError\(f"\{exc\} The message wasn.t sent\."\) from None'
+replace = 'raise'

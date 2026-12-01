@@ -493,6 +493,136 @@ async def test_a_message_to_a_closed_session_slow_to_come_back_says_it_was_not_s
     assert res.is_error and "wasn't sent" in res.content[0].text and delivered == []
 
 
+class AskingWaker(Starter):
+    """Stands in for `claude --resume <id> --bg` on a session whose last turn asked its owner a
+    question: Claude Code's job record shows it blocked with that question as what it needs, before
+    the wake and after, and rewritten at the wake. The session is listed a moment later. With
+    `prompt`, the wake instead stops at a new Claude Code prompt and is never listed."""
+
+    def __init__(self, live, jobs, cwd, question, prompt=None, spawn_log=None):
+        super().__init__(live)
+        self.jobs, self.question, self.prompt, self.cwd = jobs, question, prompt, cwd
+        self.spawn_log = spawn_log  # Claude Code's daemon log, to which the wake adds its spawn line
+        self.record = jobs / OLD[:8] / "state.json"
+        self.record.parent.mkdir(parents=True)
+        self.write(question)
+
+    def write(self, needs, cwd=None):
+        record = {"state": "blocked", "needs": needs, "sessionId": OLD, "daemonShort": OLD[:8]}
+        self.record.write_text(json.dumps({**record, "cwd": cwd or self.cwd}))
+
+    async def wake(self, cwd, session_id):
+        import asyncio
+
+        from claude_voice import jobs
+
+        self.woken.append((cwd, session_id))
+        if self.spawn_log:
+            with self.spawn_log.open("a", encoding="utf-8") as f:
+                f.write(f"[{jobs.stamp()}] [bg] bg spawned {session_id[:8]} (fleet)\n")
+        self.write(self.prompt or self.question, cwd)  # the daemon rewrites the record at the wake
+        if not self.prompt:  # listed a moment after the record is rewritten, once the wake returned
+            asyncio.get_running_loop().call_later(0.6, self.registered, cwd, "Prompt test", session_id)
+
+
+QUESTION = "OK on F287 with no rule change for the bridge fix?"
+PROMPT = "approve 1 new project MCP server (vam) — attach to respond"
+
+
+def asking(tmp_path, world, prompt=None, question=QUESTION, spawn_log=None, **options):
+    async def known():
+        return {OLD}
+
+    root, _ = world
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    waker = AskingWaker(world[1], jobs, str((root / "billing").resolve()), question, prompt, spawn_log)
+    return waker, resuming(tmp_path, world, waker, background_sessions=known, jobs_dir=jobs, **options)
+
+
+async def test_a_question_the_session_asked_before_its_start_is_not_taken_for_a_start_prompt(tmp_path, world):
+    # Seen 5 times on 2026-11-30 and 2026-12-01 (F289): sessions Claude Code retired while they
+    # waited on the owner were resumed fine, but the bridge quoted their own last question as a
+    # Claude Code prompt and answered with an error.
+    waker, server = asking(tmp_path, world)
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not res.is_error, res.content[0].text
+    assert res.structured_content["claude_session_id"] == OLD and res.structured_content["status"] == "idle"
+
+
+async def test_a_message_to_a_closed_session_that_had_asked_a_question_is_delivered(tmp_path, world):
+    # The same false prompt on message_active_session lost the message (F289).
+    delivered = []
+
+    async def deliver(name, text):
+        delivered.append(name)
+        return {"delivered": True, "detail": ""}
+
+    root, _ = world
+    log = tmp_path / "daemon.log"
+    log.write_text(f"[2026-12-01T13:14:00.000Z] [bg] bg retire {OLD[:8]}: idle-prompt, idle 15h\n")
+    waker, server = asking(tmp_path, world, deliver=deliver, daemon_log=log)
+    Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
+    async with Client(server) as c:
+        res = await c.call_tool("message_active_session", {"session": "Prompt test", "message": "Hi"})
+    assert not res.is_error, res.content[0].text
+    assert delivered == ["Prompt test"] and res.structured_content["delivered"] is True
+
+
+async def test_a_resume_that_stops_at_a_new_prompt_still_reports_it(tmp_path, world):
+    # A new server in the folder's .mcp.json stops a resumed session at an approval prompt
+    # (2026-11-29): that need is new at this start, so it is still reported at once.
+    waker, server = asking(tmp_path, world, prompt=PROMPT)
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert res.is_error and PROMPT in res.content[0].text
+
+
+async def test_a_start_still_waiting_on_the_need_it_had_before_names_it(tmp_path, world):
+    # Woken again while still at the same prompt (a folder's unapproved .mcp.json server), the
+    # session shows no new need. Answered only "starting", the caller would retry for ever, each
+    # try leaving one more process waiting (2026-11-29), and never hear of the prompt.
+    log = tmp_path / "daemon.log"
+    log.write_text("")
+    waker, server = asking(tmp_path, world, prompt=PROMPT, question=PROMPT, spawn_log=log, daemon_log=log)
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not res.is_error, res.content[0].text
+    out = res.structured_content
+    assert out["status"] == "starting" and PROMPT in out["note"] and f"claude attach {OLD[:8]}" in out["note"]
+
+
+async def test_a_job_record_unreadable_before_the_start_is_not_taken_for_a_start_prompt(tmp_path, world):
+    # Half written, or held by another process, the record gave no need before the start, and the
+    # session's own question read after the wake would count as a new one (F289's error again).
+    waker, server = asking(tmp_path, world)
+    waker.record.write_text('{"state": "blocked", "needs": "OK on')
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not res.is_error, res.content[0].text
+    assert res.structured_content["status"] == "idle"
+
+
+async def test_a_message_whose_session_could_not_be_resumed_says_it_was_not_sent(tmp_path, world):
+    # Its session stopped at a start prompt: the sender must not take the message for delivered.
+    delivered = []
+
+    async def deliver(name, text):
+        delivered.append(name)
+        return {"delivered": True, "detail": ""}
+
+    root, _ = world
+    log = tmp_path / "daemon.log"
+    log.write_text(f"[2026-12-01T13:14:00.000Z] [bg] bg retire {OLD[:8]}: idle-prompt, idle 15h\n")
+    waker, server = asking(tmp_path, world, prompt=PROMPT, deliver=deliver, daemon_log=log)
+    Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
+    async with Client(server) as c:
+        res = await c.call_tool("message_active_session", {"session": "Prompt test", "message": "Hi"})
+    text = res.content[0].text
+    assert res.is_error and PROMPT in text and "wasn't sent" in text and delivered == []
+
+
 async def test_a_resumed_session_can_be_stopped_like_one_the_bridge_started(tmp_path, world):
     stopper = Stopper(world[1])
     root, live = world

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a job record unreadable before the start is not taken for a start prompt"
+file = "src/claude_voice/start_blocked.py"
+find = 'if path in before and before\[path\] is None:'
+replace = 'if False:'
