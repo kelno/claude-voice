@@ -4892,7 +4892,16 @@ def build_server(
     )
     async def message_active_session(
         session: Annotated[str, Field(description=SESSION_PARAM)],
-        message: Annotated[str, Field(description="What to send, which the session answers to you, the relay.")],
+        # A reminder at the moment of writing: relays, and the Coordinator in its briefs, kept asking
+        # sessions for a short or by-ear version when the owner was tired, despite the relay's notes,
+        # and this line cut it in cold reads (owner, 2026-12-02; ledger F295, P496).
+        message: Annotated[
+            str,
+            Field(
+                description="What to send, which the session answers to you, the relay. Unless the owner asked, "
+                "leave the length, form and timing of its answer to it."
+            ),
+        ],
         handle: Annotated[str | None, Field(description=HANDLE_PARAM)] = None,
     ) -> dict[str, Any]:
         """Send to a session and return at once, for wait_for_session to get the reply.
@@ -5209,7 +5218,16 @@ def build_server(
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     async def ask_active_session(
         session: Annotated[str, Field(description=SESSION_PARAM)],
-        message: Annotated[str, Field(description="What to ask, which the session answers to you, the relay.")],
+        # A reminder at the moment of writing: relays, and the Coordinator in its briefs, kept asking
+        # sessions for a short or by-ear version when the owner was tired, despite the relay's notes,
+        # and this line cut it in cold reads (owner, 2026-12-02; ledger F295, P496).
+        message: Annotated[
+            str,
+            Field(
+                description="What to ask, which the session answers to you, the relay. Unless the owner asked, "
+                "leave the length, form and timing of its answer to it."
+            ),
+        ],
         wait_seconds: OptionalWait = None,
         max_chars: Annotated[int, Field(description=MAX_CHARS_PARAM)] = 600,
         handle: Annotated[str | None, Field(description=HANDLE_PARAM)] = None,
