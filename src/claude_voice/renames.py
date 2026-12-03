@@ -109,7 +109,7 @@ def apply(rows: Iterable[dict[str, Any]], names: dict[str, tuple[str, str]], ali
 def called(d: dict[str, Any], session: str, old_names: bool = False, any_case: bool = False) -> bool:
     """Whether `session` names this running session: by name or id, or with `old_names`
     by a name it had before; with `any_case`, whatever the capitals, the asterisk and a status
-    in round brackets at its end, which the owner's name may carry ("Arborist* (waiting)")."""
+    in round brackets at its end, which the owner's name may carry ("Shaman* (waiting)")."""
 
     def same(a: Any) -> bool:
         if a is None:
@@ -143,7 +143,7 @@ def find(rows: list[dict[str, Any]], session: str) -> dict[str, Any] | None:
     """The running session `session` names: by its own name, exactly, then whatever the capitals and
     the asterisk, as a name said aloud comes back with the capitals the transcription chose and no
     asterisk; only then by a name it had, the same way, so another session's old name never beats a
-    session's own ("Coordinator" finds "Coordinator*" before the session once called "Coordinator").
+    session's own ("Chief" finds "Chief*" before the session once called "Chief").
     Raises Ambiguous when, capitals and asterisk aside, it names more than one session and none exactly."""
     for old_names in (False, True):
         # RULE: a session's own name is found before another's old name

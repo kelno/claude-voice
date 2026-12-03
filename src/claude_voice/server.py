@@ -4892,7 +4892,7 @@ def build_server(
     )
     async def message_active_session(
         session: Annotated[str, Field(description=SESSION_PARAM)],
-        # A reminder at the moment of writing: relays, and the Coordinator in its briefs, kept asking
+        # A reminder at the moment of writing: relays, and the chief in their briefs, kept asking
         # sessions for a short or by-ear version when the owner was tired, despite the relay's notes,
         # and this line cut it in cold reads (owner, 2026-12-02; ledger F295, P496).
         message: Annotated[
@@ -5218,7 +5218,7 @@ def build_server(
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     async def ask_active_session(
         session: Annotated[str, Field(description=SESSION_PARAM)],
-        # A reminder at the moment of writing: relays, and the Coordinator in its briefs, kept asking
+        # A reminder at the moment of writing: relays, and the chief in their briefs, kept asking
         # sessions for a short or by-ear version when the owner was tired, despite the relay's notes,
         # and this line cut it in cold reads (owner, 2026-12-02; ledger F295, P496).
         message: Annotated[
