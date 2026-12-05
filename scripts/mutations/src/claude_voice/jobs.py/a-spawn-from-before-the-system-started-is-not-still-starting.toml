@@ -1,0 +1,5 @@
+[[rule]]
+name = "a spawn from before the system started is not still starting"
+file = "src/claude_voice/jobs.py"
+find = 'since_boot = stamp\(datetime\.fromtimestamp\(procs\.booted\(\) if booted is None else booted, UTC\)\)'
+replace = 'since_boot = ""'

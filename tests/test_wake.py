@@ -245,6 +245,40 @@ async def test_a_session_still_running_is_never_woken(tmp_path):
     assert await wake_interrupted(store, jobs, {"s-running", "s-dead"}, starter.wake) == ["s-dead"]
 
 
+async def test_a_session_still_starting_is_not_woken_again_at_start(tmp_path):
+    # The sessions named to wake at every start are woken first; one Claude Code was still bringing
+    # up when that wake's wait ran out isn't counted as woken, and showed no pid yet, so it was woken
+    # a second time, which can start an empty copy (the review of 2026-12-05).
+    work, store = setup(tmp_path)
+    for sid in ("s-starting", "s-dead"):
+        store.record_started(sid, sid, str(work))
+    starter = Starter(tmp_path, register=False)
+
+    async def jobs():
+        return [job("s-starting", work, state="blocked"), job("s-dead", work, state="done")]
+
+    woken = await wake_interrupted(
+        store, jobs, {"s-starting", "s-dead"}, starter.wake, starting=lambda sid: sid == "s-starting"
+    )
+    assert woken == ["s-dead"]
+
+
+def test_a_spawn_from_before_the_system_started_is_not_still_starting(tmp_path):
+    # A shutdown kills a session with no settled line: spawned a minute before it, the session
+    # counted as still starting after the reboot, so the wake at start, which runs once, left it
+    # down for good (the second review of 2026-12-05).
+    from datetime import UTC, datetime
+
+    from claude_voice import jobs as claude_jobs
+
+    log = tmp_path / "daemon.log"
+    log.write_text("[2026-11-21T09:35:30.000Z] [bg] bg spawned 852a88fe (fleet)\n")
+    now = datetime(2026, 11, 21, 9, 37, tzinfo=UTC)
+    booted = datetime(2026, 11, 21, 9, 36, 48, tzinfo=UTC).timestamp()
+    assert claude_jobs.still_starting("852a88fe", log, now, booted=booted) is False
+    assert claude_jobs.still_starting("852a88fe", log, now, booted=booted - 3600) is True
+
+
 # Seen 2026-11-21: a session stop_active_session had parked was woken after a PC restart, as if it
 # had been running for its own sake. Parking only keeps a session listed in the Claude app; the
 # owner asked for it to stop, so the bridge leaves it down (owner, 2026-11-21).

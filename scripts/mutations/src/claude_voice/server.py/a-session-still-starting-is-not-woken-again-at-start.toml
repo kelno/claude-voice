@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session still starting is not woken again at start"
+file = "src/claude_voice/server.py"
+find = 'if starting\(sid\):'
+replace = 'if False:'

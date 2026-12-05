@@ -1231,6 +1231,7 @@ async def wake_interrupted(
     skip: Collection[str] = (),
     still_parked: Callable[[str, str], bool] = lambda sid, cwd: False,
     spawned: Callable[[], Mapping[str, str]] = dict,
+    starting: Callable[[str], bool] = lambda sid: False,
 ) -> list[str]:
     """Wake the background sessions the last shutdown interrupted, the owner's own too.
 
@@ -1247,7 +1248,8 @@ async def wake_interrupted(
     A session started before the network is back runs without its claude.ai connectors, so when
     there is one to wake, `ready` is asked every `retry` seconds until claude.ai answers, for up
     to `patience` seconds; past that they are woken anyway. The ids in `skip` were just resumed
-    another way (wake_at_start.py) and are left out. So is a session stop_active_session had
+    another way (wake_at_start.py) and are left out, and so are those `starting` says Claude Code
+    is still bringing up from a start just made (jobs.still_starting). So is a session stop_active_session had
     parked (`still_parked`, by id and folder): parking only keeps it in the Claude app's list, and the
     owner asked for it to stop (owner, 2026-11-21). It is marked left down (parking.leave_down, with
     when Claude Code last started each session, from `spawned`), so it counts as closed until it
@@ -1266,6 +1268,11 @@ async def wake_interrupted(
         # RULE: a session still running is never woken
         if job.get("pid") and procs.alive(int(job["pid"])):
             continue  # a restart of the bridge alone: Claude Code lists one at rest as blocked or done too
+        # One the wake of the sessions named to wake at start left still coming up isn't in `skip`,
+        # and may show no pid yet (the review of 2026-12-05).
+        # RULE: a session still starting is not woken again at start
+        if starting(sid):
+            continue
         # RULE: a session parked when the bridge last ran is not woken at start
         if still_parked(sid, cwd):
             log.info("left %s (%s) down: it was parked when the bridge last ran", job.get("name") or sid, sid)
@@ -1804,6 +1811,7 @@ def build_server(
             skip=resumed,
             still_parked=lambda sid, cwd: parking.left_parked(was_parked, sid, last_write_ms(sid, cwd)),
             spawned=lambda: jobs.spawned(daemon_log),
+            starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
         )
 
     def last_write_ms(sid: str, cwd: str) -> float | None:

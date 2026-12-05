@@ -162,13 +162,21 @@ def spawned(log: Path = DAEMON_LOG) -> dict[str, str]:
 STARTING_SECONDS = 120
 
 
-def still_starting(short: str, log: Path = DAEMON_LOG, now: datetime | None = None) -> bool:
+def still_starting(
+    short: str, log: Path = DAEMON_LOG, now: datetime | None = None, booted: float | None = None
+) -> bool:
     """Whether Claude Code spawned background session `short` less than STARTING_SECONDS ago and
     hasn't settled it since. Such a session is running or still coming up, so waking it again
-    could start a second copy."""
+    could start a second copy. A spawn from before the system started (`booted`, a Unix time,
+    the system's own by default) is not one: a shutdown kills the session without a settled
+    line, and the bridge's wake at start, which runs once, would leave it down for good (the
+    second review of 2026-12-05). After a Windows shutdown with Fast Startup, the boot time stays
+    that of the start before, so such a spawn still counts there."""
     at = spawned(log).get(short)
     recent = stamp((now or datetime.now(UTC)) - timedelta(seconds=STARTING_SECONDS))
-    return at is not None and at >= recent and not settled_since(short, at, log)
+    # RULE: a spawn from before the system started is not still starting
+    since_boot = stamp(datetime.fromtimestamp(procs.booted() if booted is None else booted, UTC))
+    return at is not None and at >= max(recent, since_boot) and not settled_since(short, at, log)
 
 
 @dataclass(frozen=True)

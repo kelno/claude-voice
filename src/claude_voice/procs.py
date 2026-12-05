@@ -24,6 +24,11 @@ def alive(pid: int) -> bool:
     return psutil.pid_exists(pid)
 
 
+def booted() -> float:
+    """When the system started, as a Unix time."""
+    return float(psutil.boot_time())
+
+
 #: How far a process's own start may lie from the start a record gives it (alive_as). On this PC,
 #: Claude Code's background processes started 0.7 to 1.2 s before their job's startedAt (2026-12-05).
 SAME_START_SECONDS = 10.0
