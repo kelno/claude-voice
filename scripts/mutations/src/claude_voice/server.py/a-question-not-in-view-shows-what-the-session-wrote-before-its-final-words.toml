@@ -1,0 +1,5 @@
+[[rule]]
+name = "a question not in view shows what the session wrote before its final words"
+file = "src/claude_voice/server.py"
+find = 'unplaced = \[dict\(t\) for t in fresh if settled and'
+replace = 'unplaced: list[dict[str, Any]] = []'

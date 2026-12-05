@@ -871,6 +871,50 @@ async def test_a_question_leaves_turns_another_message_started_unshown(served):
     assert [t["text"] for t in asked["turns"]] == ["Not yet."]
 
 
+async def test_a_question_not_in_view_shows_what_the_session_wrote_before_its_final_words(tmp_path, world):
+    # The question never showed in the transcript, so its answer can't be told from the end of an
+    # earlier turn, and only the final words came as the reply: what came before them since the
+    # question was sent was neither shown nor named, though the read mark passed over it (the
+    # review of 2026-12-05).
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), lands=False, budget=5) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            desk.set("busy")
+            asking = asyncio.create_task(call(c, "ask_active_session", session="billing-ab", message="Is it sent?"))
+            await asyncio.sleep(0.2)
+            desk.transcript.append(turn("assistant", "Checking the outbox."))
+            desk.transcript.append(turn("assistant", "Not yet: it is queued."))
+            desk.set("idle")
+            asked = await asking
+    assert asked["status"] == "answered", asked
+    assert [t["text"] for t in asked["turns"]] == ["Checking the outbox.", "Not yet: it is queued."]
+    assert asked["reply"] == "Not yet: it is queued."
+
+
+async def test_a_question_not_in_view_cuts_what_came_before_its_final_words_like_any_turn(tmp_path, world):
+    # Kept whole, ten such messages could make 120,000 characters in one result read aloud (the
+    # second review of 2026-12-05): only the final words come whole.
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), lands=False, budget=5) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            desk.set("busy")
+            asking = asyncio.create_task(
+                call(c, "ask_active_session", session="billing-ab", message="Is it sent?", max_chars=40)
+            )
+            await asyncio.sleep(0.2)
+            desk.transcript.append(turn("assistant", "Checking the outbox. " * 10))
+            desk.transcript.append(turn("assistant", "Not yet: it is queued."))
+            desk.set("idle")
+            asked = await asking
+    first = asked["turns"][0]["text"]
+    assert first.startswith("Checking the outbox.") and len(first) < 100
+    assert asked["reply"] == "Not yet: it is queued."
+
+
 async def test_a_wait_from_a_send_s_next_after_shows_the_unread_rest_of_the_turn_the_relay_last_read(served):
     # message_active_session tells the relay to wait with after=next_after, the point of its send:
     # the rest of the turn it had read part of comes before that point, and was skipped, then

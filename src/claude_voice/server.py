@@ -5314,7 +5314,8 @@ def build_server(
         A session Claude Code closed on its own, a parked one a PC shutdown closed, or one whose relay channel
         was lost, is resumed first, and resumed says so.
         Its turns may start with messages it wrote before your question that you hadn't read (before_question
-        counts them), which aren't its answer."""
+        counts them), which aren't its reply. When your question doesn't show in its conversation, its reply is only
+        its final words, and what it wrote before them since you asked comes first in the same way."""
         began = asyncio.get_running_loop().time()  # a resume and the delivery count toward the wait
         target, resumed = await find_live_or_wake(session)
         woke = {"resumed": resumed} if resumed else {}
@@ -5352,8 +5353,16 @@ def build_server(
         new, start = _reply_turns(fresh, probe, before, status, was_busy)
         # Up to the question where it landed: a busy session may write the rest of its turn first.
         asked_at = start if start >= before else before
+        # A question not in view can't be told from the end of an earlier turn, so only the session's
+        # final words come as its reply (_reply_turns): what it wrote since the send before them is
+        # shown first, since the read mark moves past it (the review of 2026-12-05). Like the rest
+        # before a question, only a message that ends a turn comes whole, the others cut to
+        # max_chars: whole, ten of them made up to 120,000 characters (the second review).
+        settled = start < before and status != "still_working" and bool(new)
+        # RULE: a question not in view shows what the session wrote before its final words
+        unplaced = [dict(t) for t in fresh if settled and t["role"] == "assistant" and t["index"] < new[0]["index"]]
         earlier, before_note = shown_before(
-            unread_rest(target, was, before, asked_at), turn_ends(target, asked_at), max_chars
+            [*unread_rest(target, was, before, asked_at), *unplaced], turn_ends(target, asked_at), max_chars
         )
         final = reply_is_final(status, new)
         reply = reply_of(new, max_chars, final)
