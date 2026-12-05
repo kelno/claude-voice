@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session already being restarted in place is not restarted again"
+file = "src/claude_voice/server.py"
+find = 'task = restarting.get\(sid\)'
+replace = 'task = None'

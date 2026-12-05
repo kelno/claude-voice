@@ -362,6 +362,20 @@ async def test_a_session_whose_channel_was_lost_is_judged_at_rest_on_its_listing
     assert "lost its relay channel" in result.content[0].text
 
 
+async def test_a_session_already_being_restarted_in_place_is_not_restarted_again(world, monkeypatch):
+    # Two messages to a session whose channel was lost, sent at once: each restarted it, so the
+    # second stop could end the session the first had just woken (the review of 2026-12-05).
+    lost_channel_fast(monkeypatch)
+    srv, done = lost_channel_bridge(world, Hub(None), settles_after=0.2)
+    async with Client(srv) as c:
+        first, second = await asyncio.gather(
+            c.call_tool("message_active_session", {"session": "billing", "message": "hello"}),
+            c.call_tool("message_active_session", {"session": "billing", "message": "and this"}),
+        )
+    assert [step for step, _ in done] == ["stop", "settled", "wake"]
+    assert first.structured_content["delivered"] is True and second.structured_content["delivered"] is True
+
+
 async def test_only_a_background_session_is_restarted_for_its_channel(world, monkeypatch):
     from claude_voice import channel_hub, server
 

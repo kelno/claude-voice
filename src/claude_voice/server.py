@@ -4045,12 +4045,26 @@ def build_server(
         transcript = projects_dir / project_key_for_directory(cwd) / f"{d.get('sessionId')}.jsonl"
         return app_sync.archived_since(transcript, float(d.get("startedAt") or 0))
 
+    restarting: dict[str, asyncio.Future[None]] = {}  # session -> its restart in place under way
+
     async def restart_in_place(d: dict[str, Any]) -> None:
         """Stop a background session and resume it in place, its conversation,
         name and Remote Control kept: a fresh start loads its claude.ai connectors again, and its
-        relay channel. Woken before Claude Code has settled the stop, it started a new, empty
-        session instead (ledger F271), so the wake waits for that, and for the session to be
-        listed again under its own id."""
+        relay channel. A restart already under way for it is waited for instead: a second stop
+        could end the session the first had just woken, and a second wake start a stray copy
+        (the review of 2026-12-05)."""
+        sid = str(d.get("sessionId"))
+        # RULE: a session already being restarted in place is not restarted again
+        task = restarting.get(sid)
+        if task is None:
+            task = restarting[sid] = asyncio.ensure_future(stop_and_wake(d))
+            task.add_done_callback(lambda _: restarting.pop(sid, None))
+        await asyncio.shield(task)
+
+    async def stop_and_wake(d: dict[str, Any]) -> None:
+        """restart_in_place's work. Woken before Claude Code has settled the stop, a session
+        started a new, empty session instead (ledger F271), so the wake waits for that, and for
+        the session to be listed again under its own id."""
         sid, since = str(d.get("sessionId")), jobs.stamp()
         await stop_background(sid)
         deadline = time.monotonic() + start_seconds
