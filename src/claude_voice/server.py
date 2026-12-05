@@ -4713,6 +4713,12 @@ def build_server(
         out, expected = await through_channel(target, text)
         # RULE: a session whose channel was lost is restarted in place and gets the message
         if out is None and expected:
+            # The caller's listing is from before the wait for the channel, up to 15 s ago, and a turn
+            # may have started since (the owner typing in the app, another session's message), which
+            # a restart would cut off (the review of 2026-12-05). One no longer listed is being
+            # restarted already, so the listing from before stands.
+            # RULE: a session whose channel was lost is judged at rest on its listing after the wait
+            target = next((x for x in live_sessions() if x.get("sessionId") == target.get("sessionId")), target)
             again, why = await channel_lost.restart(
                 target, lambda d: session_state(d) == "idle", restart_in_place, find_live
             )

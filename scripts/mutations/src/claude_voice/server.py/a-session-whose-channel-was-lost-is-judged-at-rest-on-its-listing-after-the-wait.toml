@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session whose channel was lost is judged at rest on its listing after the wait"
+file = "src/claude_voice/server.py"
+find = 'target = next\(\(x for x in live_sessions\(\) if x.get\("sessionId"\) == target.get\("sessionId"\)\), target\)'
+replace = 'target = target'

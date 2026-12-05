@@ -342,6 +342,26 @@ async def test_a_working_session_whose_channel_was_lost_is_not_restarted_mid_tur
     assert "opened them" not in said  # the bridge started it: not the owner's to type to
 
 
+async def test_a_session_whose_channel_was_lost_is_judged_at_rest_on_its_listing_after_the_wait(world, monkeypatch):
+    # The send's listing said idle, but a turn started while the bridge waited for the channel:
+    # restarting then would cut that turn off (the review of 2026-12-05).
+    lost_channel_fast(monkeypatch)
+    _, _, live = world
+    record = live / f"{PID}.json"
+
+    class StartsATurn(Hub):
+        async def deliver(self, session, text):
+            if len(self.handed) == 1:  # during the wait, after the first try
+                record.write_text(json.dumps(json.loads(record.read_text()) | {"status": "busy"}))
+            return await super().deliver(session, text)
+
+    srv, done = lost_channel_bridge(world, StartsATurn(None))
+    async with Client(srv) as c:
+        result = await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+    assert result.is_error and done == []
+    assert "lost its relay channel" in result.content[0].text
+
+
 async def test_only_a_background_session_is_restarted_for_its_channel(world, monkeypatch):
     from claude_voice import channel_hub, server
 
