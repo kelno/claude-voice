@@ -108,6 +108,7 @@ from . import (
     work,
 )
 from . import beads as beads_store  # the module; fleet_recap's parameter is named beads
+from . import compacting as compactions  # the module; the sessions waiting to be compacted are `compacting`
 from .channel_hub import ChannelHub, ancestor_session, started_with_channel
 from .metrics import METRICS
 from .oauth import ACCESS_TTL, MIN_ACCESS_TTL, SCOPE, OAuthProvider, PublicClientMetadata
@@ -607,9 +608,9 @@ Sessions
   itself. A message the owner types to it in the Claude
   app doesn't resume it, so that message waits unseen, with the session shown
   offline in the app, until the session is resumed (list_active_sessions,
-  offline_in_app). A session that compacts itself (compact_after_turn) is off
-  the list for about a minute, then carries on by itself, since the bridge
-  tells it to, so don't resume it or nudge it. A "project" the owner names is
+  offline_in_app). A session that compacts itself (compact_after_turn) shows
+  as compacting, usually for under two minutes, then carries on by itself,
+  since the bridge tells it to, so don't resume it or nudge it. A "project" the owner names is
   a folder to the bridge, while claude.ai Projects, the chat workspaces, are
   out of its reach. A session the bridge started can start one itself with
   the bridge's tools. Only sessions the bridge starts or resumes take your
@@ -1881,7 +1882,8 @@ def build_server(
 
             # Seen 2026-11-13: a session respawned as the PC woke came back without them (ledger Q104).
             mender = connectors.Mender(
-                live=reachable,
+                # The compaction's own process, listed as a terminal session, would be told it runs in a window.
+                live=lambda: under_way.running(reachable()),
                 missing=lambda d: connectors.missing(connector_logs, d),
                 restartable=lambda d: d.get("kind") == "bg",
                 at_rest=lambda d: session_state(d) == "idle",
@@ -2336,6 +2338,11 @@ def build_server(
         """A followed session's entry in the news line, or none once its finished turn is read
         (it moves to a quiet follow there); an ended one is named once, then dropped."""
         name = (d or {}).get("name") or mark.get("name") or sid
+        # Unlisted while it is compacted, it was said to have ended and dropped (the review of
+        # 2026-12-05, ledger F340).
+        # RULE: a followed session being compacted is not taken for ended
+        if under_way.now(sid, d):
+            return [f"{mark.get('name') or name} ({compactions.STATUS}): nothing new"]
         if d is None:
             del mine()[sid]  # said once, then dropped, since it can't be read any more
             unread = any(
@@ -2384,6 +2391,9 @@ def build_server(
     def quiet_entry(sid: str, mark: dict[str, Any], d: dict[str, Any] | None) -> list[str]:
         """A quietly followed session's entry in the news line: only a new finished turn the
         relay hasn't read, with who started it; nothing otherwise."""
+        # RULE: a quiet follow of a session being compacted is kept
+        if under_way.now(sid, d):  # it is back within minutes, as it was
+            return []
         if d is None:
             del mine()[sid]  # it ended: nothing more to follow
             return []
@@ -3690,7 +3700,14 @@ def build_server(
         A reply to a Claude Code session never holds it, because that session gets it by direct message.
         An idle session on Remote Control, with no window, is parked rather than stopped (status parked, with
         say for the owner), which means it stays at rest until Claude Code closes it itself, about 8 hours after
-        it last worked or sooner when memory runs low."""
+        it last worked or sooner when memory runs low.
+        One the bridge is compacting gets status compacting, since the bridge starts it again itself within
+        two minutes, so stop it after that."""
+        # Listed under the compaction's own process, it would be stopped by ending that process, and
+        # woken by the bridge anyway (the review of 2026-12-05, ledger F340).
+        # RULE: a session being compacted is not stopped
+        if being_compacted(name) is not None:
+            return {"name": name, "status": compactions.STATUS}
         target = named_for_voice(live_sessions(), name)
         if target is None:
             return {"name": name, "status": "not_running"}
@@ -3793,14 +3810,43 @@ def build_server(
     def live_sessions() -> list[dict[str, Any]]:
         return renamed(events.read_live(live_dir))
 
+    def compacting_row(sid: str, row: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A session being compacted as list_active_sessions shows it, by what it was before its stop
+        (`row`, Claude Code's listing of the compaction's own process, when there is one)."""
+        compaction = under_way.sessions[sid]
+        return {
+            "claude_session_id": sid,
+            "name": compaction.name,
+            "folder": under_root(compaction.cwd),
+            "status": compactions.STATUS,
+            "kind": "background",
+            "minutes_since_update": (row or {}).get("minutes_since_update", 0),
+        }
+
+    def being_compacted(session: str) -> dict[str, Any] | None:
+        """The session `session` names while the bridge compacts it, listed or not, as
+        UnderWay.rows gives it with the names it had; None when it names another or none."""
+        listed = {str(d.get("sessionId")): d for d in live_sessions()}
+        compacted = {str(r["sessionId"]): r for r in renamed(under_way.rows(listed))}
+        if not compacted:
+            return None
+        # Looked up among those alone, a name fitting a running session too found the one being
+        # compacted, where the whole list says it is ambiguous (the second review of 2026-12-05).
+        # RULE: a session's name is looked up among running and compacting sessions together
+        rows = [compacted.get(sid, d) for sid, d in listed.items()]
+        rows += [r for sid, r in compacted.items() if sid not in listed]
+        found = named_for_voice(rows, session)
+        return found if found is not None and str(found.get("sessionId")) in compacted else None
+
     @tool(annotations=READ_ONLY)
     def list_active_sessions(
         handle: Annotated[str | None, Field(description=HANDLE_PARAM)] = None,
     ) -> dict[str, Any]:
         """Every session running now, with its status, and a waiting one with its prompt.
         These are the Claude Code sessions on this machine.
-        status is busy, idle or waiting (prompt says what it asks), and kind is "desktop", "terminal" or
-        "background" (no window).
+        status is busy, idle, waiting (prompt says what it asks) or compacting (the bridge is compacting it and
+        starts it again, usually within two minutes, so send it a message after that), and kind is "desktop",
+        "terminal" or "background" (no window).
         side_chat marks a desktop aside, and parked marks one that stop_active_session parked.
         number is the short number any tool taking a session also takes.
         app_url, on a session on Remote Control (offline_in_app ones too), is the link that opens it in the
@@ -3816,7 +3862,17 @@ def build_server(
         wrote to one, resume it with attach_conversation (claude_session_id, which also works for one closed
         earlier and not listed here), and check with read_session_output that their message arrived before
         telling them."""
-        rows = running()
+        listed = {str(d.get("sessionId")): d for d in live_sessions()}
+        # While it is compacted, Claude Code lists a session as the compaction's own process, a
+        # terminal session with no link to the app, or not at all, between its stop, that process
+        # and its wake (ledger F340).
+        # RULE: the session list shows a session being compacted as compacting
+        compacted = {sid for sid in under_way.sessions if under_way.now(sid, listed.get(sid))}
+        rows = [
+            compacting_row(r["claude_session_id"], r) if r["claude_session_id"] in compacted else r for r in running()
+        ]
+        # RULE: the session list shows a session being compacted even while Claude Code doesn't list it
+        rows += [compacting_row(sid) for sid in under_way.unlisted(set(listed))]
         numbers = local_numbers([str(r["claude_session_id"]) for r in rows])
         # RULE: every list of sessions shows the number the page shows
         sessions = [{**r, "number": numbers.get(str(r["claude_session_id"]))} for r in rows]
@@ -4151,15 +4207,12 @@ def build_server(
         """The running session `session` names; one Claude Code closed on its own, or a parked one a
         PC shutdown closed, is resumed first, and the second value says so."""
         try:
-            return find_live(session), None
+            found = find_live(session)
         except ToolError:
             known = every_session.known(store, session, jobs_dir)
             # RULE: a message to a session stopped for its compaction says it is coming back
             if known and str(known["claude_session_id"]) in compacting:
-                raise ToolError(
-                    f"'{known['name']}' is being compacted, which means the bridge stopped it to run /compact and"
-                    " starts it again itself, usually in under a minute. Send the message again then."
-                ) from None
+                raise ToolError(compactions.NOT_SENT.format(name=known["name"])) from None
             # Told it wasn't running, the sender would attach it, a second wake (the second review of 2026-12-05).
             # RULE: a message to a session being restarted in place says it is coming back
             if known and str(known["claude_session_id"]) in restarting:
@@ -4171,6 +4224,14 @@ def build_server(
             # RULE: a message to a session Claude Code closed for low memory resumes it first
             if not known or not why:
                 raise
+        else:
+            # Listed under its id while it is compacted is the compaction's own process, with no
+            # channel: refused as a session the owner opened, it read as unreachable (ledger F340).
+            listed_as = str(found.get("sessionId"))
+            # RULE: a message to a session whose compaction runs says it is being compacted
+            if under_way.now(listed_as, found):
+                raise ToolError(compactions.NOT_SENT.format(name=under_way.sessions[listed_as].name))
+            return found, None
         sid = str(known["claude_session_id"])
         try:
             path = manager.resolve_folder(str(known["cwd"]))
@@ -4215,6 +4276,10 @@ def build_server(
 
     def not_running(session: str) -> str:
         """Why `session` can't be reached, and how to bring it back when it ran before."""
+        compaction = being_compacted(session)
+        # RULE: a call to a session being compacted while claude code doesn't list it says it is being compacted
+        if compaction is not None:
+            return compactions.AWAY.format(name=compaction["name"])
         known = every_session.known(store, session, jobs_dir)
         if known is None:
             return (
@@ -4506,6 +4571,7 @@ def build_server(
         return {**checked, "running": running_code()}
 
     compacting: set[str] = set()  # sessions waiting for their turn to end to be compacted
+    under_way = compactions.UnderWay()  # sessions stopped to be compacted, until they run again
 
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     async def compact_after_turn(
@@ -4519,7 +4585,7 @@ def build_server(
         It is for a session with no window, at a break you choose.
         First write down what must survive (your notes, a keep-file), then call this and end your turn.
         Once the turn has ended, the bridge stops you, runs /compact on the conversation and starts you again,
-        usually within a minute (you are off the owner's session list in the Claude app until then), then sends
+        usually within two minutes (you are off the owner's session list in the Claude app until then), then sends
         you a message to carry on from your notes and the summary, so you resume by yourself (it says so if the
         compaction failed).
         status is scheduled, already_scheduled, or not_seen_yet (nothing is scheduled yet, so call again with
@@ -4544,6 +4610,7 @@ def build_server(
             return session_state(next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None))
 
         async def stop() -> None:
+            under_way.stopping(sid, name, cwd)
             await stop_background(sid)
             deadline = time.monotonic() + start_seconds
             while any(str(x.get("sessionId")) == sid for x in live_sessions()):
@@ -4599,14 +4666,13 @@ def build_server(
                 await asyncio.sleep(0.2)
             log.warning("compact_after_turn %s (%s): not seen running after the wake, so not told", name, sid)
 
+        async def wake() -> None:
+            await wake_background(cwd, sid)
+            under_way.woke(sid)
+
         async def run() -> None:
             try:
-                outcome = await compact_when_idle(
-                    state,
-                    stop,
-                    lambda: compact_stopped(cwd, sid, instructions),
-                    lambda: wake_background(cwd, sid),
-                )
+                outcome = await compact_when_idle(state, stop, lambda: compact_stopped(cwd, sid, instructions), wake)
                 if outcome == "gave_up":
                     await gave_up()
                 else:
@@ -4619,6 +4685,7 @@ def build_server(
                 log.warning("compact_after_turn %s (%s) broke: %s", name, sid, exc)
             finally:
                 compacting.discard(sid)
+                under_way.done(sid)
 
         compacting.add(sid)
         task = asyncio.ensure_future(run())
@@ -4781,6 +4848,14 @@ def build_server(
             was = target
             # RULE: a session whose channel was lost is judged at rest on its listing after the wait
             target = next((x for x in live_sessions() if x.get("sessionId") == target.get("sessionId")), target)
+            sid = str(was.get("sessionId"))
+            # Stopped meanwhile by its compaction, a restart for its channel would stop and wake it
+            # in the middle of it (the review of 2026-12-05, ledger F340). The listing stayed `was`
+            # when Claude Code no longer lists it.
+            # RULE: a session stopped to be compacted during the wait for its channel is not restarted
+            if under_way.now(sid, None if target is was else target):
+                detail = compactions.NOT_SENT.format(name=under_way.sessions[sid].name)
+                return {"delivered": False, "detail": detail, "path": None}
             # Listed under another process, it was restarted by another send while this one waited,
             # its channel maybe not connected yet: a restart now could cut off the message that send
             # just handed it (the second review of 2026-12-05).
@@ -5203,7 +5278,8 @@ def build_server(
         At most 30 turns come back, and read_session_output(after=next_after) reads the rest while turns_left is
         above 0.
         status is "idle" (its turn has ended), "needs_input" or "needs_choice" (it waits for its user, and
-        prompt or question says what for), "still_working" (the wait ran out, so call again), "session_ended" or
+        prompt or question says what for), "still_working" (the wait ran out, so call again), "compacting" (the
+        bridge is compacting it and starts it again itself within two minutes, so call again then), "session_ended" or
         "moved" (the conversation now lives in moved_to), or, with no session named, "nothing_to_wait_for"
         (returned at once, when no session you follow is working or has a turn you haven't read).
         reply_final means its turn ended with something new, and reply is whole up to 12,000 characters
@@ -5224,6 +5300,10 @@ def build_server(
             ready, waited = [], []
             for sid, mark in followed_now.items():
                 d = live.get(sid)
+                # RULE: a wait on all followed sessions waits through a compaction
+                if under_way.now(sid, d):  # unlisted then, or listed as the compaction's own process
+                    waited.append(str(mark.get("name") or sid))
+                    continue
                 where = "ended" if d is None else follow_state(sid, mark, d)[0]
                 # RULE: a wait on all followed sessions returns at the first with news
                 if where in ("ended", "unread") or (where == "waiting" and not mark.get("told")):
@@ -5249,6 +5329,26 @@ def build_server(
 
     async def wait_on(session: str, wait_seconds: float | None, after: int | None, max_chars: int) -> dict[str, Any]:
         """Wait on one session, as wait_for_session with a session named."""
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + within_budget(wait_seconds)
+        # Meanwhile the compaction's own process, or nothing, is listed under its id: watched, the
+        # session read as ended or not running (the review of 2026-12-05, ledger F340).
+        # RULE: a wait on a session being compacted waits until it runs again
+        while (compaction := being_compacted(session)) is not None:
+            if clock() >= deadline:
+                # As still_working, it gave no sign the session wasn't running (the second review of 2026-12-05).
+                # RULE: a wait that runs out while its session is compacted says it is compacting
+                return {
+                    "status": compactions.STATUS,
+                    "session": compaction["name"],
+                    "reply": "",
+                    "reply_final": False,
+                    "session_ended": False,
+                    "turns": [],
+                    "turns_left": 0,
+                    **({"next_after": after} if after is not None else {}),
+                }
+            await asyncio.sleep(poll_seconds)
         target = find_live(session)
         moved = moved_to(target)
         if moved:
@@ -5271,8 +5371,6 @@ def build_server(
             return [t for t in numbered_turns(d) if t["role"] == role and t["index"] > start]
 
         pid, blocked, done, taken = target.get("pid"), None, False, False
-        clock = asyncio.get_running_loop().time
-        deadline = clock() + within_budget(wait_seconds)
         quiet_since: float | None = None
         while (now := live_by_pid(pid)) is not None:
             target, blocked = now, await waiting(now)
@@ -5293,6 +5391,13 @@ def build_server(
             if done or asyncio.get_running_loop().time() >= deadline:
                 break
             await asyncio.sleep(poll_seconds)
+        sid = str(target.get("sessionId"))
+        listing = next((d for d in live_sessions() if str(d.get("sessionId")) == sid), None)
+        # The compaction's stop ends the process the wait follows, which read as the session's end
+        # (the second review of 2026-12-05): the wait goes on where it was, through the compaction.
+        # RULE: a wait under way when its session's compaction begins waits through it
+        if now is None and under_way.now(sid, listing):
+            return await wait_on(sid, max(deadline - clock(), 0), start, max_chars)
         if now is None:
             status = "session_ended"
         else:

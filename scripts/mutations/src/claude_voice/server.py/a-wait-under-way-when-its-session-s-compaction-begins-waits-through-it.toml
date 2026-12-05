@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wait under way when its session's compaction begins waits through it"
+file = "src/claude_voice/server.py"
+find = 'if now is None and under_way\.now\(sid, listing\):'
+replace = 'if False:'

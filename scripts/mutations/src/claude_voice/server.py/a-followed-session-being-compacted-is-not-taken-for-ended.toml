@@ -1,0 +1,5 @@
+[[rule]]
+name = "a followed session being compacted is not taken for ended"
+file = "src/claude_voice/server.py"
+find = '\(\{compactions\.STATUS\}\): nothing new'
+replace = 'pass'

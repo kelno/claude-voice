@@ -1,0 +1,6 @@
+[[rule]]
+name = "a wait that runs out while its session is compacted says it is compacting"
+file = "src/claude_voice/server.py"
+find = '"status": compactions\.STATUS,$'
+occurrence = 2
+replace = '"status": "still_working",'

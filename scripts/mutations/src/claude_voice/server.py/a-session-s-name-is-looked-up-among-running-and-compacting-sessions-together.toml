@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session's name is looked up among running and compacting sessions together"
+file = "src/claude_voice/server.py"
+find = 'rows = \[compacted\.get\(sid, d\) for sid, d in listed\.items\(\)\]'
+replace = 'rows = []'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call to a session being compacted while claude code doesn't list it says it is being compacted"
+file = "src/claude_voice/server.py"
+find = 'compaction = being_compacted\(session\)$'
+replace = 'compaction = None'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "the session list shows a session being compacted even while Claude Code doesn't list it"
+file = "src/claude_voice/server.py"
+find = 'rows \+= \[compacting_row\(sid\) for sid in under_way\.unlisted\(set\(listed\)\)\]'
+replace = 'rows += []'

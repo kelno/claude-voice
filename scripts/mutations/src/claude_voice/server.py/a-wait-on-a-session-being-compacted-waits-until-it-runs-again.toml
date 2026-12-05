@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wait on a session being compacted waits until it runs again"
+file = "src/claude_voice/server.py"
+find = 'while \(compaction := being_compacted\(session\)\) is not None:'
+replace = 'while (compaction := None) is not None:'

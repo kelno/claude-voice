@@ -1,0 +1,5 @@
+[[rule]]
+name = "the session list shows a session being compacted as compacting"
+file = "src/claude_voice/server.py"
+find = 'compacted = \{sid for sid in under_way\.sessions if under_way\.now\(sid, listed\.get\(sid\)\)\}'
+replace = 'compacted: set[str] = set()'

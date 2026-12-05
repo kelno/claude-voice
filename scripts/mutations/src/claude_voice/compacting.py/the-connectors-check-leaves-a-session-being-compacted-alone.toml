@@ -1,0 +1,5 @@
+[[rule]]
+name = "the connectors check leaves a session being compacted alone"
+file = "src/claude_voice/compacting.py"
+find = 'return \[d for d in rows if not self\.now'
+replace = 'return rows'

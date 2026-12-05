@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wait on all followed sessions waits through a compaction"
+file = "src/claude_voice/server.py"
+find = 'if under_way\.now\(sid, d\):  # unlisted then, or listed as the compaction'
+replace = 'if False:'

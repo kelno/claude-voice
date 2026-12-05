@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message to a session whose compaction runs says it is being compacted"
+file = "src/claude_voice/server.py"
+find = 'if under_way\.now\(listed_as, found\):'
+replace = 'if False:'

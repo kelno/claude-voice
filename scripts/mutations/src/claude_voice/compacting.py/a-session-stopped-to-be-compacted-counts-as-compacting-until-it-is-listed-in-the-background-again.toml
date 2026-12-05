@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session stopped to be compacted counts as compacting until it is listed in the background again"
+file = "src/claude_voice/compacting.py"
+find = 'return not compaction\.woken or listed is None or listed\.get\("kind"\) != "bg"'
+replace = 'return not compaction.woken'

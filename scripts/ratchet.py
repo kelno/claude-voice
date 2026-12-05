@@ -76,6 +76,7 @@ LAYERS = {
             "channel",
             "channel_hub",
             "channel_lost",
+            "compacting",
             "relay_notes",
             "wake_at_start",
             "window_settings",
