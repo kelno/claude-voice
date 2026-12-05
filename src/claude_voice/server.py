@@ -4778,15 +4778,24 @@ def build_server(
             # may have started since (the owner typing in the app, another session's message), which
             # a restart would cut off (the review of 2026-12-05). One no longer listed is being
             # restarted already, so the listing from before stands.
+            was = target
             # RULE: a session whose channel was lost is judged at rest on its listing after the wait
             target = next((x for x in live_sessions() if x.get("sessionId") == target.get("sessionId")), target)
-            again, why = await channel_lost.restart(
-                target, lambda d: session_state(d) == "idle", restart_in_place, find_live
-            )
-            if again is None:
-                log.info("channel lost -> %s, not delivered: %s", target.get("name"), why)
-                return {"delivered": False, "detail": why, "path": None}
-            log.info("channel lost -> %s, restarted in place", target.get("name"))
+            # Listed under another process, it was restarted by another send while this one waited,
+            # its channel maybe not connected yet: a restart now could cut off the message that send
+            # just handed it (the second review of 2026-12-05).
+            # RULE: a session restarted by another send during the wait for its channel is not restarted again
+            if target.get("pid") != was.get("pid"):
+                again = target
+            else:
+                restarted, why = await channel_lost.restart(
+                    target, lambda d: session_state(d) == "idle", restart_in_place, find_live
+                )
+                if restarted is None:
+                    log.info("channel lost -> %s, not delivered: %s", target.get("name"), why)
+                    return {"delivered": False, "detail": why, "path": None}
+                log.info("channel lost -> %s, restarted in place", target.get("name"))
+                again = restarted
             reached, _ = await through_channel(again, text)
             # RULE: a session whose channel stays lost after its restart is not called the owner's
             if reached is None:

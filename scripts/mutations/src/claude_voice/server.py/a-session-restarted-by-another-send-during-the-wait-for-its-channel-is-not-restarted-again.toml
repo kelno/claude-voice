@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session restarted by another send during the wait for its channel is not restarted again"
+file = "src/claude_voice/server.py"
+find = 'if target\.get\("pid"\) != was\.get\("pid"\):'
+replace = 'if False:'

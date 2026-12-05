@@ -447,6 +447,31 @@ async def test_a_session_being_restarted_in_place_is_not_woken_again(world, monk
     assert sent.structured_content["delivered"] is True
 
 
+async def test_a_session_restarted_by_another_send_during_the_wait_for_its_channel_is_not_restarted_again(
+    world, monkeypatch
+):
+    # Another send restarted the session while this one waited for the channel, and the new
+    # process's channel connected a moment later: a second restart here could cut off the message
+    # the other send had just handed it (the second review of 2026-12-05).
+    lost_channel_fast(monkeypatch)
+    _, _, live = world
+    record = live / f"{PID}.json"
+
+    class RestartedMeanwhile(Hub):
+        async def deliver(self, session, text):
+            self.handed.append((session, text))
+            if len(self.handed) == 2:  # during this send's wait: another send's restart is done
+                record.write_text(json.dumps(json.loads(record.read_text()) | {"pid": os.getppid()}))
+            return self.answer if len(self.handed) > 8 else None  # its channel connects a little later
+
+    hub = RestartedMeanwhile({"delivered": True, "detail": "", "path": "channel"})
+    srv, done = lost_channel_bridge(world, hub)
+    async with Client(srv) as c:
+        out = (await c.call_tool("message_active_session", {"session": "billing", "message": "hi"})).structured_content
+    assert done == []
+    assert out["delivered"] is True
+
+
 async def test_a_message_to_a_session_being_restarted_in_place_says_it_is_coming_back(world, monkeypatch):
     # Told the session wasn't running and that attach_conversation resumes it, the sender attached
     # it beside the restart (the second review of 2026-12-05).
