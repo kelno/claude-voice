@@ -3259,6 +3259,12 @@ def build_server(
     async def wake_listed(path: Path, session_id: str) -> dict[str, Any]:
         """Continue a former background session in place and wait until it is listed. It runs with
         the options and name Claude Code saved for it, so it is found by its id."""
+        # A restart in place stops the session before it wakes it: an attach meanwhile, told it
+        # wasn't running, woke it beside the restart's own wake, a stray copy or an empty session
+        # (ledger F271; the second review of 2026-12-05).
+        # RULE: a session being restarted in place is not woken again
+        if session_id in restarting:
+            raise start_blocked.StillStarting(session_id, session_id, None, None, restarting=True)
         # Unlisted while Claude Code's process for it still runs, it is coming up or waits at a
         # prompt before it starts, however long ago it was spawned: a wake would leave one more
         # process waiting (2026-11-29; the review of 2026-12-05).
@@ -4027,7 +4033,10 @@ def build_server(
             if slow.session_id is None:
                 raise
             folder_shown = under_root(str(path))
-            return {**start_blocked.starting(label or "", slow.session_id, folder_shown, slow.waiting_on), **copied}
+            answer = start_blocked.starting(
+                label or "", slow.session_id, folder_shown, slow.waiting_on, slow.restarting
+            )
+            return {**answer, **copied}
         if out["claude_session_id"] != original:
             out["copied_from"] = original
         return await with_link(out, expected=True)  # a resume is on Remote Control
@@ -4150,6 +4159,13 @@ def build_server(
                 raise ToolError(
                     f"'{known['name']}' is being compacted, which means the bridge stopped it to run /compact and"
                     " starts it again itself, usually in under a minute. Send the message again then."
+                ) from None
+            # Told it wasn't running, the sender would attach it, a second wake (the second review of 2026-12-05).
+            # RULE: a message to a session being restarted in place says it is coming back
+            if known and str(known["claude_session_id"]) in restarting:
+                raise ToolError(
+                    f"'{known['name']}' is being restarted in place, which means the bridge stopped it and starts it"
+                    " again itself, keeping its conversation, usually in under a minute. Send the message again then."
                 ) from None
             why = why_gone(str(known["claude_session_id"])) if known else ""
             # RULE: a message to a session Claude Code closed for low memory resumes it first

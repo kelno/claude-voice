@@ -20,6 +20,14 @@ STARTING_NOTE = (
     " shows it once it's up, so look there rather than attaching it again."
 )
 
+# For an attach while the bridge restarts the session in place: the bridge, not an earlier start,
+# is bringing it back, as a message in the same moment is told (the third review of 2026-12-05).
+RESTARTING_NOTE = (
+    "The bridge is restarting it in place, which means it stopped it and starts it again itself, keeping its"
+    " conversation, usually in under a minute. list_active_sessions shows it once it's up, so look there rather"
+    " than attaching it again."
+)
+
 # For a message to a closed session the bridge resumes first: the sender was sending, not
 # starting anything, so it hears that the message is lost and when to send it again. It doesn't say
 # the bridge resumed it: Claude Code may be bringing it up from an earlier start, not woken again.
@@ -66,10 +74,14 @@ class StillStarting(ToolError):
         session_id: str | None,
         seconds: float | None,
         waiting_on: dict[str, Any] | None = None,
+        restarting: bool = False,
     ) -> None:
         """`seconds` is how long the bridge waited for it, None when it didn't start it again
-        because Claude Code was still bringing it up from an earlier start."""
-        if seconds is None:
+        because Claude Code was still bringing it up from an earlier start, or, with `restarting`,
+        because the bridge is restarting it in place."""
+        if restarting:
+            said = f"The bridge is restarting {wanted} in place, keeping its conversation, so it isn't started again."
+        elif seconds is None:
             said = f"Claude Code is still bringing {wanted} up from an earlier start, so it isn't started again."
         else:
             likely = (
@@ -84,19 +96,20 @@ class StillStarting(ToolError):
         )
         self.session_id = session_id
         self.waiting_on = waiting_on
+        self.restarting = restarting
 
 
 def starting(
-    name: str, session_id: str, folder: str | None, waiting_on: dict[str, Any] | None = None
+    name: str,
+    session_id: str,
+    folder: str | None,
+    waiting_on: dict[str, Any] | None = None,
+    restarting: bool = False,
 ) -> dict[str, Any]:
-    """The answer for a session Claude Code is still bringing up."""
-    return {
-        "name": name,
-        "claude_session_id": session_id,
-        "folder": folder,
-        "status": "starting",
-        "note": STARTING_NOTE + still_waiting_note(waiting_on),
-    }
+    """The answer for a session Claude Code is still bringing up, or the bridge is restarting in place."""
+    # RULE: an attach during a restart in place says the bridge is restarting it
+    note = RESTARTING_NOTE if restarting else STARTING_NOTE + still_waiting_note(waiting_on)
+    return {"name": name, "claude_session_id": session_id, "folder": folder, "status": "starting", "note": note}
 
 
 def blocked(jobs_dir: Path, short: str) -> dict[str, Any] | None:

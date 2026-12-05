@@ -45,3 +45,14 @@ async def test_a_session_waiting_at_a_prompt_before_it_starts_is_reported_at_onc
     assert time.monotonic() - began < 5.0  # not the whole start wait
     text = bad.content[0].text
     assert bad.is_error and NEEDS in text and "`claude attach abcd1234`" in text
+
+
+def test_an_attach_during_a_restart_in_place_says_the_bridge_is_restarting_it():
+    # Told Claude Code was bringing it up from an earlier start, the caller heard another cause
+    # than a message sent in the same moment, which says the bridge is restarting it (the third
+    # review of 2026-12-05).
+    from claude_voice import start_blocked
+
+    note = start_blocked.starting("billing", "sid-1", None, restarting=True)["note"]
+    assert "The bridge is restarting it in place" in note and "earlier start" not in note
+    assert "still bringing" in start_blocked.starting("billing", "sid-1", None)["note"]

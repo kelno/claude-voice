@@ -1,0 +1,5 @@
+[[rule]]
+name = "an attach during a restart in place says the bridge is restarting it"
+file = "src/claude_voice/start_blocked.py"
+find = 'note = RESTARTING_NOTE if restarting else STARTING_NOTE \+ still_waiting_note\(waiting_on\)'
+replace = 'note = STARTING_NOTE + still_waiting_note(waiting_on)'

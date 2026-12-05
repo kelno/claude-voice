@@ -207,15 +207,27 @@ def test_the_channel_counts_as_set_up_once_its_plugin_is_installed(tmp_path):
     assert transcripts.channel_installed(record) is False
 
 
-def lost_channel_bridge(world, hub, status="idle", kind="bg", settles_after=0.0, lists_after=0.0, copy=None):
+def lost_channel_bridge(
+    world,
+    hub,
+    status="idle",
+    kind="bg",
+    settles_after=0.0,
+    lists_after=0.0,
+    copy=None,
+    sid=None,
+    stopped=None,
+    **options,
+):
     """A session started with the channel, whose channel never connects until the bridge
     restarts it in place: stopping takes it off the live list, and Claude Code's daemon log says
     it settled `settles_after` seconds later; waking puts it back `lists_after` seconds later, or,
     with `copy`, starts a new session under that short id instead, as Claude Code did once
-    (ledger F271)."""
+    (ledger F271). `sid` gives the session another id than the world's, and the event `stopped`
+    is set once the bridge stops it."""
     tmp_path, root, live = world
     record = live / f"{PID}.json"
-    row = json.loads(record.read_text()) | {"kind": kind, "status": status}
+    row = json.loads(record.read_text()) | {"kind": kind, "status": status} | ({"sessionId": sid} if sid else {})
     record.write_text(json.dumps(row))
     daemon_log = tmp_path / "daemon.log"
     daemon_log.write_text("")
@@ -232,6 +244,8 @@ def lost_channel_bridge(world, hub, status="idle", kind="bg", settles_after=0.0,
 
     async def stop(sid):
         done.append(("stop", sid))
+        if stopped is not None:
+            stopped.set()
         if record.exists():
             record.unlink()
             later.append(asyncio.create_task(settle(sid)))
@@ -262,6 +276,7 @@ def lost_channel_bridge(world, hub, status="idle", kind="bg", settles_after=0.0,
         wake_background=wake,
         daemon_log=daemon_log,
         start_seconds=5.0,
+        **options,
     )
     return srv, done
 
@@ -393,6 +408,62 @@ async def test_a_session_already_being_restarted_in_place_is_not_restarted_again
         )
     assert [step for step, _ in done] == ["stop", "settled", "wake"]
     assert first.structured_content["delivered"] is True and second.structured_content["delivered"] is True
+
+
+async def test_a_session_being_restarted_in_place_is_not_woken_again(world, monkeypatch):
+    # Stopped for its restart, the session read as not running, and the relay was told to attach
+    # it: that wake ran beside the restart's own, a stray copy or an empty session (ledger F271;
+    # the second review of 2026-12-05).
+    lost_channel_fast(monkeypatch)
+    sid = "0d1c2b3a-1111-4222-8333-444455556666"
+
+    async def background():
+        return {sid}
+
+    async def no_jobs():
+        return []
+
+    stopped = asyncio.Event()
+    srv, done = lost_channel_bridge(
+        world,
+        Hub(None),
+        settles_after=0.3,
+        sid=sid,
+        stopped=stopped,
+        background_sessions=background,
+        background_jobs=no_jobs,
+    )
+    async with Client(srv) as c:
+        sending = asyncio.create_task(c.call_tool("message_active_session", {"session": "billing", "message": "hi"}))
+        await stopped.wait()
+        attached = await c.call_tool(
+            "attach_conversation", {"claude_session_id": sid, "folder": str(world[1] / "billing")}
+        )
+        sent = await sending
+    assert [step for step, _ in done] == ["stop", "settled", "wake"]
+    assert not attached.is_error, attached.content[0].text
+    assert attached.structured_content["status"] == "starting"
+    assert "restarting it in place" in attached.structured_content["note"]
+    assert sent.structured_content["delivered"] is True
+
+
+async def test_a_message_to_a_session_being_restarted_in_place_says_it_is_coming_back(world, monkeypatch):
+    # Told the session wasn't running and that attach_conversation resumes it, the sender attached
+    # it beside the restart (the second review of 2026-12-05).
+    lost_channel_fast(monkeypatch)
+    tmp_path, root, _ = world
+    sid = "0d1c2b3a-1111-4222-8333-444455556666"
+    stopped = asyncio.Event()
+    srv, _ = lost_channel_bridge(world, Hub(None), settles_after=0.3, sid=sid, stopped=stopped)
+    Store(tmp_path / "b.db").record_started(sid, "billing", str(root / "billing"))
+    async with Client(srv) as c:
+        sending = asyncio.create_task(c.call_tool("message_active_session", {"session": "billing", "message": "hi"}))
+        await stopped.wait()
+        second = await c.call_tool("message_active_session", {"session": "billing", "message": "and this"})
+        await sending
+    said = second.content[0].text
+    assert second.is_error and "being restarted in place" in said and "again then" in said
+    assert "attach_conversation" not in said
 
 
 async def test_only_a_background_session_is_restarted_for_its_channel(world, monkeypatch):
