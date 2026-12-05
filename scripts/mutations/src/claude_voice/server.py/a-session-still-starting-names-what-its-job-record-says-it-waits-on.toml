@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session still starting names what its job record says it waits on"
+file = "src/claude_voice/server.py"
+find = 'waits_on = start_blocked.blocked\(jobs_dir, session_id\[:8\]\)'
+replace = 'waits_on = None'

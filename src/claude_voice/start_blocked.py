@@ -30,13 +30,14 @@ NOT_SENT = (
 
 def still_waiting_note(record: dict[str, Any] | None) -> str:
     """For a start whose wait ran out while the session's job record still shows the need it had
-    before the start: that need may be the session's own last question, or a Claude Code prompt
-    it stopped at again (a second wake in a folder with an unapproved server, say). Unnamed, the
+    before the start, or one not made again because Claude Code is still bringing the session up
+    from an earlier start: that need may be the session's own last question, or a Claude Code
+    prompt it stopped at (a second wake in a folder with an unapproved server, say). Unnamed, the
     caller would retry for ever, each try leaving one more process waiting (2026-11-29)."""
     if not record:
         return ""
     return (
-        f" Its job record still shows it waiting, as before this start, on: {record.get('needs')}. That may be its"
+        f" Its job record still shows it waiting on: {record.get('needs')}. That may be its"
         " own last question to its owner, or a Claude Code prompt it stopped at again, which the owner answers in a"
         f" terminal with `claude attach {_short(record)}`, so if it isn't listed within a minute, tell the owner that."
     )
@@ -83,6 +84,18 @@ def starting(name: str, session_id: str, folder: str, waiting_on: dict[str, Any]
         "status": "starting",
         "note": STARTING_NOTE + still_waiting_note(waiting_on),
     }
+
+
+def blocked(jobs_dir: Path, short: str) -> dict[str, Any] | None:
+    """The job record of background session `short` (a session id's first 8 characters) when it
+    shows the session blocked on a need; None otherwise, or when it can't be read."""
+    try:
+        record = json.loads((jobs_dir / short / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(record, dict) and record.get("state") == "blocked" and record.get("needs"):
+        return record
+    return None
 
 
 def _short(record: dict[str, Any]) -> str:

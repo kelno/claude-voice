@@ -3254,8 +3254,12 @@ def build_server(
         # RULE: a session still starting is not woken again
         if jobs.still_starting(session_id[:8], daemon_log):
             # Every caller comes through here: attach_conversation, a message to a closed session,
-            # and the wake at start after a bridge that stopped while it was bringing one up.
-            raise start_blocked.StillStarting(session_id, session_id, None)
+            # and the wake at start after a bridge that stopped while it was bringing one up. One
+            # stopped at a Claude Code prompt before it starts never comes up until the owner answers
+            # it, so what its job record says it waits on is named (the review of 2026-12-05).
+            # RULE: a session still starting names what its job record says it waits on
+            waits_on = start_blocked.blocked(jobs_dir, session_id[:8])
+            raise start_blocked.StillStarting(session_id, session_id, None, waits_on)
         by_id = lambda d: d.get("sessionId") == session_id  # noqa: E731
         before = start_blocked.needs_before(jobs_dir, str(path), by_id)
         since = time.time()

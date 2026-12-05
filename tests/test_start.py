@@ -593,6 +593,23 @@ async def test_a_start_still_waiting_on_the_need_it_had_before_names_it(tmp_path
     assert out["status"] == "starting" and PROMPT in out["note"] and f"claude attach {OLD[:8]}" in out["note"]
 
 
+async def test_a_session_still_starting_names_what_its_job_record_says_it_waits_on(tmp_path, world):
+    # Attached again while it waits at a prompt from the first attach, it was answered as coming
+    # up, which it never does until the owner answers, and the prompt went unnamed (the review
+    # of 2026-12-05).
+    log = tmp_path / "daemon.log"
+    log.write_text("")
+    waker, server = asking(tmp_path, world, prompt=PROMPT, spawn_log=log, daemon_log=log)
+    async with Client(server) as c:
+        first = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+        again = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert first.is_error and PROMPT in first.content[0].text
+    assert not again.is_error, again.content[0].text
+    out = again.structured_content
+    assert len(waker.woken) == 1
+    assert out["status"] == "starting" and PROMPT in out["note"] and f"claude attach {OLD[:8]}" in out["note"]
+
+
 async def test_a_job_record_unreadable_before_the_start_is_not_taken_for_a_start_prompt(tmp_path, world):
     # Half written, or held by another process, the record gave no need before the start, and the
     # session's own question read after the wake would count as a new one (F289's error again).
