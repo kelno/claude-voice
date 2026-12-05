@@ -21,9 +21,10 @@ STARTING_NOTE = (
 )
 
 # For a message to a closed session the bridge resumes first: the sender was sending, not
-# starting anything, so it hears that the message is lost and when to send it again.
+# starting anything, so it hears that the message is lost and when to send it again. It doesn't say
+# the bridge resumed it: Claude Code may be bringing it up from an earlier start, not woken again.
 NOT_SENT = (
-    "'{name}' was {why}, so the bridge resumed it, but Claude Code hasn't listed it yet, so the message"
+    "'{name}' was {why}, and Claude Code is bringing it back but hasn't listed it yet, so the message"
     " wasn't sent. Send it again once list_active_sessions shows the session, usually within a minute."
 )
 
