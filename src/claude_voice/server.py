@@ -3320,7 +3320,7 @@ def build_server(
         match: Callable[[dict[str, Any]], bool],
         wanted: str,
         printed: str,
-        before: Mapping[str, str],
+        before: Mapping[str, str | None],
         started_in: str = "background",
         where_note: str | None = None,
         session_id: str | None = None,
@@ -4850,8 +4850,8 @@ def build_server(
         names.append(found["name"] if found else None)
         talk = next((c for c in conversations(limit=1000) if c.session_id == claude_session_id), None)
         names.append(talk.custom_title if talk else None)
-        names = [str(n) for n in names if n]
-        return next((n for n in names if renames.is_marked(n)), names[0] if names else "")
+        given = [str(n) for n in names if n]
+        return next((n for n in given if renames.is_marked(n)), given[0] if given else "")
 
     def refuse_name(old: str, new: str) -> None:
         """Refuse a name an agent may not give without the owner's say (renames.refused)."""

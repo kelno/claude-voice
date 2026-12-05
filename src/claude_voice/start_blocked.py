@@ -86,7 +86,9 @@ class StillStarting(ToolError):
         self.waiting_on = waiting_on
 
 
-def starting(name: str, session_id: str, folder: str, waiting_on: dict[str, Any] | None = None) -> dict[str, Any]:
+def starting(
+    name: str, session_id: str, folder: str | None, waiting_on: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The answer for a session Claude Code is still bringing up."""
     return {
         "name": name,

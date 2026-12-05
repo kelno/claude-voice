@@ -184,7 +184,7 @@ def run(
     log_path: Path,
     install: Callable[[Path], tuple[bool, str]],
     tests: Callable[[Path], tuple[bool, str]] | None,
-    restart: Callable[[], None],
+    restart: Callable[[], object],
     healthy: Callable[[], bool],
     note: Callable[[str, str, str], object] = lambda reason, frm, to: None,
     rules: Callable[[str], str] = lambda sha: "",
