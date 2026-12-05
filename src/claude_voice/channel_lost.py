@@ -26,6 +26,14 @@ IN_A_WINDOW = (
     " bridge can't restart, so the owner types to it there, or closes it and attach_conversation brings it"
     " back with its conversation."
 )
+# A channel that doesn't come back even after the restart: told as the session the owner opened
+# themselves, it read as theirs to type to, though the bridge had started it (ledger F271; the
+# review of 2026-12-05).
+STILL_LOST = (
+    "'{name}' lost its relay channel, and the bridge restarted it in place, keeping its conversation, but"
+    " the channel still hasn't connected, so the message wasn't sent. Send it again in a minute, and if it"
+    " fails the same way, tell the owner the session's relay channel doesn't connect."
+)
 FAILED = (
     "'{name}' lost its relay channel, and restarting it in place failed: {why}. attach_conversation with"
     " claude_session_id {sid} brings it back with its conversation, but if list_active_sessions still shows"

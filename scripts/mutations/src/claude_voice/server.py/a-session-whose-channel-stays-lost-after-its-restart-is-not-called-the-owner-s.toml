@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session whose channel stays lost after its restart is not called the owner's"
+file = "src/claude_voice/server.py"
+find = 'if reached is None:'
+replace = 'if False:'

@@ -362,6 +362,25 @@ async def test_a_session_whose_channel_was_lost_is_judged_at_rest_on_its_listing
     assert "lost its relay channel" in result.content[0].text
 
 
+async def test_a_session_whose_channel_stays_lost_after_its_restart_is_not_called_the_owner_s(world, monkeypatch):
+    # Told it had no channel because the owner had opened it, the relay took a session the bridge
+    # had just restarted for its own to type to (ledger F271; the review of 2026-12-05).
+    lost_channel_fast(monkeypatch)
+
+    class NeverConnects(Hub):
+        async def deliver(self, session, text):
+            self.handed.append((session, text))
+            return None
+
+    srv, done = lost_channel_bridge(world, NeverConnects(None))
+    async with Client(srv) as c:
+        result = await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+    said = result.content[0].text
+    assert result.is_error and ("wake", "sid-1") in done
+    assert "restarted it in place" in said and "wasn't sent" in said
+    assert "opened them" not in said
+
+
 async def test_a_session_already_being_restarted_in_place_is_not_restarted_again(world, monkeypatch):
     # Two messages to a session whose channel was lost, sent at once: each restarted it, so the
     # second stop could end the session the first had just woken (the review of 2026-12-05).

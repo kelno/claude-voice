@@ -4763,9 +4763,16 @@ def build_server(
                 log.info("channel lost -> %s, not delivered: %s", target.get("name"), why)
                 return {"delivered": False, "detail": why, "path": None}
             log.info("channel lost -> %s, restarted in place", target.get("name"))
-            out, _ = await through_channel(again, text)
-            if out is not None:
-                out = {**out, "restarted": channel_lost.RESTARTED}
+            reached, _ = await through_channel(again, text)
+            # RULE: a session whose channel stays lost after its restart is not called the owner's
+            if reached is None:
+                log.info("channel lost -> %s, still lost after its restart", target.get("name"))
+                return {
+                    "delivered": False,
+                    "detail": channel_lost.STILL_LOST.format(name=again.get("name")),
+                    "path": None,
+                }
+            out = {**reached, "restarted": channel_lost.RESTARTED}
         # RULE: a session without a channel is not reached by the courier
         if out is None:
             log.info("no channel -> %s, not delivered", target.get("name"))
