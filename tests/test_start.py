@@ -2,8 +2,10 @@
 
 import json
 import os
+import time
 from types import SimpleNamespace
 
+import psutil
 import pytest
 from fakes import FakeClaude
 from mcp.client import Client
@@ -608,6 +610,79 @@ async def test_a_session_still_starting_names_what_its_job_record_says_it_waits_
     out = again.structured_content
     assert len(waker.woken) == 1
     assert out["status"] == "starting" and PROMPT in out["note"] and f"claude attach {OLD[:8]}" in out["note"]
+
+
+async def test_a_session_whose_process_still_runs_unlisted_is_not_woken_again(tmp_path, world):
+    # Stopped at a prompt more than two minutes ago, its process still waits there: each wake left
+    # one more process waiting (2026-11-29; the review of 2026-12-05).
+    log = tmp_path / "daemon.log"
+    log.write_text(f"[2026-12-05T08:00:00.000Z] [bg] bg spawned {OLD[:8]} (fleet)\n")
+
+    async def waiting_job():
+        return [job(state="blocked", startedAt=psutil.Process().create_time() * 1000, cwd=str(world[0] / "billing"))]
+
+    waker, server = asking(tmp_path, world, prompt=PROMPT, question=PROMPT, daemon_log=log, background_jobs=waiting_job)
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not res.is_error, res.content[0].text
+    assert waker.woken == []
+    out = res.structured_content
+    assert out["status"] == "starting" and PROMPT in out["note"]
+
+
+def job(**fields):
+    """Claude Code's job record of session OLD, with this test process's pid as its own."""
+    return {"sessionId": OLD, "pid": os.getpid(), **fields}
+
+
+async def test_a_pid_another_process_took_since_is_not_the_session_s(tmp_path, world):
+    # The job record keeps a pid after a crash; once the system gave it to another process, the
+    # session was answered as starting for good, never woken (the second review of 2026-12-05).
+    async def stale_job():
+        return [job(state="failed", startedAt=(psutil.Process().create_time() + 3600) * 1000)]
+
+    waker, server = asking(tmp_path, world, background_jobs=stale_job)
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not res.is_error, res.content[0].text
+    assert len(waker.woken) == 1 and res.structured_content["status"] == "idle"
+
+
+async def test_a_session_whose_process_runs_unlisted_past_its_start_says_so(tmp_path, world, monkeypatch):
+    # Hung after its start, unlisted and waiting on nothing: answered as starting, it would be for
+    # good, where a wake used to follow (the second review of 2026-12-05).
+    from claude_voice import procs
+
+    monkeypatch.setattr(procs, "alive_as", lambda pid, started, marker: True)
+
+    async def hung_job():
+        return [job(state="working", startedAt=(time.time() - 600) * 1000)]
+
+    waker, server = asking(tmp_path, world, background_jobs=hung_job)
+    waker.record.write_text(json.dumps({"state": "working", "sessionId": OLD}))
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    said = res.content[0].text
+    assert res.is_error and waker.woken == []
+    assert f"process {os.getpid()}" in said and "Tell the owner" in said
+
+
+async def test_a_job_record_without_its_start_is_not_taken_for_a_stuck_process(tmp_path, world, monkeypatch):
+    # With no startedAt, any process carrying the session id looked two minutes old at once, so
+    # one that had just started was reported stuck (the third review of 2026-12-05).
+    from claude_voice import procs
+
+    monkeypatch.setattr(procs, "alive_as", lambda pid, started, marker: True)
+
+    async def fresh_job():
+        return [job(state="working")]
+
+    waker, server = asking(tmp_path, world, background_jobs=fresh_job)
+    waker.record.write_text(json.dumps({"state": "working", "sessionId": OLD}))
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not res.is_error, res.content[0].text
+    assert waker.woken == [] and res.structured_content["status"] == "starting"
 
 
 async def test_a_job_record_unreadable_before_the_start_is_not_taken_for_a_start_prompt(tmp_path, world):

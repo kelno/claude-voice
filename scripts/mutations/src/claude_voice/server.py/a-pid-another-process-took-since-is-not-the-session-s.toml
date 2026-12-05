@@ -1,0 +1,5 @@
+[[rule]]
+name = "a pid another process took since is not the session's"
+file = "src/claude_voice/server.py"
+find = 'running = running and procs\.alive_as\(pid, started, session_id\)'
+replace = 'running = running'

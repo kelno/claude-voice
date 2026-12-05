@@ -27,6 +27,16 @@ NOT_SENT = (
     " wasn't sent. Send it again once list_active_sessions shows the session, usually within a minute."
 )
 
+# For a session whose process has run past a start's time while Claude Code doesn't list it and
+# its job record shows it waiting on nothing, hung most likely: "still bringing it up" would be said
+# for good, and a wake would start a second copy beside it (the second review of 2026-12-05).
+STUCK = (
+    "Claude Code's process for session {sid} (process {pid}) has run for over two minutes, but Claude Code"
+    " doesn't list the session, and its job record shows it waiting on nothing, so the bridge doesn't start a"
+    " second copy. Tell the owner: once they end that process, attach_conversation brings the session back"
+    " with its conversation."
+)
+
 
 def still_waiting_note(record: dict[str, Any] | None) -> str:
     """For a start whose wait ran out while the session's job record still shows the need it had

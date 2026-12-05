@@ -3251,14 +3251,33 @@ def build_server(
     async def wake_listed(path: Path, session_id: str) -> dict[str, Any]:
         """Continue a former background session in place and wait until it is listed. It runs with
         the options and name Claude Code saved for it, so it is found by its id."""
+        # Unlisted while Claude Code's process for it still runs, it is coming up or waits at a
+        # prompt before it starts, however long ago it was spawned: a wake would leave one more
+        # process waiting (2026-11-29; the review of 2026-12-05).
+        job = next((j for j in await background_jobs() if j.get("sessionId") == session_id), None)
+        pid = int(job.get("pid") or 0) if job else 0
+        started = float(job.get("startedAt") or 0) / 1000 if job else 0.0
+        # RULE: a session whose process still runs unlisted is not woken again
+        running = bool(pid) and procs.alive(pid)
+        # A pid the system has given to another process since is not the session's: taken for it,
+        # the session was answered as starting for good, never woken (the second review of 2026-12-05).
+        # RULE: a pid another process took since is not the session's
+        running = running and procs.alive_as(pid, started, session_id)
+        starting = jobs.still_starting(session_id[:8], daemon_log)
         # RULE: a session still starting is not woken again
-        if jobs.still_starting(session_id[:8], daemon_log):
+        if running or starting:
             # Every caller comes through here: attach_conversation, a message to a closed session,
             # and the wake at start after a bridge that stopped while it was bringing one up. One
             # stopped at a Claude Code prompt before it starts never comes up until the owner answers
             # it, so what its job record says it waits on is named (the review of 2026-12-05).
             # RULE: a session still starting names what its job record says it waits on
             waits_on = start_blocked.blocked(jobs_dir, session_id[:8])
+            # One whose process has run past a start's time, unlisted and waiting on nothing, is
+            # stuck: answered as starting, it would be for good (the second review of 2026-12-05).
+            # A record without its start can't tell, so it stays an answer as starting.
+            # RULE: a session whose process runs unlisted past its start says so
+            if running and waits_on is None and started and time.time() - started > jobs.STARTING_SECONDS:
+                raise ToolError(start_blocked.STUCK.format(sid=session_id, pid=pid))
             raise start_blocked.StillStarting(session_id, session_id, None, waits_on)
         by_id = lambda d: d.get("sessionId") == session_id  # noqa: E731
         before = start_blocked.needs_before(jobs_dir, str(path), by_id)

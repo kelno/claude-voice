@@ -24,6 +24,24 @@ def alive(pid: int) -> bool:
     return psutil.pid_exists(pid)
 
 
+#: How far a process's own start may lie from the start a record gives it (alive_as). On this PC,
+#: Claude Code's background processes started 0.7 to 1.2 s before their job's startedAt (2026-12-05).
+SAME_START_SECONDS = 10.0
+
+
+def alive_as(pid: int, started: float, marker: str) -> bool:
+    """True while process `pid` exists and is the one a record names: started within
+    SAME_START_SECONDS of `started` (a Unix time), or with `marker` in its command line. An
+    operating system hands a freed pid to a new process, so a pid alone may name another one."""
+    try:
+        process = psutil.Process(pid)
+        if abs(process.create_time() - started) <= SAME_START_SECONDS:
+            return True
+        return any(marker in part for part in process.cmdline())
+    except (psutil.Error, OSError):
+        return False
+
+
 def find(name: str) -> str | None:
     """Where tool `name` is: on the search path, or in one of the user's own tool folders."""
     extra = os.pathsep.join(str(Path(p).expanduser()) for p in USER_BINS)

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session whose process still runs unlisted is not woken again"
+file = "src/claude_voice/server.py"
+find = 'running = bool\(pid\) and procs\.alive\(pid\)'
+replace = 'running = False'
