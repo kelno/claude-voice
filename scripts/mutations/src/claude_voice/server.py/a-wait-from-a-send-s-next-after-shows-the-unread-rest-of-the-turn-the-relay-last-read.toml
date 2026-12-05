@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wait from a send's next_after shows the unread rest of the turn the relay last read"
+file = "src/claude_voice/server.py"
+find = 'return min\(after, rest\) if rest < mark\["sent"\] or resent else after'
+replace = 'return min(after, rest) if resent else after'

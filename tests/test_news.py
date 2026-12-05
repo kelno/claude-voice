@@ -871,6 +871,73 @@ async def test_a_question_leaves_turns_another_message_started_unshown(served):
     assert [t["text"] for t in asked["turns"]] == ["Not yet."]
 
 
+async def test_a_wait_from_a_send_s_next_after_shows_the_unread_rest_of_the_turn_the_relay_last_read(served):
+    # message_active_session tells the relay to wait with after=next_after, the point of its send:
+    # the rest of the turn it had read part of comes before that point, and was skipped, then
+    # counted as read, and the next wait said every reply was read (review of 2026-12-05).
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "I'm writing it now."))
+        await call(c, "wait_for_session")
+        desk.transcript.append(turn("assistant", "Here is the full proposal."))
+        sent = await call(c, "message_active_session", session="billing-ab", message="Your turn ended mid-way.")
+        desk.transcript.append(turn("assistant", "The draft is done."))
+        out = await call(c, "wait_for_session", session="billing-ab", after=sent["next_after"])
+    assert [t["text"] for t in out["turns"]] == ["Here is the full proposal.", "The draft is done."]
+    assert out["reply"] == "The draft is done."
+
+
+async def test_a_read_from_a_send_s_next_after_shows_the_unread_rest_of_the_turn_too(served):
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "I'm writing it now."))
+        await call(c, "wait_for_session")
+        desk.transcript.append(turn("assistant", "Here is the full proposal."))
+        sent = await call(c, "message_active_session", session="billing-ab", message="Your turn ended mid-way.")
+        desk.transcript.append(turn("assistant", "The draft is done."))
+        out = await call(c, "read_session_output", session="billing-ab", after=sent["next_after"])
+    assert [t["text"] for t in out["turns"] if t["role"] == "assistant"] == [
+        "Here is the full proposal.",
+        "The draft is done.",
+    ]
+
+
+async def test_a_wait_from_a_later_send_s_next_after_shows_the_unread_reply_to_the_earlier_one(served):
+    # The relay sent again before reading the reply to its first message: the wait from the second
+    # send's point skipped that reply and counted it as read (second review of 2026-12-05).
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "Here is the draft."))
+        sent = await call(c, "message_active_session", session="billing-ab", message="Also add the dates.")
+        desk.transcript.append(turn("assistant", "Dates added."))
+        out = await call(c, "wait_for_session", session="billing-ab", after=sent["next_after"])
+    assert [t["text"] for t in out["turns"]] == ["Here is the draft.", "Dates added."]
+    assert out["reply"] == "Dates added."
+
+
+async def test_a_wait_from_a_send_s_next_after_shows_no_turns_another_message_started(served):
+    # Only the rest of the turn the relay was reading: once the owner typed at the PC, what came
+    # before the send is theirs, as for a wait with no session named.
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Where is the draft?")
+        desk.transcript.append(turn("assistant", "Here is the draft."))
+        await call(c, "wait_for_session")
+        desk.transcript.append(turn("user", "Rename the branch."))  # the owner, at the PC
+        desk.transcript.append(turn("assistant", "Branch renamed."))
+        sent = await call(c, "message_active_session", session="billing-ab", message="Send it to the team.")
+        desk.transcript.append(turn("assistant", "Sent to the team."))
+        out = await call(c, "wait_for_session", session="billing-ab", after=sent["next_after"])
+    assert [t["text"] for t in out["turns"]] == ["Sent to the team."]
+
+
 async def test_turns_after_the_relay_s_last_read_that_another_message_started_stay_unshown(served):
     # Only the rest of the turn the relay was reading is unread news: what the owner, or another
     # relay, then asked the session at the PC and got answered is theirs, not the relay's.

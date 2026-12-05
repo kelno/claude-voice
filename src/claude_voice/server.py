@@ -2411,6 +2411,24 @@ def build_server(
         """Where a followed session's unread turns start: following.read_from."""
         return following.read_from(all_turns(sid, str(d.get("cwd") or mark.get("cwd"))), mark)
 
+    def shown_after(d: dict[str, Any], after: int) -> int:
+        """Where a wait or a read given `after` starts showing turns. A send's next_after is the
+        point of that send, so for a session the relay follows, the unread rest of the turn it last
+        read comes before it (following.read_from) and is shown too: read from the send's point,
+        it was skipped and then counted as read (ledger F250, the review of 2026-12-05). So is the
+        unread reply to an earlier send, when the relay sent again before reading it (follow_sent's
+        "then"). Only these move the start: a mark behind what a result already showed doesn't show
+        it again."""
+        sid = str(d.get("sessionId"))
+        mark = mine().get(sid)
+        if mark is None or following.stance(mark) != "followed":
+            return after
+        rest = read_from(sid, mark, d)
+        # RULE: a wait from a later send's next_after shows the unread reply to the earlier one
+        resent = mark.get("then") is not None and after >= mark["then"]
+        # RULE: a wait from a send's next_after shows the unread rest of the turn the relay last read
+        return min(after, rest) if rest < mark["sent"] or resent else after
+
     def unread_rest(d: dict[str, Any], mark: dict[str, Any] | None, before: int, asked_at: int) -> list[dict[str, Any]]:
         """The session's messages the relay hasn't read that came before its question, which landed
         at `asked_at` (`before` when it isn't in view), by the relay's mark as it stood before
@@ -5161,6 +5179,9 @@ def build_server(
             start = int(mark["seen"])
         else:
             start = len(numbered_turns(target)) - 1
+        # What the result shows may start earlier than what the wait waits for: the reply still
+        # comes after `start`, but the unread rest of the turn before a send is shown with it.
+        shown = start if after is None else shown_after(target, after)
 
         def past(d: dict[str, Any], role: str) -> list[dict[str, Any]]:
             """The session's turns in this role after `start`."""
@@ -5194,7 +5215,7 @@ def build_server(
         else:
             status = blocked["status"] if blocked else ("idle" if done else "still_working")
         # A session that ended keeps its transcript, so what it wrote before it went is still read.
-        written = past(target, "assistant")
+        written = [t for t in numbered_turns(target) if t["role"] == "assistant" and t["index"] > shown]
         reply = final_reply(written, status, max_chars)
         final = reply["reply_final"]
         new = [dict(t) for t in written[:30]]
@@ -5379,7 +5400,8 @@ def build_server(
             picked = taken(turns[::-1], forward=False)[::-1]
             written = [t for t, _ in picked if t["role"] == "assistant"]
         else:
-            later = [t for t in turns if t["index"] > after]
+            # Read from a send's next_after, the unread rest of the turn before it comes too.
+            later = [t for t in turns if t["index"] > shown_after(target, after)]
             picked = taken(later, forward=True)
             left = len(later) - len(picked)  # read on with next_after until this is 0
             written = [t for t in later if t["role"] == "assistant"]

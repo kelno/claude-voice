@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wait from a later send's next_after shows the unread reply to the earlier one"
+file = "src/claude_voice/server.py"
+find = 'resent = mark\.get\("then"\) is not None and after >= mark\["then"\]'
+replace = 'resent = False'
