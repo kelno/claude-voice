@@ -1,0 +1,5 @@
+[[rule]]
+name = "a held prompt's confirmation is refused once claude code no longer waits on it"
+file = "src/claude_voice/prompt_links.py"
+find = 'return prompt is not None and prompt\.get\("answer"\) is None and bool\(self\.book\.hook_waits\(prompt\)\)$'
+replace = 'return prompt is not None and prompt.get("answer") is None'

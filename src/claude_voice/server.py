@@ -83,6 +83,7 @@ from . import (
     plugin_venv,
     plugins,
     procs,
+    prompt_links,
     prompts,
     relay_notes,
     renames,
@@ -408,7 +409,7 @@ def call_handle() -> str | None:
 # names the situation, so the line varies with it rather than repeating one order.
 NEXT_WAITING = (
     "{name} is paused on a permission prompt only the owner can answer{prompt}. Tell the owner once "
-    "what it asks, and don't wait on that session until they have answered, because once it works again, a "
+    "what it asks{link}, and don't wait on that session until they have answered, because once it works again, a "
     "result says so."
 )
 NEXT_UNREAD = (
@@ -608,7 +609,8 @@ News
 - News is three things only: "reply to you", once a followed session's turn
   has ended (a turn that ends with a background task still running doesn't
   count, because the task's end starts another turn); a permission prompt
-  waiting, shown as just that, whether the session is followed or not; and
+  waiting, whether the session is followed or not, with its passkey link when
+  the session runs in the background (see Confirmations); and
   "ended", named once, then dropped (for "ended before you read its reply",
   attach_conversation resumes it, to read it or carry on). Progress lines
   aren't news, but read_session_output still shows them. "read with after=N"
@@ -672,9 +674,17 @@ Confirmations
   word to whoever does. When you're given only a code, confirm_link gives you
   the line, and when you're given only a link, send it to the owner as text in
   the chat and say aloud only that it's there.
-- The session acts only on its own confirm_check, so never tell it the owner
+- That session acts only on its own confirm_check, so never tell it the owner
   confirmed, even when they said so to you. Their OK goes through the link,
   or is typed in the session at the PC.
+- Claude Code's permission prompt is another thing. A session running in the
+  background has no screen, so its prompts show nowhere, and the bridge holds
+  each one for 10 minutes with a passkey link of its own (passkey_link, and
+  in the news line with the exact call). Send the link to the owner as text
+  in the chat, and say aloud what the call does and that the link works for
+  10 minutes. Their passkey answers it yes, so the session runs that exact
+  call once. Declining, or nothing within the 10 minutes, refuses it, and the
+  session gets the refusal as the call's result and carries on.
 
 Missing tools
 - The app caches this connector's tool list. If a tool named here isn't in
@@ -1820,6 +1830,14 @@ def build_server(
     # Answering a session's question by voice, with what goes with it, is on only with its tool.
     answering_on = "answer_question" not in switched_off
     prompt_book = prompts.Book(api.HUB.publish, waited_on=question_is_news)
+    # A background session's permission prompt, held for the owner's passkey (ADR-CV-113, ledger F339).
+    held_prompts = prompt_links.Links(
+        confirmations,
+        lambda: live_sessions(),
+        lambda req: link_to(req),
+        prompt_book,
+        lambda prompt, body: answers.settle(prompt, body, "passkey", api.HUB.publish),
+    )
 
     def sweep_prompts() -> None:
         """Close the prompts no hook waits on any more, so the phone stops showing them."""
@@ -2215,7 +2233,7 @@ def build_server(
         for sid, d in live.items():
             unfollowed = following.stance(marks.get(sid, {})) != "followed"
             if unfollowed and session_state(d) == following.PERMISSION_PROMPT:
-                items.append(f"{d.get('name') or sid}: waiting on a permission prompt")
+                items.append(f"{d.get('name') or sid}: {', '.join([following.PERMISSION_PROMPT, *held_news(sid)])}")
         if handle:
             items.extend(proposals_news(handle, live))
         today = datetime.now(UTC).date().isoformat()
@@ -2280,8 +2298,11 @@ def build_server(
                 if not mark.get("told"):
                     # RULE: a session paused on the owner is told once, not waited on
                     mark["told"] = True
-                    prompt = await prompt_off_loop(live[sid]) if sid in live else None
-                    sentences.append(NEXT_WAITING.format(name=name, prompt=f": {prompt}" if prompt else ""))
+                    prompt = await asked_by(sid, live.get(sid))
+                    held = held_prompts.held(sid)
+                    # RULE: a session paused on a held prompt is told with its link
+                    link = f", and send them its passkey link as text in the chat: {held['link']}" if held else ""
+                    sentences.append(NEXT_WAITING.format(name=name, prompt=f": {prompt}" if prompt else "", link=link))
             elif state == "unread":
                 sentences.append(NEXT_UNREAD.format(name=name))
             elif state in ("working", "background"):
@@ -2386,6 +2407,30 @@ def build_server(
         closed = gone_now().get(sid[:8])
         return closed.told() if closed else ""
 
+    async def asked_by(sid: str, d: dict[str, Any] | None) -> str | None:
+        """What a session paused on a permission prompt asks: Claude Code's own text of the prompt, and
+        for a held prompt the call the hook handed over before it. A prompt forged with the bridge's
+        token can't change Claude Code's text, so the relay sees both (the review of 2026-12-07)."""
+        screen = await prompt_off_loop(d) if d else None
+        held = held_prompts.held(sid)
+        if held is None:
+            return screen
+        # RULE: a held prompt is told beside claude code's own text of it
+        return (
+            f"{prompt_links.shown(held)}, and Claude Code's own prompt reads: {screen}"
+            if screen
+            else prompt_links.shown(held)
+        )
+
+    def held_news(sid: str) -> list[str]:
+        """What a news entry adds for a permission prompt held for the owner's passkey: the exact call
+        it asks to run, and its link."""
+        held = held_prompts.held(sid)
+        if held is None:
+            return []
+        # RULE: a held prompt's link shows in the news line
+        return [f"to run {prompt_links.shown(held)}", f"which the owner answers with the passkey link {held['link']}"]
+
     def followed_entry(sid: str, mark: dict[str, Any], d: dict[str, Any] | None) -> list[str]:
         """A followed session's entry in the news line, or none once its finished turn is read
         (it moves to a quiet follow there); an ended one is named once, then dropped."""
@@ -2430,7 +2475,7 @@ def build_server(
         else:
             mark.update(state="background" if state == following.BACKGROUND else "working", told=False, last=last)
         if state == following.PERMISSION_PROMPT:
-            return [f"{name}: {', '.join([state, *news])}"]
+            return [f"{name}: {', '.join([state, *held_news(sid), *news])}"]
         return [f"{name} ({state}): {', '.join(news) or 'nothing new'}"]
 
     def quiet_new_turn(sid: str, mark: dict[str, Any], d: dict[str, Any]) -> str | None:
@@ -3876,8 +3921,10 @@ def build_server(
     ) -> dict[str, Any]:
         """Every session running now, with its status, and a waiting one with its prompt.
         These are the Claude Code sessions on this machine.
-        status is busy, idle, waiting (prompt says what it asks) or compacting (the bridge is compacting it and
-        starts it again, usually within two minutes, so send it a message after that), and kind is "desktop",
+        status is busy, idle, waiting (prompt says what it asks, and passkey_link is the owner's link for
+        Claude Code's permission prompt in a session running in the background, as the guide's Confirmations
+        says) or compacting (the bridge is compacting it and starts it again, usually within two minutes, so send
+        it a message after that), and kind is "desktop",
         "terminal" or "background" (no window).
         side_chat marks a desktop aside.
         number is the short number any tool taking a session also takes.
@@ -3982,6 +4029,10 @@ def build_server(
                 prompt = permission_prompt(d)
                 if prompt:
                     row["prompt"] = prompt
+                held = held_prompts.held(str(d.get("sessionId")))
+                # RULE: a held prompt's link shows in the session list
+                if held:
+                    row["passkey_link"] = held["link"]
             sessions.append(row)
         sessions.sort(key=lambda s: s["minutes_since_update"])
         return sessions
@@ -4570,8 +4621,9 @@ def build_server(
         The result's running.design link says how it works and why.
         Ask at once, not after reporting back, when Claude Code's auto mode refuses an action, even one the
         owner already approved.
-        Otherwise don't ask for what they already approved, nor for a permission prompt shown at the PC, which a
-        confirmation can't answer, so that waits for the owner there.
+        Otherwise don't ask for what they already approved, nor for Claude Code's permission prompt, which a
+        confirmation can't answer: at the PC it waits for the owner there, and in a background session the bridge
+        gives the relays a passkey link of its own that answers it.
         On status not_seen_yet, nothing was asked yet, so call again with its receipt, as its next_step says."""
         try:
             d = await asking_session("confirm_ask", summary, receipt)
@@ -5056,7 +5108,11 @@ def build_server(
         return body if isinstance(body, dict) else {}
 
     async def after_confirmed(req: dict[str, Any]) -> dict[str, Any]:
-        """Carry out what the owner confirmed: open the folder, or tell the session."""
+        """Carry out what the owner confirmed: open the folder, answer the held prompt, or tell the session."""
+        if req["kind"] == "prompt":
+            answered = held_prompts.answer(req, confirmed=True)
+            log.info("owner confirmed %s: prompt %s", req["code"], "answered yes" if answered else "no longer waiting")
+            return {"prompt_answered": answered}
         if req["kind"] == "folder":
             p = req["payload"]
             opened = grant_folder(p["target"], bool(p["by_path"]), p.get("session"))
@@ -5083,7 +5139,15 @@ def build_server(
         req = confirmations.by_link(request.path_params["link"])
         if req is None:
             return HTMLResponse(confirm_page.message("Owner confirmation", "No such request."), 404)
-        return HTMLResponse(confirm_page.request_page(req, confirmations.state(req)))
+        return HTMLResponse(confirm_page.request_page(req, confirmations.state(req), round(confirm.lifetime(req) / 60)))
+
+    def prompt_gone(link: str) -> Response | None:
+        """The refusal for a held prompt's confirmation once Claude Code no longer waits on the prompt:
+        it has refused the call already, so a confirmation would run nothing (the review of 2026-12-06)."""
+        req = confirmations.by_link(link)
+        if req is not None and req["kind"] == "prompt" and not held_prompts.waits(req):
+            return JSONResponse({"error": prompt_links.GONE}, 409)
+        return None
 
     @mcp.custom_route("/confirm/r/{link}/challenge", methods=["POST"])
     async def confirm_page_challenge(request: Request) -> Response:
@@ -5094,6 +5158,9 @@ def build_server(
         req = confirmations.by_link(link)
         if req is None or confirmations.state(req) != "pending":
             return JSONResponse({"error": "this request can't be confirmed any more"}, 409)
+        gone = prompt_gone(link)
+        if gone is not None:
+            return gone
         try:
             return JSONResponse(owner_keys.challenge(f"request:{link}"))
         except ValueError as exc:
@@ -5105,8 +5172,14 @@ def build_server(
         if no is not None:
             return no
         link = request.path_params["link"]
+        signed = await body_of(request)
+        # Nothing awaits from this check until after_confirmed has answered a held prompt, so the
+        # prompt can't be refused in between (the review of 2026-12-07).
+        gone = prompt_gone(link)
+        if gone is not None:
+            return gone
         try:
-            owner_keys.verify(f"request:{link}", await body_of(request))
+            owner_keys.verify(f"request:{link}", signed)
             req = confirmations.decide(link, confirmed=True)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
@@ -5123,6 +5196,8 @@ def build_server(
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
         log.info("owner declined %s", req["code"])
+        if req["kind"] == "prompt":
+            held_prompts.answer(req, confirmed=False)
         return JSONResponse({"status": "declined", "code": req["code"]})
 
     @mcp.custom_route("/confirm/passkey/{token}", methods=["GET"])
@@ -5490,7 +5565,14 @@ def build_server(
         if question:
             return {"status": "needs_choice", "question": question}
         prompt = await prompt_off_loop(d)
-        return {"status": "needs_input", **({"prompt": prompt} if prompt else {})}
+        held = held_prompts.held(str(d.get("sessionId")))
+        # RULE: a held prompt's link comes with a wait on its session
+        link = {"passkey_link": held["link"]} if held else {}
+        return {"status": "needs_input", **({"prompt": prompt} if prompt else {}), **link}
+
+    def passkey_link(blocked: dict[str, Any] | None) -> dict[str, Any]:
+        """The passkey link a pause on a held prompt carries into a wait's or a question's result."""
+        return {"passkey_link": blocked["passkey_link"]} if blocked and blocked.get("passkey_link") else {}
 
     def reply_is_final(status: str, new: list[dict[str, Any]]) -> bool:
         """Whether a reply is the session's last word on it."""
@@ -5594,7 +5676,8 @@ def build_server(
         At most 30 turns come back, and read_session_output(after=next_after) reads the rest while turns_left is
         above 0.
         status is "idle" (its turn has ended), "needs_input" or "needs_choice" (it waits for its user, and
-        prompt or question says what for), "still_working" (the wait ran out, so call again), "compacting" (the
+        prompt or question says what for, with passkey_link for a permission prompt the owner answers by passkey),
+        "still_working" (the wait ran out, so call again), "compacting" (the
         bridge is compacting it and starts it again itself within two minutes, so call again then), "session_ended" or
         "moved" (the conversation now lives in moved_to), or, with no session named, "nothing_to_wait_for"
         (returned at once, when no session you follow is working or has a turn you haven't read).
@@ -5737,6 +5820,7 @@ def build_server(
             **({"latest": latest} if latest else {}),
             "next_after": new[-1]["index"] if new else start,
             **({"question": blocked["question"]} if status == "needs_choice" and blocked else {}),
+            **passkey_link(blocked),
         }
 
     # Not destructive, on purpose: see message_active_session.
@@ -5760,7 +5844,8 @@ def build_server(
         """Ask a session and wait for its answer, only when you need it now.
         reply_final means its turn ended with an answer, whole up to 12,000 characters (reply_cut past that).
         status is "answered", "needs_input" (it waits for its user, prompt is the permission prompt if there is
-        one, and when it already waited before sending, nothing was sent), "still_working" (the wait ran out
+        one, passkey_link the owner's link for it when the session runs in the background, and when it already
+        waited before sending, nothing was sent), "still_working" (the wait ran out
         before its turn ended, so continue with wait_for_session(after=next_after)), "session_ended" (it exited
         meanwhile), "not_received" (the message never reached its conversation), "moved" (the conversation now
         lives in moved_to, and nothing was sent), or "needs_choice" (it waits for its user to pick one of
@@ -5830,6 +5915,7 @@ def build_server(
             **before_note,
             "next_after": new[-1]["index"] if new else start,
             **({"question": blocked["question"]} if status == "needs_choice" and blocked else {}),
+            **passkey_link(blocked),
             **typed,
             **woke,
         }
@@ -6464,6 +6550,7 @@ def build_server(
             route=_router(route, across),
             activity=activity_view,
             duty=duty,
+            hold=held_prompts.hold,
         ).routes(mcp)
 
     mcp.feed_news = feed_news  # type: ignore[attr-defined]  # for tests

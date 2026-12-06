@@ -1,0 +1,5 @@
+[[rule]]
+name = "a background session's permission prompt is held for the owner's passkey"
+file = "src/claude_voice/prompt_links.py"
+find = 'prompt\["held"\] = \{"code"'
+replace = 'pass'

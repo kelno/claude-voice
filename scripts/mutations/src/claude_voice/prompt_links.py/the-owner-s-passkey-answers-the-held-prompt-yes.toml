@@ -1,0 +1,5 @@
+[[rule]]
+name = "the owner's passkey answers the held prompt yes"
+file = "src/claude_voice/prompt_links.py"
+find = 'body = \{"decision": "allow"\} if confirmed else'
+replace = 'body = {"decision": "deny", "reason": DECLINED}'

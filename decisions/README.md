@@ -66,6 +66,7 @@ decision nobody writes down.
 | [ADR-CV-110](ADR-CV-110-the-channel-posts-each-message-into-the-sessions-inbox.md) | The channel posts each message into its session's inbox, with no fallback, and a break is said on every send | Accepted, the channel replaced by ADR-CV-111 |
 | [ADR-CV-111](ADR-CV-111-the-bridge-posts-into-any-sessions-inbox.md) | The bridge posts each message into any session's inbox itself, whoever started it | Accepted |
 | [ADR-CV-112](ADR-CV-112-a-stop-stops-and-a-message-resumes-a-stopped-session.md) | A stop stops at once, and a message through the bridge resumes a stopped session | Accepted |
+| [ADR-CV-113](ADR-CV-113-a-background-sessions-permission-prompt-goes-to-the-owner-as-a-passkey-link.md) | A background session's permission prompt goes to the owner as a passkey link | Proposed |
 
 What is deliberately left undone, and what would make each worth doing, is
 [`deferred.md`](deferred.md). A thing left undone with no trigger is a thing

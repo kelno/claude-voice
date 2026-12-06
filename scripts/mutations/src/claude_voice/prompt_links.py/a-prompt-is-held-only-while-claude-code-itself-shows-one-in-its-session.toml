@@ -1,0 +1,5 @@
+[[rule]]
+name = "a prompt is held only while claude code itself shows one in its session"
+file = "src/claude_voice/prompt_links.py"
+find = 'return row\.get\("status"\) == "waiting" and row\.get\("waitingFor"\) == "permission prompt"$'
+replace = 'return True'

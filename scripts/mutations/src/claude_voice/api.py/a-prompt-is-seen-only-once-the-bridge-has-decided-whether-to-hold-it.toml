@@ -1,0 +1,5 @@
+[[rule]]
+name = "a prompt is seen only once the bridge has decided whether to hold it"
+file = "src/claude_voice/api.py"
+find = '^\s*held = await self\.hold\(prompt\)  # seconds held.*$'
+replace = 'self.book.add(prompt); HUB.publish("prompt", self._public(prompt)); held = await self.hold(prompt)'

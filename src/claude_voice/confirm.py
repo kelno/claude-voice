@@ -169,6 +169,13 @@ def iso(ts: float | None) -> str | None:
     return None if ts is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
+def lifetime(req: dict[str, Any]) -> float:
+    """How long a request can be confirmed: a held permission prompt's only as long as its hook
+    waits (prompt_links.py), every other request REQUEST_SECONDS."""
+    # RULE: a held prompt's confirmation ends when the hook stops waiting
+    return float((req.get("payload") or {}).get("seconds") or REQUEST_SECONDS)
+
+
 def link_path(req: dict[str, Any]) -> str:
     """`/confirm/r/<link>#K4Q2/until-23:45`: the request's page, then its code and end time, readable.
 
@@ -177,7 +184,7 @@ def link_path(req: dict[str, Any]) -> str:
     the same). It sits in the fragment, which the browser never sends: the page and its routes read
     only the path.
     """
-    end = time.strftime("%H:%M", time.localtime(req["asked_at"] + REQUEST_SECONDS))
+    end = time.strftime("%H:%M", time.localtime(req["asked_at"] + lifetime(req)))
     return f"/confirm/r/{req['link']}#{req['code']}/until-{end}"
 
 
@@ -247,13 +254,20 @@ class Confirmations:
         """Opening a folder: done by the bridge itself once the owner confirms."""
         return self._add("folder", "", "open_folder", summary, payload)
 
+    def ask_prompt(
+        self, session_id: str, asker: str, summary: str, payload: dict[str, Any], seconds: float
+    ) -> dict[str, Any]:
+        """A permission prompt the bridge holds: answered by the bridge itself once the owner
+        decides, and good only for `seconds`, while the hook waits (prompt_links.py)."""
+        return self._add("prompt", session_id, asker, summary, {**payload, "seconds": seconds})
+
     def _get(self, where: str, value: str) -> dict[str, Any] | None:
         row = self.db.execute(f"SELECT {COLUMNS} FROM owner_requests WHERE {where}=?", (value,)).fetchone()
         if row is None:
             return None
         out = dict(zip(COLUMNS.split(", "), row, strict=True))
         out["payload"] = json.loads(out["payload"])
-        out["expired"] = self.clock() > out["asked_at"] + REQUEST_SECONDS
+        out["expired"] = self.clock() > out["asked_at"] + lifetime(out)
         return out
 
     def by_code(self, code: str) -> dict[str, Any] | None:

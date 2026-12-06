@@ -33,6 +33,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 TIMEOUT = 300  # seconds the hook waits for the phone before the box shows at the screen
+#: The fork's: how long Claude Code lets the permission hook run, past the 10 minutes the bridge
+#: holds a background session's prompt for the owner's passkey (prompt_links.HOLD_SECONDS), so the
+#: hook is never killed while the owner can still answer.
+PERMISSION_TIMEOUT = 660
 ENV_FILE = Path("~/.config/claude-voice/env")
 #: The approver's own tools, whichever connector name Claude Code gives the bridge.
 APPROVER_TOOLS = r"mcp__.+__approver_[a-z_]+"
@@ -132,7 +136,9 @@ def _ask_phone(body: dict[str, Any], bridge: Bridge, timeout: float) -> dict[str
             # RULE: the hook closes a prompt it steps aside from
             bridge.close(prompt_id, "screen")
             return None  # nobody is looking at the phone: the box shows as before
-        answer = bridge.wait_for(prompt_id, timeout)
+        # The fork's: a prompt held for the owner's passkey waits as long as its confirmation lasts.
+        # RULE: the hook waits as long as the bridge holds the prompt
+        answer = bridge.wait_for(prompt_id, float(opened.get("seconds") or timeout))
         if answer is None:
             bridge.close(prompt_id, "timeout")
         return answer
@@ -267,7 +273,7 @@ def settings_entries(python: str = "python3") -> dict[str, list[dict[str, Any]]]
             # RULE: the hook runs before every approver tool
             {"matcher": APPROVER_TOOLS, "hooks": [dict(hook)]},
         ],
-        "PermissionRequest": [{"matcher": "*", "hooks": [dict(hook)]}],
+        "PermissionRequest": [{"matcher": "*", "hooks": [{**hook, "timeout": PERMISSION_TIMEOUT}]}],
     }
 
 

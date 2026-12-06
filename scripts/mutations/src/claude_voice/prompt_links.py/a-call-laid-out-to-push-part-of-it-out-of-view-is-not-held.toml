@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call laid out to push part of it out of view is not held"
+file = "src/claude_voice/prompt_links.py"
+find = 'if laid_out_to_hide\(text\):$'
+replace = 'if False:'

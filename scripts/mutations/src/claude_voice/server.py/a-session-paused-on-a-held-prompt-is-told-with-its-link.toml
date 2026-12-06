@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session paused on a held prompt is told with its link"
+file = "src/claude_voice/server.py"
+find = 'link = f", and send them its passkey link as text in the chat: \{held\[.link.\]\}" if held else ""'
+replace = 'link = ""'

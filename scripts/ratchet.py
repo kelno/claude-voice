@@ -167,6 +167,7 @@ LAYERS = {
             "shipped",
             "settings_edit",
             "idle",
+            "prompt_links",
         ),
         2,
     ),

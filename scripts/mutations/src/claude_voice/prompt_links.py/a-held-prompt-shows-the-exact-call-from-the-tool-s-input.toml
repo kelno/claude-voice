@@ -1,0 +1,5 @@
+[[rule]]
+name = "a held prompt shows the exact call from the tool's input"
+file = "src/claude_voice/prompt_links.py"
+find = 'fields = \{k: v for k, v in tool_input\.items\(\) if k != "description"\}$'
+replace = 'fields = {"command": tool_input.get("description", "")}'

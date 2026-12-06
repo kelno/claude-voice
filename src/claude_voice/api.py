@@ -239,6 +239,11 @@ def publish_focus(tool: str, arguments: Any, client: str | None = None) -> None:
     HUB.publish(event, {"session": session, "tool": tool, "client": client, "at": now_iso()})
 
 
+async def _not_held(prompt: dict[str, Any]) -> int | None:
+    """No prompt is the fork's to hold, as upstream has it."""
+    return None
+
+
 class EventApi:
     def __init__(
         self,
@@ -278,8 +283,12 @@ class EventApi:
         route: Callable[[str, Any, str], dict[str, Any]] | None = None,
         activity: Any = None,
         duty: approver.Duty | None = None,
+        hold: Callable[[dict[str, Any]], Awaitable[int | None]] = _not_held,
     ) -> None:
         self.store = store
+        # The fork's: seconds an approval is held for the owner's passkey, 0 when not held, None for a
+        # prompt that isn't the fork's to decide (prompt_links.py).
+        self.hold = hold
         self.login_secret = login_secret
         self.public_url = public_url.rstrip("/")
         self.check_token = check_token
@@ -649,7 +658,7 @@ class EventApi:
         prompt["routed"] = routed
 
     def _public(self, prompt: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in prompt.items() if k not in ("done", "answer", "raw_input", "cwd", "hook")}
+        return {k: v for k, v in prompt.items() if k not in ("done", "answer", "raw_input", "cwd", "hook", "held")}
 
     async def prompts_route(self, request: Request) -> Response:
         if request.method == "GET":
@@ -676,11 +685,26 @@ class EventApi:
             self._approval(prompt, body)
         else:
             return JSONResponse({"error": "kind is question or approval"}, 400)
+        # The fork's: until it is marked held, the token could answer a prompt meant for the passkey
+        # (the review of 2026-12-18).
+        # RULE: a prompt is seen only once the bridge has decided whether to hold it
+        held = await self.hold(prompt)  # seconds held for the owner's passkey; None when it isn't the fork's to say
         self.book.add(prompt)
         HUB.publish("prompt", self._public(prompt))
-        # RULE: a question waits for the phone only while the owner is away from the laptop
-        wait = self.duty.covers(prompt) or await self._away()
-        return JSONResponse({"id": prompt["id"], "wait": wait})
+        return JSONResponse({"id": prompt["id"], **await self._waits(prompt, held)})
+
+    async def _waits(self, prompt: dict[str, Any], held: int | None) -> dict[str, Any]:
+        """Whether the hook waits on a new prompt, and for how many seconds when the bridge holds it."""
+        if held:
+            return {"wait": True, "seconds": held}
+        if held is None:
+            # RULE: a question waits for the phone only while the owner is away from the laptop
+            wait = self.duty.covers(prompt) or await self._away()
+            return {"wait": wait}
+        # The fork's approvals: no companion app waits for one, so only a held prompt waits, or one the
+        # approver is on duty for, which answers it itself.
+        # RULE: a prompt the bridge does not hold goes to the screen at once
+        return {"wait": self.duty.covers(prompt)}
 
     @staticmethod
     def _question(body: dict[str, Any]) -> dict[str, Any]:
@@ -702,7 +726,15 @@ class EventApi:
         # RULE: reading the desktop never holds up the bridge
         return await asyncio.to_thread(self.away, HUB.listening())
 
-    _fits = staticmethod(answers.fits)  # the same check a spoken answer gets
+    @staticmethod
+    def _refusal(prompt: dict[str, Any], body: Any) -> str | None:
+        """Why this route won't take `body` as the answer to `prompt`, if it won't."""
+        # The bridge's token opens this route, and a session can read it, so it could approve its own prompt.
+        # RULE: a held prompt is answered only by the owner's passkey
+        if prompt.get("held"):
+            return "this prompt is answered only on its confirmation page"
+        # RULE: an answer that does not fit the prompt is refused
+        return answers.fits(prompt, body)  # the same check a spoken answer gets
 
     async def answer_prompt(self, request: Request) -> Response:
         refused = await self._change_allowed(request)
@@ -715,8 +747,7 @@ class EventApi:
         if prompt is None or prompt["answer"] is not None:
             return JSONResponse({"error": "this prompt is gone"}, 404)
         body = await request.json()
-        # RULE: an answer that does not fit the prompt is refused
-        reason = self._fits(prompt, body)
+        reason = self._refusal(prompt, body)
         if reason:
             return JSONResponse({"error": reason}, 409)
         answers.settle(prompt, body, "page" if self._cookie(request) else "bearer", HUB.publish)
@@ -747,8 +778,11 @@ class EventApi:
                 await asyncio.wait_for(prompt["done"].wait(), step)
             if prompt["answer"] is not None:
                 return False
+            # A held prompt's session has no screen to go back to.
+            # RULE: a held prompt stays held while the owner is at the laptop
+            held = bool(prompt.get("held"))
             # RULE: a waiting prompt goes back to the screen once the owner is back
-            if step == RECHECK and not self.duty.covers(prompt) and not await self._away():
+            if step == RECHECK and not held and not self.duty.covers(prompt) and not await self._away():
                 return True
         return False
 

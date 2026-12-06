@@ -1,0 +1,5 @@
+[[rule]]
+name = "a held prompt's page shows the folder its call runs in"
+file = "src/claude_voice/confirm_page.py"
+find = 'return f"<p>In the folder <b class=.folder.>\{html\.escape\(str\(cwd\)\)\}</b></p>" if cwd else ""$'
+replace = 'return ""'

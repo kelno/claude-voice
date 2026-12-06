@@ -1,0 +1,5 @@
+[[rule]]
+name = "a powershell call is shown as a shell command"
+file = "src/claude_voice/prompt_links.py"
+find = 'if tool not in SHELLS or not isinstance\(tool_input, dict\):$'
+replace = 'if tool != "Bash" or not isinstance(tool_input, dict):'

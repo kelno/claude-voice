@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call with a character that can hide what it shows is not held"
+file = "src/claude_voice/prompt_links.py"
+find = 'if not plain\(text\):$'
+replace = 'if False:'

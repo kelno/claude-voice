@@ -13,6 +13,8 @@ STYLE = (
     "body{font-family:sans-serif;max-width:34em;margin:1.5em auto;padding:0 1em;line-height:1.4}"
     "button{font-size:1.1em;padding:.6em 1.2em;margin:.3em .5em .3em 0}"
     ".summary{border:1px solid #888;padding:.8em;margin:1em 0;white-space:pre-wrap}"
+    # The fork's: shown in the order it runs, whatever direction its letters have (the review of 2026-12-07).
+    ".summary,.folder{direction:ltr;unicode-bidi:bidi-override}"
     ".aside{margin-top:2.5em;padding-top:.6em;border-top:1px solid #ccc;font-size:.85em;color:#666}"
 )
 
@@ -77,24 +79,42 @@ def message(title: str, text: str) -> str:
     return _page(title, f"<p>{html.escape(text)}</p>")
 
 
-def request_page(req: dict[str, Any], state: str) -> str:
+def _folder(req: dict[str, Any]) -> str:
+    """For a held prompt, the folder its call runs in, without which a call such as `rm -rf ..` says
+    nothing; empty for any other request."""
+    cwd = (req.get("payload") or {}).get("cwd") if req["kind"] == "prompt" else None
+    # RULE: a held prompt's page shows the folder its call runs in
+    return f"<p>In the folder <b class='folder'>{html.escape(str(cwd))}</b></p>" if cwd else ""
+
+
+def request_page(req: dict[str, Any], state: str, minutes: int = 15) -> str:
     """One request, as the bridge stored it, with Confirm (passkey) and Decline."""
-    who = "a folder to open" if req["kind"] == "folder" else f"session {req['asker']}"
+    who = {"folder": "a folder to open", "prompt": f"a permission prompt in session {req['asker']}"}.get(
+        req["kind"], f"session {req['asker']}"
+    )
     body = (
         f"<p>Request <b>{html.escape(req['code'])}</b>, from {html.escape(who)}:</p>"
-        f"<div class='summary'>{html.escape(req['summary'])}</div>"
+        f"<div class='summary'>{html.escape(req['summary'])}</div>{_folder(req)}"
     )
     if state != "pending":
         return _page("Owner confirmation", body + f"<p>This request is <b>{html.escape(state)}</b>.</p>")
     if req["kind"] == "folder":
         source, effect = "named in an open_folder call", "opens only this folder, once"
+    elif req["kind"] == "prompt":
+        # Whoever holds the bridge's token can hand over a call too (the review of 2026-12-06).
+        source = (
+            f"handed to the bridge as the call Claude Code asks about in session {req['asker']} (a program on the PC"
+            " that holds the bridge's token could hand one over as well, so decline a call you didn't expect)"
+        )
+        effect = "answers yes to this one prompt, so Claude Code runs exactly this call, once"
     else:
         source, effect = f"written by session {req['asker']}", "approves only this request, once, for that session"
     body += (
         "<button id='yes'>Confirm with passkey</button><button id='no'>Decline</button><p id='status'></p>"
         f"<div class='aside'><b>Why you can trust this page:</b> the request above was {html.escape(source)} and"
         " stored by the bridge; this page shows it as stored, and the relay can't change it. Confirming with your"
-        f" passkey {html.escape(effect)}. Declining, or doing nothing for 15 minutes, approves nothing.</div>"
+        f" passkey {html.escape(effect)}. Declining, or doing nothing for {minutes} minutes, approves"
+        " nothing.</div>"
     )
     script = """
 document.getElementById('yes').onclick = async () => {
@@ -104,8 +124,9 @@ document.getElementById('yes').onclick = async () => {
     o.challenge = unb64(o.challenge);
     (o.allowCredentials || []).forEach(c => { c.id = unb64(c.id); });
     const c = await navigator.credentials.get({publicKey: o});
-    await post('confirm', asJson(c));
-    closeSoon('Confirmed.');
+    const out = await post('confirm', asJson(c));
+    const stopped = 'Claude Code had stopped waiting on this prompt, so nothing ran.';
+    closeSoon(out.prompt_answered === false ? stopped : 'Confirmed.');
   } catch (e) { say('Not confirmed: ' + e.message); }
 };
 document.getElementById('no').onclick = async () => {

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a held prompt shows every field of the call but the model's own description"
+file = "src/claude_voice/prompt_links.py"
+find = 'if set\(fields\) == \{"command"\} and isinstance\(fields\["command"\], str\):$'
+replace = 'if isinstance(fields.get("command"), str):'

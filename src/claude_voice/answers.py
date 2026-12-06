@@ -46,8 +46,18 @@ def fits(prompt: dict[str, Any], body: dict[str, Any]) -> str | None:
     return f"not an option: {', '.join(map(str, unknown))}" if unknown else None
 
 
-def settle(prompt: dict[str, Any], body: dict[str, Any], by: str, publish: Any) -> None:
-    """Give a prompt its answer, so the hook waiting on it hands it to the session."""
+def settle(prompt: dict[str, Any], body: dict[str, Any], by: str, publish: Any) -> bool:
+    """Give a prompt its answer, so the hook waiting on it hands it to the session. The fork's: a
+    prompt held for the owner's passkey (prompt_links.py) takes no other answer, and stays open."""
+    # RULE: a held prompt is settled only by the owner's passkey
+    if prompt.get("held") and by != "passkey":
+        log.warning(
+            "prompt %s for %s is held for the owner's passkey; not answered from %s",
+            prompt["id"],
+            prompt["session"],
+            by,
+        )
+        return False
     prompt["answer"] = {k: body[k] for k in ("answer", "decision", "reason") if k in body}
     prompt["done"].set()
     log.info(
@@ -58,6 +68,7 @@ def settle(prompt: dict[str, Any], body: dict[str, Any], by: str, publish: Any) 
         by,
     )
     publish("prompt_closed", {"id": prompt["id"], "how": "voice" if by == "voice" else "phone"})
+    return True
 
 
 def numbered(question: dict[str, Any]) -> list[dict[str, Any]]:

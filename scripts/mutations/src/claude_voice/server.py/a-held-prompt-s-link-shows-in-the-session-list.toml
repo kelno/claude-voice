@@ -1,0 +1,5 @@
+[[rule]]
+name = "a held prompt's link shows in the session list"
+file = "src/claude_voice/server.py"
+find = 'row\["passkey_link"\] = held\["link"\]'
+replace = 'pass'

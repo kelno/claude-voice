@@ -1,0 +1,5 @@
+[[rule]]
+name = "a held prompt's session is looked up off the event loop"
+file = "src/claude_voice/prompt_links.py"
+find = 'rows = await asyncio\.to_thread\(self\.live\)$'
+replace = 'rows = self.live()'
