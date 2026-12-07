@@ -380,6 +380,13 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Expect pushback: a hang counted as red takes a test that never ends for a failure; it is one under any limit. A rule with no test of its own runs the whole suite, which 10 minutes can cut short, and that rule fails the run either way. The plugin template's own `mutate.py` has the same gap and isn't changed.
 - Test first: `test_a_row_whose_tests_hang_is_stopped_and_counted_red` was written first and seen failing (the run hung).
 
+### 28. The tests' git kept out of the repository the suite runs from — fork "Keep the tests' git out of the repository the suite runs from"
+
+- What: `tests/conftest.py` drops git's variables for one repository, the list `git rev-parse --local-env-vars` gives (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest), when it loads, so no test, fixture or process a test starts inherits them.
+- Why upstream would want it: `git rebase --exec` in a worktree hands its command `GIT_DIR`, so checking each commit of a branch with the suite made the tests that drive git in temporary folders commit to the worktree and set `core.bare=true` on the main checkout. A hook or a tool that sets those variables does the same.
+- Expect pushback: a test that wants one of them sets it itself, as `tests/test_guard_mode.py` does, and nothing in the suite read them from the caller. A second test checks the list against git's own.
+- Test first: `test_a_test_that_drives_git_never_reaches_the_repository_git_s_own_variables_name` was written first and seen failing: with `GIT_DIR` set as a rebase sets it, the commit landed on the worktree.
+
 ## Not for upstream
 
 - The owner's setup around the fork (Windows service scripts, the server proxy, its values and working notes), kept in a private repository: specific to that setup.
