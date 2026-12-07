@@ -78,15 +78,18 @@ def test_where_cpu_time_cannot_be_read_the_test_run_falls_back_to_the_clock_and_
     assert "900 s" in done.note
 
 
-def test_a_stopped_run_is_ended_and_says_which_rule_stopped_it():
-    seen = iter([1.0, 600.0])
+def test_a_stopped_run_is_ended_and_says_which_rule_stopped_it(tmp_path):
+    # The reading goes over the cap only once the child has printed, which a busy machine may
+    # delay past any fixed number of polls (ledger F354).
+    printed = tmp_path / "printed"
+    child = "import sys, time; print('started', flush=True); open(sys.argv[1], 'w').close(); time.sleep(60)"
     done = cpu_watch.run(
-        [sys.executable, "-c", "print('started', flush=True); import time; time.sleep(60)"],
+        [sys.executable, "-c", child, str(printed)],
         cwd=None,
         cap=540.0,
         poll=0.05,
         clock=lambda: 0.0,
-        cpu=lambda pgid: next(seen, 600.0),
+        cpu=lambda pgid: 600.0 if printed.exists() else 1.0,
     )
     assert done.code is None
     assert "600 CPU-seconds" in done.note
