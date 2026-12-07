@@ -514,6 +514,21 @@ def sweep(place: Path | None = None) -> None:
 ANY_COMMIT = ("git", "-c", "protocol.version=2", "-c", "uploadpack.allowAnySHA1InWant=true")
 
 
+def forget_the_callers_repository() -> None:
+    """Drop git's variables for one repository, as git itself lists them, for this process and all
+    it starts. `git rebase --exec` in a worktree hands its command GIT_DIR, and git in a folder of
+    this script's own would then work in the caller's repository (ledger F358, as F336 for the tests)."""
+    listed = subprocess.run(  # noqa: S603
+        ["git", "rev-parse", "--local-env-vars"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.split()
+    # RULE: the ratchet's git never reaches the repository git's own variables name
+    for name in listed:
+        os.environ.pop(name, None)
+
+
 def copy_of(ref: str, copy: Path) -> None:
     """Check `ref` out into `copy`, a repository of its own holding that one commit and no ref.
 
@@ -595,6 +610,7 @@ def main() -> int:
     parser.add_argument("--skip-mutation", action="store_true")
     parser.add_argument("--mutations", type=Path, help="where the mutation run writes its report, rule by rule")
     args = parser.parse_args()
+    forget_the_callers_repository()
     stop_cleanly()
     if args.action == "measure":
         now = measure(args.skip_mutation)
