@@ -58,6 +58,11 @@ RECOVERY = ROOT / "scripts/.mutate-recovery.json"
 MUTATE_TMP = pathlib.Path(tempfile.gettempdir()) / (
     "claude-voice-mutate-" + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
 )
+#: How long one rule's tests may run. A switched-off rule can leave a test waiting forever,
+#: which stalled the whole run (ledger F348). A rule's test files run in under a minute (the
+#: largest, tests/test_news.py, in 47 s on 2026-12-07). A rule with no test of its own runs the
+#: whole suite, which this can cut short, and that rule fails the run either way.
+ROW_SECONDS = 600
 
 
 def test_name_for(rule: str) -> str:
@@ -283,16 +288,20 @@ def files_naming(test: str) -> list[str]:
 
 
 def run_suite(targets: list[str] | None = None) -> tuple[int, list[str]]:
-    """Run the tests (only `targets` when given) and give back how many failed, and which ones."""
+    """Run the tests (only `targets` when given) and give back how many failed, and which ones.
+    A run that reaches ROW_SECONDS is stopped, and the test it hung in counts as failed."""
     # Two mutations that replace equal-length text leave files of identical
     # size, and CPython validates a cached .pyc from the source's modification
     # time and size -- both at one-second resolution. Inside the same second
     # the next run would import the previous mutation's bytecode and measure
     # the wrong rule, so no bytecode is written at all.
     # RULE: two mutations never share a bytecode cache
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    # Unbuffered, so a run stopped mid-test has written every line up to that test.
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
     MUTATE_TMP.mkdir(parents=True, exist_ok=True)
-    temporary = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=MUTATE_TMP))
+    run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=MUTATE_TMP))
+    temporary, output = run / "tmp", run / "pytest.out"
+    temporary.mkdir()
     # A mutant that switches off a cleanup leaks into the suite's temporary folder. Pointing that
     # here keeps the leak in this run's folder, removed below, out of the machine's.
     # Not marked as a rule: none of this file's rules has a mutation row yet, so a marker would
@@ -300,38 +309,82 @@ def run_suite(targets: list[str] | None = None) -> tuple[int, list[str]]:
     # test_a_mutant_s_leaked_temporary_folder_stays_inside_the_run_s_own_folder.
     env["TMPDIR"] = str(temporary)
     try:
-        # A plain run is enough here, unlike a ratchet step: nothing outside stops it on its own.
-        # A stop ends this whole process, whose own handling puts the mutated line back in a
-        # `finally`, and `subprocess.run` kills the suite when its wait is cut short.
-        r = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-q",
-                "--tb=no",
-                "--color=no",
-                "-p",
-                "no:cacheprovider",
-                f"--basetemp={temporary}",
-                *(targets or []),
-            ],
-            capture_output=True,
-            text=True,
-            cwd=ROOT,
-            check=False,
-            env=env,
-        )
+        hung = _pytest(targets or [], temporary, output, env)
+        text = output.read_text(encoding="utf-8", errors="replace")
     finally:
         # RULE: a suite run leaves no temporary files behind
-        _remove(temporary)
+        _remove(run)
     # --color=no covers the usual run; stripping covers a configuration that
     # turns colour back on, which would otherwise make every kill unattributable.
     # RULE: a coloured failure line is still attributed
-    plain = ANSI.sub("", r.stdout)
+    plain = ANSI.sub("", text)
+    if hung:
+        return _hung_failures(plain)
     m = re.search(r"(\d+) (?:failed|error)", plain)
     failed = re.findall(r"^FAILED (\S+)", plain, re.MULTILINE)
-    return int(m.group(1)) if m else 0, [f.split("::")[-1].split("[")[0] for f in failed]
+    return int(m.group(1)) if m else 0, [_test_of(f) for f in failed]
+
+
+def _pytest(targets: list[str], temporary: pathlib.Path, output: pathlib.Path, env: dict[str, str]) -> bool:
+    """Run pytest, a line per test, into `output`; whether it reached ROW_SECONDS and was stopped.
+
+    Into a file, not a pipe, since a helper a hung test started could hold a pipe open past the
+    stop. A stop of this whole process (see stop_cleanly) stops the suite too, and the mutated
+    line goes back in main's `finally`.
+    """
+    command = [sys.executable, "-m", "pytest", "-v", "--tb=no", "--color=no", "-p", "no:cacheprovider"]
+    with output.open("w", encoding="utf-8") as out:
+        suite = subprocess.Popen(
+            [*command, f"--basetemp={temporary}", *targets],
+            stdout=out,
+            stderr=subprocess.DEVNULL,
+            cwd=ROOT,
+            env=env,
+            start_new_session=sys.platform != "win32",  # a group of its own, to stop as one
+        )
+        try:
+            suite.wait(timeout=ROW_SECONDS)
+        except subprocess.TimeoutExpired:
+            # Its test is test_a_row_whose_tests_hang_is_stopped_with_everything_it_started.
+            _stop(suite)
+            return True
+        except BaseException:
+            _stop(suite)
+            raise
+    return False
+
+
+def _stop(suite: subprocess.Popen[bytes]) -> None:
+    """Stop a suite run with every process it started, and reap it."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(suite.pid)], capture_output=True, check=False)
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(suite.pid, signal.SIGKILL)
+    suite.kill()  # in case the tree's stop missed it
+    suite.wait()
+
+
+def _hung_failures(plain: str) -> tuple[int, list[str]]:
+    """The failures of a run stopped at ROW_SECONDS, read from its lines, as it never got to its
+    summary: the tests that failed before it hung, and the one it hung in, the last line with no
+    outcome yet. A test that never ends fails under any limit, so the rule counts as noticed, and
+    as noticed by its own test when that is the one.
+    """
+    # Its test is test_a_row_whose_tests_hang_is_stopped_and_counted_red.
+    failed = re.findall(r"^(\S+::\S+) (?:FAILED|ERROR)\b", plain, re.MULTILINE)
+    lines = plain.splitlines()
+    last = lines[-1].split() if lines else []
+    if last and "::" in last[0] and len(last) == 1:
+        failed.append(last[0])
+    where = _test_of(last[0]) if last and "::" in last[0] else "no test it named"
+    print(f"TIMEOUT  stopped after {ROW_SECONDS} s, in {where}")  # noqa: T201
+    return len(failed), [_test_of(f) for f in failed]
+
+
+def _test_of(node: str) -> str:
+    """A test's own name, from pytest's id for it."""
+    return node.split("::")[-1].split("[")[0]
 
 
 def stop_cleanly() -> None:

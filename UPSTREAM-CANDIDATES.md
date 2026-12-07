@@ -373,6 +373,13 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Expect pushback: it repeats uv's own rule for where its cache is. The test compares it with `uv cache dir`, so a change in uv shows up.
 - Test first: `test_uv_s_cache_is_open_where_uv_itself_keeps_it` was written first and seen failing.
 
+### 27. A mutation row whose tests hang is stopped — fork "Stop a mutation row whose tests hang"
+
+- What: `scripts/mutate.py` gives each row's test run 10 minutes (`ROW_SECONDS`). A run that reaches it is stopped with every process it started (its own process group, or `taskkill /T` on Windows), and its output, now pytest's line per test written to a file, gives the tests that failed before it and the one it hung in, which counts as red. So a row whose own test hangs, or failed before another hung, still counts as killed by its own test.
+- Why upstream would want it: one row that makes a test wait forever stalls the whole mutation run, in CI as anywhere, until someone stops it, and nothing says which row.
+- Expect pushback: a hang counted as red takes a test that never ends for a failure; it is one under any limit. A rule with no test of its own runs the whole suite, which 10 minutes can cut short, and that rule fails the run either way. The plugin template's own `mutate.py` has the same gap and isn't changed.
+- Test first: `test_a_row_whose_tests_hang_is_stopped_and_counted_red` was written first and seen failing (the run hung).
+
 ## Not for upstream
 
 - The owner's setup around the fork (Windows service scripts, the server proxy, its values and working notes), kept in a private repository: specific to that setup.

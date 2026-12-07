@@ -1,0 +1,74 @@
+"""A mutation that makes a test hang can't stall the mutation run.
+
+Switched off, a rule can leave a test waiting forever, and the run had no limit: on
+2026-12-06 the row "a session whose channel was lost is restarted in place and gets the
+message" hung its test file, and the whole pass with it, until it was stopped by hand
+(ledger F348). Each row's run now has a time limit. A run that reaches it is stopped with
+everything it started, and the test it hung in counts as red, beside those that failed before.
+"""
+
+import importlib.util
+import pathlib
+import sys
+import time
+
+import psutil
+
+ROOT = pathlib.Path(__file__).parent.parent
+
+HANGS = """
+import pathlib, subprocess, sys, time
+
+def test_it_fails_first():
+    assert False
+
+def test_it_hangs():
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    pathlib.Path({helper_pid!r}).write_text(str(helper.pid))
+    time.sleep(600)
+
+def test_it_never_runs():
+    pass
+"""
+
+
+def _mutate(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("mutate_timeout", ROOT / "scripts/mutate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    project = tmp_path / "project"
+    (project / "tests").mkdir(parents=True)
+    monkeypatch.setattr(module, "ROOT", project)
+    monkeypatch.setattr(module, "MUTATE_TMP", tmp_path / "mutate-tmp")
+    monkeypatch.setattr(module, "ROW_SECONDS", 10)
+    return module
+
+
+def test_a_row_whose_tests_hang_is_stopped_and_counted_red(tmp_path, monkeypatch):
+    mutate = _mutate(tmp_path, monkeypatch)
+    helper_pid = tmp_path / "helper.pid"
+    (mutate.ROOT / "tests" / "test_hangs.py").write_text(HANGS.format(helper_pid=str(helper_pid)))
+    started = time.monotonic()
+    count, failed = mutate.run_suite()
+    assert time.monotonic() - started < 60
+    assert (count, failed) == (2, ["test_it_fails_first", "test_it_hangs"])
+    assert list(mutate.MUTATE_TMP.iterdir()) == []
+
+
+def test_a_row_whose_tests_hang_is_stopped_with_everything_it_started(tmp_path, monkeypatch):
+    mutate = _mutate(tmp_path, monkeypatch)
+    helper_pid = tmp_path / "helper.pid"
+    (mutate.ROOT / "tests" / "test_hangs.py").write_text(HANGS.format(helper_pid=str(helper_pid)))
+    mutate.run_suite()
+    helper = int(helper_pid.read_text())
+    deadline = time.monotonic() + 10
+    while _running(helper):
+        assert time.monotonic() < deadline, f"the hung test's helper {helper} still runs ({sys.platform})"
+        time.sleep(0.1)
+
+
+def _running(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
