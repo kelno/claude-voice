@@ -8,6 +8,7 @@ process, so every liveness check in the bridge goes through here instead.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 from pathlib import Path
@@ -45,6 +46,41 @@ def alive_as(pid: int, started: float, marker: str) -> bool:
         return any(marker in part for part in process.cmdline())
     except (psutil.Error, OSError):
         return False
+
+
+def end(pid: int, started: float, *words: str) -> bool:
+    """End process `pid`, and what it started, if it is the one a record names: started within
+    SAME_START_SECONDS of `started` (a Unix time), with each of `words` in its command line, so
+    neither a reused pid nor another program under the same id is ended. Whether it was."""
+    try:
+        process = psutil.Process(pid)
+        if not _named(process, started, words):
+            return False
+        _kill_tree(process)
+    except (psutil.Error, OSError, ValueError):
+        return False
+    return True
+
+
+def runs(pid: int, started: float, *words: str) -> bool:
+    """True while process `pid` runs and is the one a record names, as `end` judges it."""
+    try:
+        return _named(psutil.Process(pid), started, words)
+    except (psutil.Error, OSError, ValueError):
+        return False
+
+
+def _named(process: psutil.Process, started: float, words: tuple[str, ...]) -> bool:
+    line = " ".join(process.cmdline())
+    # RULE: a process is taken for a record's only when it started when the record says
+    return abs(process.create_time() - started) <= SAME_START_SECONDS and all(w in line for w in words)
+
+
+def _kill_tree(process: psutil.Process) -> None:
+    for child in process.children(recursive=True):
+        with contextlib.suppress(psutil.Error, OSError):
+            child.kill()
+    process.kill()
 
 
 def find(name: str) -> str | None:

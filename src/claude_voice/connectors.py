@@ -141,6 +141,11 @@ async def proxy_answers() -> bool:
     return True
 
 
+class NotNow(Exception):
+    """A restart the bridge won't make now, which is not a failed one: the session is being
+    compacted, and the compaction's own wake starts it afresh (ledger F364)."""
+
+
 @dataclass
 class Case:
     """One start of a session found without its connectors, and what was done about it."""
@@ -221,8 +226,17 @@ class Mender:
         if not await self.reachable():
             return
         case.tried = start
+        await self._restart(d, case, name)
+
+    async def _restart(self, d: dict[str, Any], case: Case, name: str) -> None:
+        """Restart the session for its connectors, and note in `case` how that went."""
         try:
             await self.restart(d)
+        except NotNow as exc:
+            # RULE: a restart refused while the session is compacted is not counted as tried
+            case.tried = None
+            log.info("did not restart %s for its claude.ai connectors now: %s", name, exc)
+            return
         except Exception as exc:
             case.broke = True
             log.info("could not restart %s for its claude.ai connectors: %s", name, exc)

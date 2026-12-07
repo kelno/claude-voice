@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction's own process is told as soon as it runs"
+file = "src/claude_voice/jobs.py"
+find = 'if started is not None:$'
+replace = 'if False:'

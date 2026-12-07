@@ -1,0 +1,6 @@
+[[rule]]
+name = "a session woken from its compaction is told to carry on after a restart in place"
+file = "src/claude_voice/server.py"
+find = 'if sid in restarting:$'
+occurrence = 2
+replace = 'if False:'

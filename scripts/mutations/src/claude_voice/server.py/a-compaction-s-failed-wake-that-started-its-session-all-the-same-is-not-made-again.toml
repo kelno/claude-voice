@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction's failed wake that started its session all the same is not made again"
+file = "src/claude_voice/server.py"
+find = 'while now is None and jobs\.still_starting\(sid\[:8\], daemon_log\):$'
+replace = 'while False:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a restart refused while the session is compacted is not counted as tried"
+file = "src/claude_voice/connectors.py"
+find = '^\s*case\.tried = None$'
+replace = 'pass'

@@ -18,7 +18,8 @@ Claude Code doesn't list it is told it is being compacted.
 The bridge also keeps each compaction asked for in its database until it is over, so a restart of
 the bridge takes it up again (`keep`, `kept`, `forget`), and counts the messages it sends into
 each session (`Messages`), so a compaction doesn't stop a session a message has just reached
-(ledger F343).
+(ledger F343). Only the bridge's own messages are counted: one between Claude Code sessions, or
+the owner typing in the app, shows nowhere the bridge can see until its turn starts (F361).
 
 The fork's own; it lives apart from upstream's files so a merge from upstream doesn't meet it there.
 """

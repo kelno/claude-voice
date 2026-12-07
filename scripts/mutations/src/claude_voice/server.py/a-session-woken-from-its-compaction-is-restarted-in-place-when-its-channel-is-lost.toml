@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session woken from its compaction is restarted in place when its channel is lost"
+file = "src/claude_voice/server.py"
+find = 'if under_way\.now\(sid, listed_now\):$'
+replace = 'if sid in under_way.sessions:'

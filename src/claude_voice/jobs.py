@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -271,11 +272,14 @@ def compact_command(cli: str, session_id: str, instructions: str | None = None) 
     return [cli, "-p", f"/compact {instructions or ''}".strip(), "--resume", session_id]
 
 
-async def compact_stopped(cwd: str, session_id: str, instructions: str | None = None) -> None:
+async def compact_stopped(
+    cwd: str, session_id: str, instructions: str | None = None, started: Callable[[int], None] | None = None
+) -> None:
     """Compact a stopped session's conversation, as typing /compact in it would.
 
     The session must not be running: two processes writing one conversation would clash. Its
-    PreCompact hooks run as for a /compact typed in it."""
+    PreCompact hooks run as for a /compact typed in it. `started` is told the process's id as soon
+    as it runs, so a bridge restarted meanwhile can find it (ledger F361)."""
 
     cli = claude_cli()
     proc = await asyncio.create_subprocess_exec(
@@ -286,6 +290,9 @@ async def compact_stopped(cwd: str, session_id: str, instructions: str | None = 
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
+    # RULE: a compaction's own process is told as soon as it runs
+    if started is not None:
+        started(proc.pid)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), COMPACT_SECONDS)
     except TimeoutError:

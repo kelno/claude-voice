@@ -269,7 +269,7 @@ async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_star
     daemon_log = tmp_path / "daemon.log"
     compacted, told = [], []
 
-    async def compact(cwd, sid, instructions):
+    async def compact(cwd, sid, instructions, started=None):
         await asyncio.sleep(0.3)  # /compact takes a while, during which the wake at start looks
         compacted.append(sid)
 

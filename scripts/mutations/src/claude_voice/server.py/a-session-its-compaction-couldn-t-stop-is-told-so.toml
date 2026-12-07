@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session its compaction couldn't stop is told so"
+file = "src/claude_voice/server.py"
+find = 'await send_into\(d, NOT_STOPPED\.format\(minutes=minutes\)\)$'
+replace = 'pass'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a process is taken for a record's only when it started when the record says"
+file = "src/claude_voice/procs.py"
+find = 'return abs\(process\.create_time\(\) - started\) <= SAME_START_SECONDS and all\(w in line for w in words\)$'
+replace = 'return all(w in line for w in words)'

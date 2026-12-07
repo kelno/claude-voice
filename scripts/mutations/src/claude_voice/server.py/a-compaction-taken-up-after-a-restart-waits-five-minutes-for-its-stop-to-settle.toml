@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction taken up after a restart waits five minutes for its stop to settle"
+file = "src/claude_voice/server.py"
+find = 'deadline = time\.monotonic\(\) \+ \(STOP_SECONDS if kept\.get\("stop_asked", True\) else UNASKED_STOP_SECONDS\)$'
+replace = 'deadline = time.monotonic() + 1.0'

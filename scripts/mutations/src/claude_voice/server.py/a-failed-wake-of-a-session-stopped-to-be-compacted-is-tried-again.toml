@@ -1,0 +1,5 @@
+[[rule]]
+name = "a failed wake of a session stopped to be compacted is tried again"
+file = "src/claude_voice/server.py"
+find = 'for tries in range\(1, WAKE_TRIES \+ 1\):$'
+replace = 'for tries in range(WAKE_TRIES, WAKE_TRIES + 1):'

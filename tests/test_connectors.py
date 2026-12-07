@@ -257,3 +257,21 @@ def test_the_messages_say_who_sends_them_and_what_to_tell_the_owner():
     assert "as soon as" in connectors.BUSY_MESSAGE
     assert "can't restart" in connectors.IN_A_WINDOW_MESSAGE
     assert "didn't bring them back" in connectors.RESTART_FAILED_MESSAGE
+
+
+async def test_a_restart_refused_while_the_session_is_compacted_is_not_counted_as_tried():
+    # The compaction's own wake starts the session afresh, which is judged as any new start (ledger F364).
+    world = World([row(WAKE)], missing=lambda d: True)
+    mender = world.mender()
+    refusing = [True]
+
+    async def compacting(d):
+        if refusing[0]:
+            raise connectors.NotNow("'desk' is being compacted")
+        world.restarted.append(d["sessionId"])
+
+    mender.restart = compacting
+    await mender.step()  # refused
+    refusing[0] = False
+    await mender.step()  # still without them, and not told its restart failed: it is tried now
+    assert world.restarted == [SID] and world.sent == []
