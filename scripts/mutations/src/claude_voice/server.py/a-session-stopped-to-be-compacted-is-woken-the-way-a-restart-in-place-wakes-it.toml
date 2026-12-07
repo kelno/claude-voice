@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session stopped to be compacted is woken the way a restart in place wakes it"
+file = "src/claude_voice/server.py"
+find = 'await wake_settled\(sid, cwd, stopped_at, time\.monotonic\(\) \+ start_seconds\)$'
+replace = 'await wake_background(cwd, sid)'

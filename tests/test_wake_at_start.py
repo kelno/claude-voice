@@ -12,11 +12,14 @@ import asyncio
 import json
 import logging
 
+import pytest
 from fakes import FakeClaude
 from mcp.client import Client
 from test_start import PID, Starter
 
+from claude_voice import compacting as compactions
 from claude_voice import config, transcripts, wake_at_start
+from claude_voice.jobs import stamp
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -150,7 +153,7 @@ class Reader:  # the served bridge warms its side-question reader; no real one h
         pass
 
 
-def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=None):
+def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=None, **extra):
     monkeypatch.setattr(transcripts, "shared_reader", Reader)
     work = tmp_path / "vault"
     work.mkdir()
@@ -184,6 +187,7 @@ def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=
         jobs_dir=jobs_dir,
         repo_config=config.load(settings(tmp_path, "Coordinator"), env={"HOME": str(tmp_path)}),
         **({"daemon_log": daemon_log} if daemon_log else {}),
+        **extra,
     )
     with store.db:  # what the bridge saw running before the shutdown
         for sid in was_live:
@@ -251,3 +255,74 @@ async def test_a_session_named_to_wake_at_start_that_is_still_starting_is_not_wo
         await settle(starter)
         await c.list_tools()
     assert starter.woken == []
+
+
+@pytest.mark.parametrize("was_live", [(), (COORDINATOR,)])
+async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_start(tmp_path, monkeypatch, was_live):
+    # A bridge restarted after it stopped the session to compact it takes the compaction up again,
+    # and wakes the session itself once the compaction's own process has ended: a wake at start
+    # beside it would be a second, maybe while /compact still writes the conversation (ledger F343).
+    # Seen running at the last look, it is one the old bridge had woken before a shutdown, which
+    # the wake of interrupted sessions would wake a second time.
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    daemon_log = tmp_path / "daemon.log"
+    compacted, told = [], []
+
+    async def compact(cwd, sid, instructions):
+        await asyncio.sleep(0.3)  # /compact takes a while, during which the wake at start looks
+        compacted.append(sid)
+
+    async def deliver(name, text):
+        told.append(name)
+        return {"delivered": True}
+
+    srv, work, _ = served(
+        tmp_path,
+        monkeypatch,
+        ended,
+        starter,
+        was_live=was_live,
+        daemon_log=daemon_log,
+        compact_stopped=compact,
+        deliver=deliver,
+        projects_dir=tmp_path / "projects",
+    )
+    stopped_at = stamp()
+    store = Store(tmp_path / "b.db")
+    compactions.keep(
+        store, COORDINATOR, name="Coordinator", cwd=str(work), instructions=None, remote=False, stopped_at=stopped_at
+    )
+    daemon_log.write_text(f"[{stamp()}] [bg] bg settled {COORDINATOR[:8]} (killed)\n")
+    async with Client(srv) as c:
+        for _ in range(100):
+            if compacted and starter.woken:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.2)  # room for a second, wrong wake
+        await c.list_tools()
+    assert starter.woken == [(str(work), COORDINATOR)]
+    assert compacted == [COORDINATOR]
+
+
+async def test_a_compaction_not_begun_whose_session_no_longer_runs_at_start_is_dropped(tmp_path, monkeypatch, caplog):
+    # The session asked to be compacted and the PC shut down before its turn ended: nothing is left
+    # to compact, and the wakes at start bring it back (the review of 2026-12-07). Taken up, it
+    # would hold the session back from them while it looked.
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, work, _ = served(tmp_path, monkeypatch, ended, starter, was_live=[COORDINATOR], daemon_log=tmp_path / "d.log")
+    store = Store(tmp_path / "b.db")
+    compactions.keep(store, COORDINATOR, name="Coordinator", cwd=str(work), instructions=None, remote=True)
+    with caplog.at_level(logging.INFO, logger="claude_voice"):
+        async with Client(srv) as c:
+            for _ in range(100):
+                if starter.woken:
+                    break
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.2)  # room for a second, wrong wake
+            await c.list_tools()
+    assert starter.woken == [(str(work), COORDINATOR)]
+    assert compactions.kept(store) == {}
+    said = [r.message for r in caplog.records if "compact_after_turn" in r.message]
+    assert len(said) == 1 and "dropped" in said[0]

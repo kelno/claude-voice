@@ -1,0 +1,5 @@
+[[rule]]
+name = "only a bridge that watches its sessions takes up the compactions a restart cut off"
+file = "src/claude_voice/server.py"
+find = 'if watch_interval if take_up_compactions is None else take_up_compactions:$'
+replace = 'if True:'

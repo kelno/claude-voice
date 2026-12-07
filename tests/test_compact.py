@@ -9,6 +9,7 @@ showed it compacted). The owner's wish (2026-11-13, ledger F32): the session pic
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fakes import FakeClaude
@@ -17,6 +18,7 @@ from test_channel_delivery import Hub
 from test_confirm import call, outcome, reached, transcript
 
 from claude_voice import channel_hub, confirm, jobs, procs, server, transcripts
+from claude_voice import compacting as compactions
 from claude_voice.server import build_server, compact_when_idle
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -100,7 +102,10 @@ def channel_bridge(tmp_path, monkeypatch):
     return compact_bridge(tmp_path, monkeypatch, channels=Hub(None))
 
 
-def compact_bridge(tmp_path, monkeypatch, **options):
+def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, **options):
+    """A bridge whose session sid-7 ("desk") Claude Code lists in the background. Stopping it takes
+    it off the list, and Claude Code's daemon log says it settled `settle_after` seconds later; with
+    `copy`, a wake starts a new session under that short id instead, as Claude Code did once."""
     monkeypatch.setattr(procs, "alive", lambda pid: True)
     monkeypatch.setattr(confirm, "FIND_SECONDS", 0.25)
     monkeypatch.setattr(server, "COMPACT_POLL_SECONDS", 0.05)
@@ -117,9 +122,25 @@ def compact_bridge(tmp_path, monkeypatch, **options):
     held.set()
     broken: list[str] = []  # a test puts an error here to have the compaction fail with it
 
+    daemon_log = tmp_path / "daemon.log"
+    daemon_log.write_text("")
+    gate = asyncio.Event()  # a message is delivered once this is set; a test may clear it
+    gate.set()
+
+    async def settle(sid):
+        await asyncio.sleep(settle_after)
+        if settle_after:
+            done.append(("settled", sid))
+        with daemon_log.open("a") as f:
+            f.write(f"[{jobs.stamp()}] [bg] bg settled {sid[:8]} (killed)\n")
+
     async def stop(sid):
         done.append(("stop", sid))
         (live / "7.json").unlink(missing_ok=True)
+        if settle_after:
+            asyncio.ensure_future(settle(sid))  # noqa: RUF006 - the test's loop outlives it
+        else:
+            await settle(sid)
 
     async def compact(cwd, sid, instructions):
         done.append(("compact", cwd, sid, instructions))
@@ -129,28 +150,42 @@ def compact_bridge(tmp_path, monkeypatch, **options):
 
     async def wake(cwd, session_id):
         done.append(("wake", cwd, session_id))
+        if copy:
+            return f"  claude attach {copy}    open in this terminal\n"
         if woken:
             (live / "7.json").write_text(json.dumps(woken), encoding="utf-8")
+        return ""
 
     async def deliver(name, text):
+        await gate.wait()
         done.append(("told", name, text))
         return {"delivered": True}
 
-    bridge_server = build_server(
-        SessionManager(store, project_root=home, client_factory=FakeClaude()),
-        conversations=lambda **k: [],
-        live_dir=live,
-        deliver=deliver,
-        projects_dir=projects,
-        claude_config=tmp_path / "claude.json",
-        stop_background=stop,
-        wake_background=wake,
-        compact_stopped=compact,
-        stop_window=lambda pid: done.append(("window", pid)),
-        **options,
-    )
+    async def claude_ai_answers():
+        return True
+
+    options.setdefault("connectors_reachable", claude_ai_answers)
+    options.setdefault("take_up_compactions", True)  # as the served bridge does, which watches its sessions
+
+    def build():
+        """A bridge over this store and this Claude Code; a second one stands for the bridge restarted."""
+        return build_server(
+            SessionManager(store, project_root=home, client_factory=FakeClaude()),
+            conversations=lambda **k: [],
+            live_dir=live,
+            deliver=deliver,
+            projects_dir=projects,
+            claude_config=tmp_path / "claude.json",
+            stop_background=stop,
+            wake_background=wake,
+            compact_stopped=compact,
+            stop_window=lambda pid: done.append(("window", pid)),
+            daemon_log=daemon_log,
+            **options,
+        )
+
     return {
-        "server": bridge_server,
+        "server": build(),
         "store": store,
         "live": live,
         "entry": entry,
@@ -160,6 +195,9 @@ def compact_bridge(tmp_path, monkeypatch, **options):
         "broken": broken,
         "cwd": str(home / "app"),
         "projects": projects,
+        "gate": gate,
+        "build": build,
+        "daemon_log": daemon_log,
     }
 
 
@@ -345,6 +383,20 @@ async def test_a_session_woken_from_a_compaction_without_its_remote_control_link
     assert bool(warned) is not linked
 
 
+async def test_a_compaction_whose_session_ended_before_its_turn_did_waits_for_no_link(bridge, caplog):
+    # Nothing was woken, so there is no Remote Control link to wait 30 s for, nor to warn about.
+    remote = {**bridge["entry"], "bridgeSessionId": "session_1"}  # at work
+    (bridge["live"] / "7.json").write_text(json.dumps(remote), encoding="utf-8")
+    caplog.set_level("INFO", logger="claude_voice")
+    async with reached(bridge["server"]) as app:
+        await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
+        (bridge["live"] / "7.json").unlink()  # it ends before its turn does
+        await until(lambda: any(r.message.endswith(": ended") for r in caplog.records), tries=40)
+    said = [r.message for r in caplog.records if "compact_after_turn desk" in r.message]
+    assert said and said[-1].endswith(": ended")
+    assert not any("without Remote Control" in r.message for r in caplog.records)
+
+
 @pytest.mark.parametrize("failed", [False, True])
 async def test_a_session_woken_from_its_compaction_is_told_to_carry_on(bridge, monkeypatch, failed):
     # Seen 2026-11-19 (ledger F119): Claude Code wakes the session with no turn to take, so it sat
@@ -381,10 +433,15 @@ def test_a_session_stopped_to_be_compacted_counts_as_compacting_until_it_is_list
     assert list(under_way.unlisted(set())) == ["sid-7"] and under_way.unlisted({"sid-7"}) == {}
 
 
-async def test_a_session_stopped_to_be_compacted_during_the_wait_for_its_channel_is_not_restarted(channel_bridge):
+async def test_a_session_stopped_to_be_compacted_during_the_wait_for_its_channel_is_not_restarted(
+    channel_bridge, monkeypatch
+):
     # The review of 2026-12-05 (ledger F340): a message found the session running and waited for
     # its channel, the compaction stopped the session meanwhile, and the message then restarted it
-    # in place for its channel, a second stop and wake in the middle of the compaction.
+    # in place for its channel, a second stop and wake in the middle of the compaction. The
+    # compaction now waits for a message on its way (ledger F343); this guard stays behind it, for
+    # any stop that comes during the wait all the same.
+    monkeypatch.setattr(compactions.Messages, "busy", lambda self, sid: False)
     bridge = channel_bridge
     bridge["store"].record_started("sid-7", "desk", bridge["cwd"])
     bridge["held"].clear()
@@ -579,3 +636,285 @@ def replied(bridge, text):
     line = {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
     with (folder / "sid-7.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(line) + "\n")
+
+
+# -- a compaction against messages, restarts and wakes (ledger F343) ----------------------
+
+
+async def until(check, tries=200):
+    for _ in range(tries):
+        if check():
+            return
+        await asyncio.sleep(0.05)
+
+
+def steps(bridge):
+    return [step[0] for step in bridge["done"]]
+
+
+async def test_a_session_just_sent_a_message_is_not_stopped_to_be_compacted(bridge, monkeypatch):
+    # Claude Code may list a session at rest a moment after a message reached it, before the message
+    # starts its turn: a stop then would catch the message (the second review of 2026-12-05).
+    monkeypatch.setattr(compactions, "JUST_MESSAGED_SECONDS", 0.5)
+    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    bridge["gate"].clear()
+    async with reached(bridge["server"]) as app:
+        sending = asyncio.ensure_future(call(app, "message_active_session", {"session": "desk", "message": "Hi"}))
+        await until(lambda: False, tries=4)  # it is on its way
+        await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
+        await until(lambda: "stop" in steps(bridge), tries=8)
+        assert "stop" not in steps(bridge)  # not while the message is on its way
+        bridge["gate"].set()
+        await sending
+        await until(lambda: "stop" in steps(bridge))
+    assert steps(bridge)[:2] == ["told", "stop"]
+
+
+async def test_a_message_for_a_session_whose_compaction_has_begun_is_not_sent(bridge, monkeypatch):
+    # Its sender found the session listed, then looked for who sent it, for the note under the
+    # message (up to a second when the call isn't in a transcript yet), while the compaction stopped it.
+    looked_up = asyncio.Event()
+    real = transcripts.session_of_tool_use
+
+    def session_of_tool_use(tool_use, sessions, projects_dir):
+        if tool_use == "toolu_nobody":
+            looked_up.set()  # past finding the session: it looks for the sender now
+        return real(tool_use, sessions, projects_dir)
+
+    monkeypatch.setattr(transcripts, "session_of_tool_use", session_of_tool_use)
+    bridge["held"].clear()
+    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    async with reached(bridge["server"]) as app:
+        sending = asyncio.ensure_future(
+            call(app, "message_active_session", {"session": "desk", "message": "Hi"}, tool_use_id="toolu_nobody")
+        )
+        await asyncio.wait_for(looked_up.wait(), 10)
+        await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
+        refused = await sending
+        bridge["held"].set()
+    assert "stop" in steps(bridge) and "told" not in steps(bridge)
+    assert "is being compacted" in refused["content"][0]["text"]
+
+
+@pytest.mark.parametrize("how", ["settled_late", "copy"])
+async def test_a_session_stopped_to_be_compacted_is_woken_the_way_a_restart_in_place_wakes_it(
+    tmp_path, monkeypatch, how
+):
+    # Woken before Claude Code had settled its stop, a session started a new, empty one (ledger F271).
+    bridge = compact_bridge(
+        tmp_path, monkeypatch, **({"settle_after": 0.5} if how == "settled_late" else {"copy": "b8b86e43"})
+    )
+    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    async with reached(bridge["server"]) as app:
+        await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
+        await until(lambda: "wake" in steps(bridge) and steps(bridge).count("stop") == (2 if how == "copy" else 1))
+    if how == "settled_late":
+        assert steps(bridge)[:4] == ["stop", "compact", "settled", "wake"]
+    else:
+        assert ("stop", "b8b86e43") in bridge["done"]  # the copy is stopped, and the compaction logged as broken
+
+
+async def test_a_compaction_asked_for_is_kept_across_a_bridge_restart(bridge):
+    # The mark lived only in memory: a restart between the stop and the wake left the session
+    # stopped, and nothing knew to wake it (ledger F343).
+    async with reached(bridge["server"]) as app:
+        await call(app, "compact_after_turn", {"instructions": "Keep the plan."}, tool_use_id="toolu_compact")
+        kept = compactions.kept(bridge["store"])
+    assert kept["sid-7"]["instructions"] == "Keep the plan." and kept["sid-7"]["name"] == "desk"
+
+
+async def test_a_compaction_not_begun_is_taken_up_by_the_restarted_bridge(bridge):
+    # The bridge restarts while the session is still at work, and compacts it once the turn ends.
+    compactions.keep(
+        bridge["store"], "sid-7", name="desk", cwd=bridge["cwd"], instructions="Keep the plan.", remote=False
+    )
+    bridge["woken"].update(bridge["entry"], status="idle")
+    async with reached(bridge["build"]()):
+        await until(lambda: bool(bridge["done"]), tries=10)
+        assert bridge["done"] == []  # still mid-turn
+        (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        await until(lambda: "told" in steps(bridge))
+    assert steps(bridge) == ["stop", "compact", "wake", "told"]
+    assert bridge["done"][1][3] == "Keep the plan."
+    assert compactions.kept(bridge["store"]) == {}
+
+
+async def test_a_compaction_cut_off_by_the_bridge_s_stop_stays_kept_with_its_stop(bridge):
+    # What the restarted bridge reads to carry on: when the stop was made, and where the
+    # conversation stood then, to tell whether its compaction got done.
+    path = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
+    before = jobs.stamp()
+    async with reached(bridge["server"]) as app:
+        await compaction_running(bridge, app)
+        running = [t for t in asyncio.all_tasks() if t.get_coro().__name__ == "compaction"]
+        for task in running:
+            task.cancel()  # as the bridge's stop cancels it
+        await asyncio.gather(*running, return_exceptions=True)
+    kept = compactions.kept(bridge["store"])["sid-7"]
+    assert kept["stopped_at"] >= before and kept["offset"] == path.stat().st_size
+
+
+def test_a_session_reached_by_a_message_counts_as_busy_for_a_while_after():
+    now = [0.0]
+    messages = compactions.Messages(clock=lambda: now[0])
+    with messages.to("sid-7"):
+        assert messages.busy("sid-7")
+    now[0] = compactions.JUST_MESSAGED_SECONDS - 1
+    assert messages.busy("sid-7")
+    now[0] = compactions.JUST_MESSAGED_SECONDS + 1
+    assert not messages.busy("sid-7") and not messages.busy("sid-8")
+
+
+def stopped_before_the_restart(bridge, compacted, settled=True, listed=None):
+    """The store as a bridge restarted after the stop left it, and the transcript as the stop left it,
+    compacted since or not. With `settled`, Claude Code settled that stop; `listed` is how it lists
+    the session now, if at all."""
+    path = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
+    offset = path.stat().st_size
+    compactions.keep(
+        bridge["store"],
+        "sid-7",
+        name="desk",
+        cwd=bridge["cwd"],
+        instructions=None,
+        remote=False,
+        stopped_at=jobs.stamp(),
+        offset=offset,
+    )
+    if compacted:
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "system", "subtype": "compact_boundary"}) + "\n")
+    if listed:
+        (bridge["live"] / "7.json").write_text(json.dumps(listed), encoding="utf-8")
+    else:
+        (bridge["live"] / "7.json").unlink(missing_ok=True)
+    if settled:
+        with bridge["daemon_log"].open("a") as f:
+            f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
+    bridge["woken"].update(bridge["entry"], status="idle")
+
+
+async def test_a_compaction_taken_up_after_a_restart_waits_for_its_own_process_to_end(bridge):
+    stopped_before_the_restart(bridge, compacted=False)
+    # Claude Code lists the compaction's own process under the session's id, as a terminal session.
+    own = {**bridge["entry"], "pid": 8, "kind": "interactive", "status": "busy"}
+    (bridge["live"] / "7.json").write_text(json.dumps(own), encoding="utf-8")
+    async with reached(bridge["build"]()):
+        await until(lambda: bool(bridge["done"]), tries=10)
+        assert bridge["done"] == []  # nothing while it runs
+        (bridge["live"] / "7.json").unlink()
+        await until(lambda: "told" in steps(bridge))
+    assert steps(bridge) == ["compact", "wake", "told"]
+
+
+@pytest.mark.parametrize("compacted", [True, False])
+async def test_a_compaction_taken_up_after_a_restart_compacts_only_a_conversation_not_compacted_yet(bridge, compacted):
+    stopped_before_the_restart(bridge, compacted=compacted)
+    async with reached(bridge["build"]()):
+        await until(lambda: "told" in steps(bridge))
+    assert steps(bridge) == (["wake", "told"] if compacted else ["compact", "wake", "told"])
+    assert "compacted this conversation" in bridge["done"][-1][2]
+    assert compactions.kept(bridge["store"]) == {}
+
+
+@pytest.mark.parametrize("compacted", [True, False])
+async def test_a_compaction_taken_up_after_its_wake_only_tells_the_session_to_carry_on(bridge, compacted):
+    # The old bridge had woken the session, and Claude Code lists it in the background again; with
+    # its conversation not compacted, the compaction failed, or the restart came before it ended.
+    stopped_before_the_restart(bridge, compacted=compacted, listed={**bridge["entry"], "status": "idle"})
+    async with reached(bridge["build"]()):
+        await until(lambda: "told" in steps(bridge))
+        await until(lambda: False, tries=4)  # room for a wrong step after it
+    assert steps(bridge) == ["told"]
+    said = bridge["done"][-1][2]
+    assert ("compacted this conversation" in said) if compacted else ("the compaction failed" in said)
+
+
+@pytest.mark.parametrize("stop", ["settles", "never_made"])
+async def test_a_compaction_taken_up_after_a_restart_whose_stop_has_not_settled_waits_for_it_or_starts_over(
+    tmp_path, monkeypatch, stop
+):
+    # The store keeps stopped_at just before the stop, so a bridge killed then left a stop under
+    # way, or none at all (the review of 2026-12-07).
+    bridge = compact_bridge(tmp_path, monkeypatch, start_seconds=1.0)
+    stopped_before_the_restart(bridge, compacted=False, settled=False, listed=bridge["entry"])  # at work
+    async with reached(bridge["build"]()):
+        await until(lambda: False, tries=6)
+        assert bridge["done"] == []  # not told to carry on, nor compacted beside it
+        if stop == "settles":
+            (bridge["live"] / "7.json").unlink()
+            with bridge["daemon_log"].open("a") as f:
+                f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
+        else:
+            # Starting over, it waits for the turn's end, with the old stop no longer kept: a restart
+            # now must not take it for made.
+            await until(lambda: not compactions.kept(bridge["store"])["sid-7"]["stopped_at"], tries=60)
+            assert not compactions.kept(bridge["store"])["sid-7"]["stopped_at"] and bridge["done"] == []
+            (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        await until(lambda: "told" in steps(bridge))
+    assert steps(bridge) == (["compact", "wake", "told"] if stop == "settles" else ["stop", "compact", "wake", "told"])
+
+
+async def test_a_compaction_taken_up_after_a_restart_doesn_t_wake_a_session_still_coming_up_from_its_wake(bridge):
+    # The old bridge woke it, and Claude Code lists a long conversation only 20 to 25 s later (F285).
+    stopped_before_the_restart(bridge, compacted=True)
+    spawned = jobs.stamp(datetime.now(UTC) + timedelta(seconds=1))  # after the settle
+    with bridge["daemon_log"].open("a") as f:
+        f.write(f"[{spawned}] [bg] bg spawned sid-7\n")
+    async with reached(bridge["build"]()):
+        await until(lambda: False, tries=10)
+        assert bridge["done"] == []  # no second wake
+        (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        await until(lambda: "told" in steps(bridge))
+    assert steps(bridge) == ["told"]
+
+
+async def test_a_compaction_taken_up_after_a_restart_waits_for_claude_ai_before_it_compacts_and_wakes(
+    tmp_path, monkeypatch
+):
+    # At a PC's start the network may not be back, and a session woken then runs without its
+    # claude.ai connectors (Q104), as the wakes at start know.
+    monkeypatch.setattr(server, "READY_RETRY_SECONDS", 0.05)
+    held = {}
+
+    async def claude_ai_answers():
+        held["bridge"]["done"].append(("asked",))
+        return steps(held["bridge"]).count("asked") > 2
+
+    bridge = held["bridge"] = compact_bridge(tmp_path, monkeypatch, connectors_reachable=claude_ai_answers)
+    stopped_before_the_restart(bridge, compacted=False)
+    async with reached(bridge["build"]()):
+        await until(lambda: "told" in steps(bridge))
+    assert steps(bridge) == ["asked", "asked", "asked", "compact", "wake", "told"]
+
+
+async def test_a_compaction_taken_up_after_a_restart_looks_again_after_its_wait_for_claude_ai(tmp_path, monkeypatch):
+    # The old bridge's wake can be listed while the take-up waits for claude.ai, for minutes at a
+    # PC's start, and a compaction and a wake then would run beside the woken session (the second
+    # review of 2026-12-07).
+    held = {}
+
+    async def claude_ai_answers():
+        bridge = held["bridge"]
+        (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        return True
+
+    bridge = held["bridge"] = compact_bridge(tmp_path, monkeypatch, connectors_reachable=claude_ai_answers)
+    stopped_before_the_restart(bridge, compacted=False)
+    async with reached(bridge["build"]()):
+        await until(lambda: "told" in steps(bridge))
+        await until(lambda: False, tries=4)  # room for a wrong step after it
+    assert steps(bridge) == ["told"]
+
+
+@pytest.mark.parametrize("watching", [True, False])
+async def test_only_a_bridge_that_watches_its_sessions_takes_up_the_compactions_a_restart_cut_off(
+    tmp_path, monkeypatch, watching
+):
+    # A stdio bridge, for a local MCP client, opens the same database as the service beside it.
+    bridge = compact_bridge(tmp_path, monkeypatch, take_up_compactions=watching)
+    stopped_before_the_restart(bridge, compacted=False)
+    async with reached(bridge["build"]()):
+        await until(lambda: "told" in steps(bridge), tries=40 if watching else 10)
+    assert steps(bridge) == (["compact", "wake", "told"] if watching else [])
+    assert ("sid-7" in compactions.kept(bridge["store"])) is not watching

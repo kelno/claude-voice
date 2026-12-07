@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session whose compaction is taken up again is not woken at start"
+file = "src/claude_voice/server.py"
+find = 'lambda session: runs_now\(session\) or session in compacting,$'
+replace = 'runs_now,'

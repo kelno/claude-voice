@@ -1316,6 +1316,10 @@ CARRY_ON_UNCOMPACTED = (
 )
 # How long the bridge looks for the woken session to be running again before it gives up telling it.
 RESUMED_SECONDS = 60.0
+# How often a compaction taken up after a restart asks whether claude.ai answers before it wakes the
+# session, and for how long at most: the wakes at start wait the same (wake_at_start.until_ready).
+READY_RETRY_SECONDS = 5.0
+READY_PATIENCE_SECONDS = 300.0
 
 
 async def compact_when_idle(
@@ -1555,6 +1559,7 @@ def build_server(
     channels: Any = None,
     read_transcript: Callable[[str, str | None], list[Any]] | None = None,
     watch_interval: float | None = None,
+    take_up_compactions: bool | None = None,
     restart: dict[str, Any] | None = None,
     start_background: Callable[..., Awaitable[str | None]] = transcripts.start_background,
     wake_background: Callable[[str, str], Awaitable[str | None]] | None = None,
@@ -1798,7 +1803,9 @@ def build_server(
         running or not (wake_at_start.py); then the others the last shutdown interrupted."""
         resumed = await wake_at_start.wake(
             wake_at_start.configured(repos.file),
-            runs_now,
+            # A compaction taken up again wakes its session itself, once its own process has ended.
+            # RULE: a session whose compaction is taken up again is not woken at start
+            lambda session: runs_now(session) or session in compacting,
             lambda session: every_session.known(store, session, jobs_dir),
             resume_known,
             connectors_reachable,
@@ -1809,7 +1816,7 @@ def build_server(
             was_live,
             wake_background,
             connectors_reachable,
-            skip=resumed,
+            skip=[*resumed, *compacting],
             still_parked=lambda sid, cwd: parking.left_parked(was_parked, sid, last_write_ms(sid, cwd)),
             spawned=lambda: jobs.spawned(daemon_log),
             starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
@@ -1842,6 +1849,12 @@ def build_server(
             # And Claude Code's entries for them, which it never removes (fork: folder_access.py).
             if forgotten := folder_access.forget_gone_helpers(transcripts.HELPER_PREFIX, claude_config):
                 log.info("dropped %d entries for gone helper folders from Claude Code's config", forgotten)
+        # Before any wake at start, which leaves their sessions to them (ledger F343). Only in the
+        # bridge that watches its sessions, as those wakes: a stdio bridge started beside the service
+        # opens the same database, and would stop, compact and wake them a second time.
+        # RULE: only a bridge that watches its sessions takes up the compactions a restart cut off
+        if watch_interval if take_up_compactions is None else take_up_compactions:
+            resume_compactions()
         # Watch running sessions between polls, so short-lived states are not missed.
         task = None
         if watch_interval:
@@ -4157,6 +4170,22 @@ def build_server(
             task.add_done_callback(lambda _: restarting.pop(sid, None))
         await asyncio.shield(task)
 
+    async def wake_settled(sid: str, cwd: str, since: str, deadline: float) -> None:
+        """Wake a background session stopped at `since` (jobs.stamp) in place: once Claude Code has
+        settled the stop, or at `deadline` (time.monotonic). A wake that started a new session instead
+        stops it and raises. A restart in place and a compaction both wake this way."""
+        # RULE: a stopped session is woken only once claude code has settled it
+        while time.monotonic() < deadline:
+            if jobs.settled_since(sid[:8], since, daemon_log):
+                break
+            await asyncio.sleep(0.2)
+        printed = await wake_background(cwd, sid) or ""
+        other = jobs.woken_as(printed)
+        # RULE: a wake that starts a new session instead is stopped and said
+        if other and other != sid[:8]:
+            await stop_background(other)
+            raise RuntimeError(f"Claude Code started a new session ({other}, now stopped) instead of resuming it")
+
     async def stop_and_wake(d: dict[str, Any]) -> None:
         """restart_in_place's work. Woken before Claude Code has settled the stop, a session
         started a new, empty session instead (ledger F271), so the wake waits for that, and for
@@ -4168,17 +4197,7 @@ def build_server(
             if time.monotonic() > deadline:
                 raise RuntimeError("it was asked to stop but is still running")
             await asyncio.sleep(0.2)
-        # RULE: a stopped session is woken only once claude code has settled it
-        while time.monotonic() < deadline:
-            if jobs.settled_since(sid[:8], since, daemon_log):
-                break
-            await asyncio.sleep(0.2)
-        printed = await wake_background(str(d.get("cwd") or ""), sid) or ""
-        other = jobs.woken_as(printed)
-        # RULE: a wake that starts a new session instead is stopped and said
-        if other and other != sid[:8]:
-            await stop_background(other)
-            raise RuntimeError(f"Claude Code started a new session ({other}, now stopped) instead of resuming it")
+        await wake_settled(sid, str(d.get("cwd") or ""), since, deadline)
         deadline = time.monotonic() + start_seconds
         # RULE: a restarted session is waited for until it is listed again
         while not any(x.get("sessionId") == sid for x in live_sessions()):
@@ -4570,8 +4589,9 @@ def build_server(
         checked = confirmations.check(code, str(d["sessionId"]), str(d.get("cwd") or "") or None)
         return {**checked, "running": running_code()}
 
-    compacting: set[str] = set()  # sessions waiting for their turn to end to be compacted
+    compacting: set[str] = set()  # sessions with a compaction asked for and not over
     under_way = compactions.UnderWay()  # sessions stopped to be compacted, until they run again
+    messaging = compactions.Messages()  # the messages on their way into each session
 
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     async def compact_after_turn(
@@ -4605,22 +4625,76 @@ def build_server(
             )
         if sid in compacting:
             return {"session": name, "status": "already_scheduled"}
+        schedule_compaction(sid, name, cwd, instructions, bool(d.get("bridgeSessionId")))
+        return {"session": name, "status": "scheduled"}
+
+    def schedule_compaction(
+        sid: str, name: str, cwd: str, instructions: str | None, remote: bool, kept: dict[str, Any] | None = None
+    ) -> None:
+        """Compact `sid` once its turn has ended, in a task of its own. `kept` is a compaction a
+        bridge restart cut off, as the store kept it."""
+        compacting.add(sid)
+        # RULE: a compaction asked for is kept across a bridge restart
+        compactions.keep(store, sid, name=name, cwd=cwd, instructions=instructions, remote=remote)
+        task = asyncio.ensure_future(compaction(sid, name, cwd, instructions, remote, kept or {}))
+        in_flight.add(task)
+        task.add_done_callback(in_flight.discard)
+
+    def resume_compactions() -> list[str]:
+        """Take up again the compactions a bridge restart cut off; their session ids. One not yet
+        begun whose session no longer runs (a PC shutdown ended it) is over: it is dropped, so the
+        wakes at start bring the session back as any other (the review of 2026-12-07)."""
+        resumed = []
+        running = {str(x.get("sessionId")) for x in live_sessions()}
+        for sid, kept in compactions.kept(store).items():
+            # RULE: a compaction not begun whose session no longer runs at start is dropped
+            if not kept.get("stopped_at") and sid not in running:
+                log.info(
+                    "compact_after_turn %s (%s): dropped, the session ended before its turn did", kept["name"], sid
+                )
+                compactions.forget(store, sid)
+            elif sid not in compacting:
+                log.info("compact_after_turn %s (%s): taken up again after the bridge's restart", kept["name"], sid)
+                schedule_compaction(sid, kept["name"], kept["cwd"], kept.get("instructions"), kept["remote"], kept)
+                resumed.append(sid)
+        return resumed
+
+    async def compaction(
+        sid: str, name: str, cwd: str, instructions: str | None, remote: bool, kept: dict[str, Any]
+    ) -> None:
+        """One compaction: wait for the turn to end, stop, compact, wake, tell. With `kept` from
+        before a restart that came after the stop, it carries on from there."""
+        transcript_path = projects_dir / project_key_for_directory(cwd) / f"{sid}.jsonl"
+        stopped_at = str(kept.get("stopped_at") or "")
+
+        def listed() -> dict[str, Any] | None:
+            return next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None)
 
         def state() -> str:
-            return session_state(next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None))
+            # Claude Code may list a session at rest a moment after a message reached it, before
+            # that message starts its turn, and the stop would catch it (ledger F343).
+            # RULE: a session just sent a message is not stopped to be compacted
+            if messaging.busy(sid):
+                return "busy"
+            return session_state(listed())
 
         async def stop() -> None:
+            nonlocal stopped_at
+            # Marked before anything awaits, so a message sent from here on is refused, not caught by the stop.
             under_way.stopping(sid, name, cwd)
+            stopped_at = jobs.stamp()
+            offset, _ = transcripts.compacted_since(transcript_path, None)
+            compactions.keep(store, sid, stopped_at=stopped_at, offset=offset)
             await stop_background(sid)
             deadline = time.monotonic() + start_seconds
-            while any(str(x.get("sessionId")) == sid for x in live_sessions()):
+            while listed() is not None:
                 if time.monotonic() > deadline:
                     raise RuntimeError("it was asked to stop but is still running")
                 await asyncio.sleep(0.2)
 
         async def gave_up() -> None:
             """Say why the compaction was dropped, in the log and to the session that asked."""
-            d = next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None)
+            d = listed()
             seen = session_state(d)
             tasks = transcripts.background_tasks(read_transcript(sid, cwd), d.get("startedAt")) if d else []
             counted = f", with these background tasks counted as running: {', '.join(tasks)}" if tasks else ""
@@ -4636,14 +4710,12 @@ def build_server(
             # RULE: a compaction given up is told to the session with why
             await send_into(d, told)
 
-        remote = bool(d.get("bridgeSessionId"))
-
         async def relinked() -> None:
             """Warn when the woken session hasn't linked up with Remote Control again: claude.ai
             refused to un-archive it (an untrusted device), and it is out of the app's list."""
             deadline = time.monotonic() + RELISTED_SECONDS
             while time.monotonic() < deadline:
-                now = next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None)
+                now = listed()
                 if now is not None and now.get("bridgeSessionId"):
                     return
                 await asyncio.sleep(0.2)
@@ -4658,7 +4730,7 @@ def build_server(
             """Tell the woken session to carry on, once it is running again."""
             deadline = time.monotonic() + RESUMED_SECONDS
             while time.monotonic() < deadline:
-                now = next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None)
+                now = listed()
                 if now is not None and session_state(now) == "idle":
                     # RULE: a session woken from its compaction is told to carry on
                     await send_into(now, CARRY_ON if outcome == "compacted" else CARRY_ON_UNCOMPACTED)
@@ -4666,32 +4738,96 @@ def build_server(
                 await asyncio.sleep(0.2)
             log.warning("compact_after_turn %s (%s): not seen running after the wake, so not told", name, sid)
 
+        async def compact() -> None:
+            await compact_stopped(cwd, sid, instructions)
+
         async def wake() -> None:
-            await wake_background(cwd, sid)
+            # Woken before Claude Code had settled a stop, a session started a new, empty one (ledger F271).
+            # RULE: a session stopped to be compacted is woken the way a restart in place wakes it
+            await wake_settled(sid, cwd, stopped_at, time.monotonic() + start_seconds)
             under_way.woke(sid)
 
-        async def run() -> None:
-            try:
-                outcome = await compact_when_idle(state, stop, lambda: compact_stopped(cwd, sid, instructions), wake)
-                if outcome == "gave_up":
-                    await gave_up()
-                else:
-                    if remote:
-                        await relinked()
-                    log.info("compact_after_turn %s (%s): %s", name, sid, outcome)
-                    if outcome != "ended":
-                        await told_to_carry_on(outcome)
-            except Exception as exc:
-                log.warning("compact_after_turn %s (%s) broke: %s", name, sid, exc)
-            finally:
-                compacting.discard(sid)
-                under_way.done(sid)
+        async def after_restart() -> str | None:
+            """Finish a compaction whose stop came before a bridge restart: compact it unless that
+            was done, and wake it unless that was done too. None when the stop was never made, so
+            the compaction starts over."""
+            under_way.stopping(sid, name, cwd)
+            short = sid[:8]
+            # The compaction's own process can outlive the bridge that started it, and two processes
+            # must not write one conversation.
+            deadline = time.monotonic() + jobs.COMPACT_SECONDS
+            # RULE: a compaction taken up after a restart waits for its own process to end
+            while (now := listed()) is not None and now.get("kind") != "bg":
+                if time.monotonic() > deadline:
+                    raise RuntimeError("its compaction's own process still runs")
+                await asyncio.sleep(0.2)
+            # Listed in the background with no settle since the stop, it is still stopping, or its
+            # stop was never made: the store keeps stopped_at just before the stop (the review of 2026-12-07).
+            # RULE: a compaction taken up after a restart whose stop has not settled waits for it or starts over
+            deadline = time.monotonic() + start_seconds
+            while now is not None and not jobs.settled_since(short, stopped_at, daemon_log):
+                if time.monotonic() > deadline:
+                    # Kept, the old stop would read as one made if the bridge restarted again before
+                    # the new one, and a settle and a wake in between as the compaction's own.
+                    compactions.keep(store, sid, stopped_at="", offset=None)
+                    under_way.done(sid)
+                    return None
+                await asyncio.sleep(0.2)
+                now = listed()
+            # The old bridge's wake may not be listed yet, 20 to 25 s for a long conversation (F285),
+            # and a second wake could start a copy.
+            # RULE: a compaction taken up after a restart doesn't wake a session still coming up from its wake
+            while now is None and jobs.still_starting(short, daemon_log):
+                await asyncio.sleep(0.2)
+                now = listed()
+            if now is None:
+                # Woken before the network is back, a session runs without its claude.ai connectors (Q104).
+                # RULE: a compaction taken up after a restart waits for claude.ai before it compacts and wakes
+                await wake_at_start.until_ready(connectors_reachable, READY_RETRY_SECONDS, READY_PATIENCE_SECONDS)
+                # That wait can last minutes, while a wake the old bridge made gets listed.
+                now = listed()
+            # RULE: a compaction taken up after a restart compacts only a conversation not compacted yet
+            _, done = transcripts.compacted_since(transcript_path, kept.get("offset"))
+            outcome = "compacted"
+            if now is None and not done:
+                try:
+                    await compact()
+                except Exception as exc:
+                    log.info("compaction failed: %s", exc)
+                    outcome = "compact_failed"
+            elif not done:
+                outcome = "compact_failed"  # woken before a restart that came before its compaction ended
+            if now is None:
+                await wake()
+            else:
+                under_way.woke(sid)
+            return outcome
 
-        compacting.add(sid)
-        task = asyncio.ensure_future(run())
-        in_flight.add(task)
-        task.add_done_callback(in_flight.discard)
-        return {"session": name, "status": "scheduled"}
+        finished = False
+        try:
+            outcome = await after_restart() if stopped_at else None
+            if outcome is None:
+                outcome = await compact_when_idle(state, stop, compact, wake)
+            if outcome == "gave_up":
+                await gave_up()
+            else:
+                # One that ended before its turn did was never woken, so has no link to wait for.
+                if remote and outcome != "ended":
+                    await relinked()
+                log.info("compact_after_turn %s (%s): %s", name, sid, outcome)
+                if outcome != "ended":
+                    await told_to_carry_on(outcome)
+            finished = True
+        except asyncio.CancelledError:
+            raise  # the bridge is stopping: the kept compaction is taken up at its next start
+        except Exception as exc:
+            log.warning("compact_after_turn %s (%s) broke: %s", name, sid, exc)
+            finished = True
+        finally:
+            compacting.discard(sid)
+            under_way.done(sid)
+            if finished:
+                compactions.forget(store, sid)
 
     # -- the owner's confirm page and passkey registration (ADR-CV-106) --------------------
 
@@ -4827,6 +4963,18 @@ def build_server(
         return str(d.get("deliver_to") or d["name"])
 
     async def send_into(target: dict[str, Any], text: str) -> dict[str, Any]:
+        """Write `text` into a running session, counted as on its way while it goes, so the
+        session's compaction doesn't stop it then (deliver_into). A message for a session whose
+        compaction has begun is refused, since the stop would catch it (ledger F343)."""
+        sid = str(target.get("sessionId"))
+        # Its sender may have found the session listed a moment before the compaction's stop began.
+        # RULE: a message for a session whose compaction has begun is not sent
+        if under_way.now(sid, target):
+            return {"delivered": False, "detail": compactions.NOT_SENT.format(name=target.get("name")), "path": None}
+        with messaging.to(sid):
+            return await deliver_into(target, text)
+
+    async def deliver_into(target: dict[str, Any], text: str) -> dict[str, Any]:
         """Write `text` into a running session through its channel, and no other way: the courier,
         which carried messages to sessions with no channel, is left unused, since every session is
         to run under the bridge (owner, 2026-11-21). Only a bridge built without channels,

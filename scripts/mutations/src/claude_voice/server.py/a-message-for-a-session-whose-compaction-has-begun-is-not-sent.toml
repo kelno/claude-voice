@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message for a session whose compaction has begun is not sent"
+file = "src/claude_voice/server.py"
+find = 'if under_way\.now\(sid, target\):$'
+replace = 'if False:'
