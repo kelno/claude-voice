@@ -1,0 +1,5 @@
+[[rule]]
+name = "a woken session that had a Remote Control link gets it back"
+file = "src/claude_voice/jobs.py"
+find = 'if record\.get\("bridgeSessionId"\) and "--remote-control" not in flags:$'
+replace = 'if False:'

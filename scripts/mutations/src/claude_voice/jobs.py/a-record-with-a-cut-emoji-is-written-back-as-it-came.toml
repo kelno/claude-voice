@@ -1,0 +1,5 @@
+[[rule]]
+name = "a record with a cut emoji is written back as it came"
+file = "src/claude_voice/jobs.py"
+find = 'fresh\.write_text\(json\.dumps\(record, indent=2\), encoding="utf-8"\)$'
+replace = 'fresh.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")'

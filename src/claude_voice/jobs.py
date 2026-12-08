@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 from collections.abc import Callable
@@ -18,8 +19,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import procs
+from . import procs, transcripts
 from .transcripts import clean_env
+
+log = logging.getLogger("claude_voice")
 
 
 def claude_cli() -> str:
@@ -87,22 +90,83 @@ def rename_job(session_id: str, name: str, jobs_dir: Path = JOBS_DIR) -> None:
     process writes a new name there; waking it again starts it with the record's saved flags, so
     the name in `--name` is changed too. The record is replaced whole, never half-written.
     """
+    found = _job_record(session_id, jobs_dir)
+    if found is None:
+        raise FileNotFoundError(f"no job record for {session_id}")
+    path, record = found
+    record["name"], record["nameSource"] = name, "user"
+    flags = record.get("respawnFlags")
+    if isinstance(flags, list) and "--name" in flags[:-1]:
+        flags[flags.index("--name") + 1] = name
+    _replace_record(path, record)
+
+
+def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR) -> list[str]:
+    """Have a background session's next wake give it back the Remote Control link and the relay
+    channel it ran with, through its job record's saved flags; the flags the record had to gain.
+
+    A session sent to the background from a window with /bg took that window's Remote Control link
+    and the relay's plugin with it, but Claude Code saved neither flag for it, so a wake brought it
+    back with no link to open it from the Claude app, and no channel for the relay's messages
+    (2026-12-08, the Viper session). Only what a session had comes back: one kept off Remote Control
+    or the channel stays so (the review of 2026-12-08).
+    """
+    found = _job_record(session_id, jobs_dir)
+    flags = found[1].get("respawnFlags") if found else None
+    if found is None or not isinstance(flags, list):
+        return []
+    path, record = found
+    added = []
+    # Its record keeps the link's id once it has had one. Claude Code saves the flag bare.
+    # RULE: a woken session that had a Remote Control link gets it back
+    if record.get("bridgeSessionId") and "--remote-control" not in flags:
+        flags.insert(0, "--remote-control")
+        added.append("--remote-control")
+    # RULE: a woken session whose settings enable the relay's plugin gets its channel
+    if "--channels" not in flags and (at := _relay_enabled_at(flags)) is not None:
+        # --channels takes a list, which the flag after it, --settings here, ends.
+        flags[at:at] = ["--channels", f"plugin:{transcripts.CHANNEL_PLUGIN}"]
+        added.append("--channels")
+    if added:
+        _replace_record(path, record)
+    return added
+
+
+def _relay_enabled_at(flags: list[Any]) -> int | None:
+    """Where saved flags hold `--settings` with the relay's plugin enabled inline, or None. A
+    settings file, or settings that don't enable it, are left as they are."""
+    if "--settings" not in flags[:-1]:
+        return None
+    at = flags.index("--settings")
+    try:
+        settings = json.loads(str(flags[at + 1]))
+    except ValueError:
+        return None
+    enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
+    return at if isinstance(enabled, dict) and enabled.get(transcripts.CHANNEL_PLUGIN) is True else None
+
+
+def _job_record(session_id: str, jobs_dir: Path) -> tuple[Path, dict[str, Any]] | None:
     for path in jobs_dir.glob("*/state.json"):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if record.get("sessionId") != session_id:
-            continue
-        record["name"], record["nameSource"] = name, "user"
-        flags = record.get("respawnFlags")
-        if isinstance(flags, list) and "--name" in flags[:-1]:
-            flags[flags.index("--name") + 1] = name
-        fresh = path.with_name("state.json.rename")
-        fresh.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(fresh, path)
-        return
-    raise FileNotFoundError(f"no job record for {session_id}")
+        if isinstance(record, dict) and record.get("sessionId") == session_id:
+            return path, record
+    return None
+
+
+def _replace_record(path: Path, record: dict[str, Any]) -> None:
+    """Write a job record whole, never half-written, since Claude Code reads it as it runs.
+
+    Escaped as ASCII, so a text Claude Code cut in the middle of an emoji, which it saves as a lone
+    "\\ud83d" that UTF-8 can't encode, is written back as it came (the second review of 2026-12-08).
+    """
+    fresh = path.with_name("state.json.rename")
+    # RULE: a record with a cut emoji is written back as it came
+    fresh.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    os.replace(fresh, path)
 
 
 # Claude Code's background manager writes here when it starts and closes background sessions.
@@ -243,10 +307,19 @@ def wake_command(cli: str, session_id: str) -> list[str]:
     return [cli, "--resume", session_id, "--bg"]
 
 
-async def wake_background(cwd: str, session_id: str) -> str:
+async def wake_background(cwd: str, session_id: str, jobs_dir: Path = JOBS_DIR) -> str:
     """Continue a former background session in place (wake_command): a session a shutdown
     interrupted, one stopped for a compaction or a restart, or a conversation the relay attaches
-    to. Returns what Claude Code printed, such as a "note:" line."""
+    to. It comes back with the Remote Control link and relay channel it had (on_bridge). Returns
+    what Claude Code printed, such as a "note:" line."""
+    try:
+        # RULE: a session the bridge wakes gets back its Remote Control link and relay channel
+        if added := on_bridge(session_id, jobs_dir):
+            log.info("wake %s: added %s to its saved flags", session_id, " and ".join(added))
+    except (OSError, ValueError) as exc:
+        # The wake matters more than the flags: a restart in place has already stopped the session.
+        # RULE: a wake goes ahead when its saved flags can't be changed
+        log.warning("wake %s: its saved flags couldn't be changed, so it wakes as they are: %s", session_id, exc)
     proc = await asyncio.create_subprocess_exec(
         *wake_command(claude_cli(), session_id),
         cwd=cwd,

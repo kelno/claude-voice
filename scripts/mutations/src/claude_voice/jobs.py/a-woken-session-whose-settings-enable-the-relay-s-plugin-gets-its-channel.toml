@@ -1,0 +1,5 @@
+[[rule]]
+name = "a woken session whose settings enable the relay's plugin gets its channel"
+file = "src/claude_voice/jobs.py"
+find = 'if "--channels" not in flags and \(at := _relay_enabled_at\(flags\)\) is not None:$'
+replace = 'if False:'

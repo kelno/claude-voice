@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wake goes ahead when its saved flags can't be changed"
+file = "src/claude_voice/jobs.py"
+find = 'except \(OSError, ValueError\) as exc:$'
+replace = 'except ImportError as exc:'
