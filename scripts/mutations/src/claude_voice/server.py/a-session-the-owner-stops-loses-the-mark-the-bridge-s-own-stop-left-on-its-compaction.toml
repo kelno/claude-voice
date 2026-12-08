@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session the owner stops loses the mark the bridge's own stop left on its compaction"
+file = "src/claude_voice/server.py"
+find = '^\s*mark_left_stopped\(sid, ""\)$'
+replace = 'pass'

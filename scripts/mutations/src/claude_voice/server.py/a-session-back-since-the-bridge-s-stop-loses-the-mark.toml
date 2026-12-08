@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session back since the bridge's stop loses the mark"
+file = "src/claude_voice/server.py"
+find = 'if since and listed\(\) is not None and \(jobs\.settled_since\(sid\[:8\], since, daemon_log\) or since < gone_by\):$'
+replace = 'if since and listed() is not None and since < gone_by:'

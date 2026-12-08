@@ -1,0 +1,6 @@
+[[rule]]
+name = "a restart in place tells a compaction waiting on its session when it stopped it"
+file = "src/claude_voice/server.py"
+find = '^\s*mark_left_stopped\(sid, since\)$'
+occurrence = 1
+replace = 'pass'

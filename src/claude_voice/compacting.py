@@ -37,8 +37,11 @@ if TYPE_CHECKING:
     from .store import Store
 
 # The store's setting for the compactions asked for and not over yet, by session id: name, cwd,
-# instructions and remote from the ask; stopped_at (jobs.stamp) and offset (the transcript's length
-# then) from the stop. A bridge restart takes each up again (ledger F343).
+# instructions and remote from the ask; stopped_at (jobs.stamp), offset (the transcript's length
+# then) and stop_asked from the stop; compact_pid and compact_at, the compaction's own process
+# (ledger F361); left_stopped_at, a stop the bridge made outside the compaction, by a restart in place
+# or before a take-up started over, which may leave the session stopped with nothing to wake it
+# (ledger F367). A bridge restart takes each up again (ledger F343).
 KEPT = "compactions"
 # How long after a message the bridge sent into a session it counts the session as busy for its
 # compaction: Claude Code may list it at rest until the message has started its turn. A guess, not

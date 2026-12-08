@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session the bridge left stopped is not taken for ended by its compaction"
+file = "src/claude_voice/server.py"
+find = 'if now is None and stopped_since:$'
+replace = 'if False:'

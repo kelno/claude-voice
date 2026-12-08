@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction whose session the bridge left stopped is taken up at start"
+file = "src/claude_voice/server.py"
+find = 'if not kept\.get\("stopped_at"\) and not kept\.get\("left_stopped_at"\) and sid not in running:$'
+replace = 'if not kept.get("stopped_at") and sid not in running:'

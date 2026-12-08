@@ -2,4 +2,5 @@
 name = "a compaction taken up after a restart waits for claude.ai before it compacts and wakes"
 file = "src/claude_voice/server.py"
 find = 'await wake_at_start\.until_ready\(connectors_reachable, READY_RETRY_SECONDS, READY_PATIENCE_SECONDS\)$'
+occurrence = 2
 replace = 'pass'
