@@ -1,5 +1,5 @@
 [[rule]]
 name = "a session the bridge wakes gets back its Remote Control link and relay channel"
 file = "src/claude_voice/jobs.py"
-find = 'if added := on_bridge\(session_id, jobs_dir\):$'
+find = 'if added := on_bridge\(session_id, jobs_dir, conversation_of\(session_id, cwd, projects_dir\)\):$'
 replace = 'if added := []:'

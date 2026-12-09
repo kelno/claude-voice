@@ -1,0 +1,5 @@
+[[rule]]
+name = "a woken session keeps the model it last ran on"
+file = "src/claude_voice/jobs.py"
+find = 'if _keep_model\(session_id, flags, ran\):$'
+replace = 'if False:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a switched model is saved as its family's alias"
+file = "src/claude_voice/jobs.py"
+find = '_set_flag\(flags, "--model", alias or model\)$'
+replace = '_set_flag(flags, "--model", model)'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a woken session's conversation is found by its id under another project"
+file = "src/claude_voice/jobs.py"
+find = 'if not transcript\.exists\(\):$'
+replace = 'if False:'

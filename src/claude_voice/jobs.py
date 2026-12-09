@@ -101,21 +101,42 @@ def rename_job(session_id: str, name: str, jobs_dir: Path = JOBS_DIR) -> None:
     _replace_record(path, record)
 
 
-def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR) -> list[str]:
-    """Have a background session's next wake give it back the Remote Control link and the relay
-    channel it ran with, through its job record's saved flags; the flags the record had to gain.
+def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR, transcript: Path | None = None) -> list[str]:
+    """Have a background session's next wake give it back the Remote Control link, the relay
+    channel and the model it ran with, through its job record's saved flags; the flags the record
+    had to gain or change.
 
     A session sent to the background from a window with /bg took that window's Remote Control link
     and the relay's plugin with it, but Claude Code saved neither flag for it, so a wake brought it
     back with no link to open it from the Claude app, and no channel for the relay's messages
-    (2026-12-08, the Viper session). Only what a session had comes back: one kept off Remote Control
-    or the channel stays so (the review of 2026-12-08).
+    (2026-12-08, the Viper session, ledger Q204). Only what a session had comes back: one kept off
+    Remote Control or the channel stays so (the review of 2026-12-08). Claude Code keeps the
+    model a session started with, and not one the owner picked later in it, so a wake brought the
+    shaman back on Opus after the owner had moved it to Fable (2026-12-09, ledger F376, Q207): the model
+    comes from what its own turns were last sent with, in `transcript`, so a switch is kept once a
+    turn has run on it. A session with no model saved gets that one too, and from then on follows
+    its family rather than Claude Code's default. The effort needs nothing: Claude Code keeps the
+    saved one current.
     """
+    # Read before the record, so as little time as can be passes between its read and its write.
+    ran = last_ran_on(transcript) if transcript is not None else None
     found = _job_record(session_id, jobs_dir)
     flags = found[1].get("respawnFlags") if found else None
     if found is None or not isinstance(flags, list):
         return []
     path, record = found
+    added = _give_back_reach(record, flags)
+    # RULE: a woken session keeps the model it last ran on
+    if _keep_model(session_id, flags, ran):
+        added.append("--model")
+    if added:
+        _replace_record(path, record)
+    return added
+
+
+def _give_back_reach(record: dict[str, Any], flags: list[Any]) -> list[str]:
+    """Add back to saved flags the Remote Control link and relay channel the session had; the
+    flags added."""
     added = []
     # Its record keeps the link's id once it has had one. Claude Code saves the flag bare.
     # RULE: a woken session that had a Remote Control link gets it back
@@ -127,9 +148,100 @@ def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR) -> list[str]:
         # --channels takes a list, which the flag after it, --settings here, ends.
         flags[at:at] = ["--channels", f"plugin:{transcripts.CHANNEL_PLUGIN}"]
         added.append("--channels")
-    if added:
-        _replace_record(path, record)
     return added
+
+
+#: How much of a transcript's end is read for the model its turns were last sent with. Each request
+#: entry takes 1.5 to 50 KB, and the last one sat within 600 KB of the end in all but one of the
+#: 365 transcripts on the owner's PC with one (2026-12-09); past this, the saved model is kept.
+RAN_ON_TAIL = 4 * 1024 * 1024
+
+#: The model aliases Claude Code resolves to a family's newest model.
+FAMILY_ALIASES = ("fable", "opus", "sonnet", "haiku")
+
+
+def last_ran_on(transcript: Path) -> str | None:
+    """The model a session's own turns were last sent with, from the request entries Claude Code
+    writes into its transcript; None when its end holds none. A /compact run on the conversation
+    writes its own, which don't count (querySource sdk, not repl_main_thread)."""
+    try:
+        with transcript.open("rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - RAN_ON_TAIL))
+            tail = f.read()
+    except OSError:
+        return None
+    lines = (raw for raw in reversed(tail.splitlines()) if b'"api-request"' in raw)
+    return next(filter(None, map(_sent_with, lines)), None)
+
+
+def _sent_with(raw: bytes) -> str | None:
+    """The model one transcript line says a session's own turn was sent with, or None."""
+    try:
+        entry = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict) or entry.get("type") != "api-request":
+        return None
+    # RULE: only a session's own turns say what it runs on
+    if entry.get("querySource") != "repl_main_thread":
+        return None
+    params = entry.get("params")
+    model = params.get("model") if isinstance(params, dict) else None
+    return model if isinstance(model, str) and model else None
+
+
+def conversation_of(session_id: str, cwd: str, projects_dir: Path) -> Path:
+    """Where a session's conversation is written: under its folder's project, or under whichever
+    project holds its id. A session working in a worktree has its conversation under the
+    worktree's project while its job record names the main folder (6 obsidian-mcp sessions on the
+    owner's PC, 2026-12-09); no id was found under two projects."""
+    transcript = projects_dir / transcripts.project_key_for_directory(cwd) / f"{session_id}.jsonl"
+    # RULE: a woken session's conversation is found by its id under another project
+    if not transcript.exists():
+        transcript = next(projects_dir.glob(f"*/{session_id}.jsonl"), transcript)
+    return transcript
+
+
+def _keep_model(session_id: str, flags: list[Any], model: str | None) -> bool:
+    """Set saved flags' --model to the model the session last ran on, unless they already name it;
+    whether they changed. A saved alias of its family, such as opus for claude-opus-5-5, names it,
+    and so does a saved id with a context suffix ([1m]). A model of a family Claude Code has an
+    alias for is saved as that alias, so it goes on following the family's newest model, as a
+    session the bridge starts on opus does; another is saved as its id. An alias that picks among
+    families (opusplan, default) is replaced, and a saved opus stays opus even when the session ran
+    on an older Opus picked on purpose, which the transcript can't tell apart. A model Claude Code
+    falls back to, if it ever wrote one as a turn of the session's own, would be saved the same
+    way; none was seen (2026-12-09).
+
+    The log says what changed, and that no model was read, which is what a change in the entries
+    Claude Code writes would look like, so neither goes unseen."""
+    saved = _flag_value(flags, "--model")
+    if model is None:
+        log.info(
+            "wake %s: no turn of its own found in its conversation, so its saved model %s stays", session_id, saved
+        )
+        return False
+    base = (saved or "").split("[")[0]
+    # RULE: a saved alias of the model's family is kept
+    if saved and (model in (saved, base) or model.startswith(f"claude-{base.lower()}-")):
+        return False
+    alias = next((a for a in FAMILY_ALIASES if model.startswith(f"claude-{a}-")), None)
+    # RULE: a switched model is saved as its family's alias
+    _set_flag(flags, "--model", alias or model)
+    log.info("wake %s: --model %s -> %s, the model it last ran on", session_id, saved, alias or model)
+    return True
+
+
+def _flag_value(flags: list[Any], flag: str) -> str | None:
+    return str(flags[flags.index(flag) + 1]) if flag in flags[:-1] else None
+
+
+def _set_flag(flags: list[Any], flag: str, value: str) -> None:
+    """Set a flag's value in place, or add it at the end, where it also ends a --channels list."""
+    if flag in flags[:-1]:
+        flags[flags.index(flag) + 1] = value
+    else:
+        flags += [flag, value]
 
 
 def _relay_enabled_at(flags: list[Any]) -> int | None:
@@ -299,25 +411,29 @@ def wake_command(cli: str, session_id: str) -> list[str]:
     """The command that continues a former background session in place.
 
     Claude Code saved that session's options in its job record (its name, Remote Control, model,
-    permission mode, the relay channel) and starts it again with them. Given any other flag, it
-    would start a copy of the conversation instead, so this takes nothing but the id; anything to
-    change about a woken session is changed after it is running.
+    permission mode, the relay channel) and starts it again with them; on_bridge first corrects
+    those it saved wrong or not at all. Given any other flag, it would start a copy of the
+    conversation instead, so this takes nothing but the id; anything else to change about a woken
+    session is changed after it is running.
     """
     # RULE: a woken session is given only its id
     return [cli, "--resume", session_id, "--bg"]
 
 
-async def wake_background(cwd: str, session_id: str, jobs_dir: Path = JOBS_DIR) -> str:
+async def wake_background(
+    cwd: str, session_id: str, jobs_dir: Path = JOBS_DIR, projects_dir: Path = transcripts.PROJECTS_DIR
+) -> str:
     """Continue a former background session in place (wake_command): a session a shutdown
     interrupted, one stopped for a compaction or a restart, or a conversation the relay attaches
-    to. It comes back with the Remote Control link and relay channel it had (on_bridge). Returns
-    what Claude Code printed, such as a "note:" line."""
+    to. It comes back with the Remote Control link and relay channel it had, on the model it last
+    ran on (on_bridge). Returns what Claude Code printed, such as a "note:" line."""
     try:
         # RULE: a session the bridge wakes gets back its Remote Control link and relay channel
-        if added := on_bridge(session_id, jobs_dir):
-            log.info("wake %s: added %s to its saved flags", session_id, " and ".join(added))
-    except (OSError, ValueError) as exc:
+        if added := on_bridge(session_id, jobs_dir, conversation_of(session_id, cwd, projects_dir)):
+            log.info("wake %s: set %s in its saved flags", session_id, " and ".join(added))
+    except Exception as exc:
         # The wake matters more than the flags: a restart in place has already stopped the session.
+        # Reading a conversation another program wrote can fail in more ways than OSError.
         # RULE: a wake goes ahead when its saved flags can't be changed
         log.warning("wake %s: its saved flags couldn't be changed, so it wakes as they are: %s", session_id, exc)
     proc = await asyncio.create_subprocess_exec(

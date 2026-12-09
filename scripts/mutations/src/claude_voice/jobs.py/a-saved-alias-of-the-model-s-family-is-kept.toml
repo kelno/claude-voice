@@ -1,0 +1,5 @@
+[[rule]]
+name = "a saved alias of the model's family is kept"
+file = "src/claude_voice/jobs.py"
+find = 'if saved and \(model in \(saved, base\) or model\.startswith\(f"claude-\{base\.lower\(\)\}-"\)\):$'
+replace = 'if saved and model == saved:'

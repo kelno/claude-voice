@@ -1,0 +1,5 @@
+[[rule]]
+name = "only a session's own turns say what it runs on"
+file = "src/claude_voice/jobs.py"
+find = 'if entry\.get\("querySource"\) != "repl_main_thread":$'
+replace = 'if False:'

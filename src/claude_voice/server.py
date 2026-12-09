@@ -1729,7 +1729,9 @@ def build_server(
     background_sessions = background_sessions or jobs.background_sessions
     background_jobs = background_jobs or jobs.background_jobs
     # Its own jobs_dir, which rename_job and start_blocked read too.
-    wake_background = wake_background or functools.partial(jobs.wake_background, jobs_dir=jobs_dir)
+    wake_background = wake_background or functools.partial(
+        jobs.wake_background, jobs_dir=jobs_dir, projects_dir=projects_dir
+    )
     summarize = summarize or transcripts.summarize
     host: doctor.Host = doctor_host or doctor.RealHost()
     repos = _repos(repo_config, proof)

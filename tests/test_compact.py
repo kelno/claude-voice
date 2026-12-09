@@ -23,6 +23,7 @@ from test_confirm import call, outcome, reached, transcript
 
 from claude_voice import channel_hub, config, confirm, connectors, jobs, procs, server, transcripts
 from claude_voice import compacting as compactions
+from claude_voice.jobs import wake_background as the_real_wake  # the suite swaps jobs.wake_background
 from claude_voice.server import build_server, compact_when_idle
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -204,6 +205,7 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
 
     options.setdefault("connectors_reachable", claude_ai_answers)
     options.setdefault("take_up_compactions", True)  # as the served bridge does, which watches its sessions
+    options.setdefault("wake_background", wake)  # None for the bridge's own, Claude Code's wake
 
     def build():
         """A bridge over this store and this Claude Code; a second one stands for the bridge restarted."""
@@ -215,7 +217,6 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
             projects_dir=projects,
             claude_config=tmp_path / "claude.json",
             stop_background=stop,
-            wake_background=wake,
             compact_stopped=compact,
             stop_window=lambda pid: done.append(("window", pid)),
             daemon_log=daemon_log,
@@ -1587,3 +1588,34 @@ async def test_a_compaction_takes_up_the_bridge_s_stop_only_once_claude_code_has
             f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
         await until(lambda: "told" in steps(bridge))
     assert steps(bridge) == ["compact", "wake", "told"]
+
+
+# -- the model a session last ran on, kept through its compaction's wake (ledger F376) -----------
+
+
+async def test_a_session_woken_from_its_compaction_keeps_the_model_it_last_ran_on(tmp_path, monkeypatch):
+    # The owner moved the shaman to Fable mid-session, and a wake brought it back on the Opus it
+    # started with, which its job record still saved (2026-12-09).
+    monkeypatch.setattr(jobs, "wake_background", the_real_wake)  # the bridge builds its own wake from it
+    monkeypatch.setattr(jobs, "claude_cli", lambda: sys.executable)
+    ran_wake = tmp_path / "woken"  # the wake's process leaves it as it ends
+    wakes = [sys.executable, "-c", f"open({str(ran_wake)!r}, 'w').close()"]
+    monkeypatch.setattr(jobs, "wake_command", lambda cli, session_id: wakes)
+    jobs_dir = tmp_path / "jobs"
+    bridge = compact_bridge(tmp_path, monkeypatch, wake_background=None, jobs_dir=jobs_dir)
+    record = jobs_dir / "sid-7" / "state.json"
+    record.parent.mkdir(parents=True)
+    started_on = ["--name", "desk", "--effort", "high", "--model", "opus"]
+    record.write_text(json.dumps({"sessionId": "sid-7", "respawnFlags": started_on}), encoding="utf-8")
+    path = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
+    ran = {"model": "claude-fable-5-2", "output_config": {"effort": "medium"}}
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "api-request", "querySource": "repl_main_thread", "params": ran}) + "\n")
+    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    async with reached(bridge["server"]) as app:
+        await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
+        await until(lambda: ran_wake.exists())
+        await asyncio.sleep(0.3)  # Windows closes an ended process's pipes a moment later
+    flags = json.loads(record.read_text(encoding="utf-8"))["respawnFlags"]
+    assert flags == ["--name", "desk", "--effort", "high", "--model", "fable"]
+    assert steps(bridge)[:2] == ["stop", "compact"]

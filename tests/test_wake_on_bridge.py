@@ -1,13 +1,18 @@
 """A session the bridge wakes comes back with the Remote Control link and relay channel it had,
 whatever flags Claude Code saved for it (2026-12-08: a session sent to the background with /bg had
-neither saved). One kept off them stays off."""
+neither saved). One kept off them stays off. It comes back on the model it last ran on, too,
+which Claude Code doesn't save when the owner changes it mid-session (2026-12-09)."""
 
+import asyncio
 import json
 import sys
 
 import pytest
+from mcp.client import Client
+from test_start import PID
+from test_wake_at_start import COORDINATOR, served
 
-from claude_voice import jobs
+from claude_voice import jobs, transcripts
 from claude_voice.jobs import wake_background as the_real_wake  # the suite swaps jobs.wake_background
 
 SID = "520c4670-f4fc-4ccb-90b7-cfabb0512fa0"
@@ -43,7 +48,7 @@ def no_claude_code(monkeypatch):
 async def test_a_session_the_bridge_wakes_gets_back_its_remote_control_link_and_relay_channel(tmp_path, monkeypatch):
     record = job(tmp_path, list(VIPER))
     no_claude_code(monkeypatch)
-    await the_real_wake(str(tmp_path), SID, tmp_path / "jobs")
+    await the_real_wake(str(tmp_path), SID, tmp_path / "jobs", tmp_path / "projects")
     assert saved(record) == ["--remote-control", "--channels", f"plugin:{CHANNEL}", *VIPER]
 
 
@@ -97,18 +102,238 @@ async def test_a_record_with_a_cut_emoji_is_written_back_as_it_came(tmp_path, mo
     cut = "done \ud83d"
     record = job(tmp_path, ["--name", NAME], detail=cut)
     no_claude_code(monkeypatch)
-    assert "woken" in await the_real_wake(str(tmp_path), SID, tmp_path / "jobs")
+    assert "woken" in await the_real_wake(str(tmp_path), SID, tmp_path / "jobs", tmp_path / "projects")
     kept = json.loads(record.read_text(encoding="utf-8"))
     assert kept["respawnFlags"] == ["--remote-control", "--name", NAME]
     assert kept["detail"] == cut
     assert not record.with_name("state.json.rename").exists()
 
 
-async def test_a_wake_goes_ahead_when_its_saved_flags_can_t_be_changed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [PermissionError("the record is locked"), RecursionError("a line nested deep")])
+async def test_a_wake_goes_ahead_when_its_saved_flags_can_t_be_changed(tmp_path, monkeypatch, failure):
     # A restart in place has already stopped the session, which a failed write would leave down.
-    def locked(session_id, jobs_dir):
-        raise PermissionError("the record is locked")
+    # The conversation it reads first is written by another program, and may fail in other ways.
+    def locked(session_id, jobs_dir, transcript=None):
+        raise failure
 
     monkeypatch.setattr(jobs, "on_bridge", locked)
     no_claude_code(monkeypatch)
-    assert "woken" in await the_real_wake(str(tmp_path), SID, tmp_path / "jobs")
+    assert "woken" in await the_real_wake(str(tmp_path), SID, tmp_path / "jobs", tmp_path / "projects")
+
+
+# -- the model a session last ran on (ledger F376) ----------------------------------------------
+# Claude Code keeps the model a session started with. The owner moved the shaman to Fable in the
+# Claude app, and a wake brought it back on Opus (2026-12-09). The effort it keeps current itself,
+# so a saved effort stays as it is, even one the turns weren't sent with yet.
+
+STARTED_ON = ["--name", NAME, "--effort", "high", "--model", "opus"]
+
+
+def ran_on(transcript, model, effort, source="repl_main_thread"):
+    """A request entry as Claude Code writes one into the conversation for each call it sends: a
+    turn of the session's own (repl_main_thread), or a /compact run's (sdk)."""
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "type": "api-request",
+        "querySource": source,
+        "params": {"model": model, "output_config": {"effort": effort}},
+    }
+    with transcript.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+    return transcript
+
+
+def conversation(projects, cwd, sid=SID):
+    return projects / transcripts.project_key_for_directory(str(cwd)) / f"{sid}.jsonl"
+
+
+def test_a_woken_session_keeps_the_model_it_last_ran_on(tmp_path):
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-opus-5-5", "high")
+    ran_on(talk, "claude-fable-5-2", "medium")  # the owner's pick, mid-session
+    assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == ["--model"]
+    assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
+
+
+def test_only_a_session_s_own_turns_say_what_it_runs_on(tmp_path):
+    # Its compaction's /compact run writes into the same conversation, on Claude Code's default model.
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2", "medium")
+    ran_on(talk, "claude-opus-5-5", "high", source="sdk")
+    jobs.on_bridge(SID, tmp_path / "jobs", talk)
+    assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
+
+
+def test_a_switched_model_is_saved_as_its_family_s_alias(tmp_path):
+    # So it follows the family's next model, as a session started on opus does, and a retired one
+    # doesn't leave it failing at its first message. A model of a family with no alias is pinned.
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-sonnet-5-5", "high"))
+    assert saved(record)[-2:] == ["--model", "sonnet"]
+    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-newfam-1-0", "high"))
+    assert saved(record)[-2:] == ["--model", "claude-newfam-1-0"]
+
+
+def test_a_saved_alias_of_the_model_s_family_is_kept(tmp_path):
+    # Claude Code resolves opus to the family's newest model, which pinning would stop.
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    before = record.read_text(encoding="utf-8")
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-opus-5-5", "high")
+    assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
+    assert record.read_text(encoding="utf-8") == before
+
+
+def test_a_saved_model_with_a_context_suffix_is_kept(tmp_path):
+    # The suffix asks for the larger context window; the request names the model without it.
+    record = job(tmp_path, ["--name", NAME, "--model", "claude-fable-5-2[1m]"], linked=False)
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2", "medium")
+    assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
+    assert saved(record)[-1] == "claude-fable-5-2[1m]"
+
+
+def test_the_wake_s_log_says_what_model_it_saved_and_when_it_read_none(tmp_path, caplog):
+    # Without it, Claude Code writing its entries another way would bring F376 back unseen.
+    caplog.set_level("INFO", logger="claude_voice")
+    job(tmp_path, list(STARTED_ON), linked=False)
+    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2", "medium"))
+    assert f"wake {SID}: --model opus -> fable" in caplog.text
+    jobs.on_bridge(SID, tmp_path / "jobs", tmp_path / "none.jsonl")
+    assert f"wake {SID}: no turn of its own found in its conversation, so its saved model fable stays" in caplog.text
+
+
+def test_only_the_end_of_a_long_conversation_is_read(tmp_path, monkeypatch):
+    # The read starts inside an older turn's entry, which is skipped, and that turn isn't read.
+    monkeypatch.setattr(jobs, "RAN_ON_TAIL", 300)
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    before = record.read_text(encoding="utf-8")
+    talk = tmp_path / "talk.jsonl"
+    older = {"type": "api-request", "querySource": "repl_main_thread", "params": {"model": "claude-fable-5-2"}}
+    talk.write_text(json.dumps({"padding": "x" * 400, **older}) + "\n", encoding="utf-8")
+    ran_on(talk, "claude-opus-5-5", "high", source="sdk")
+    assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
+    assert record.read_text(encoding="utf-8") == before
+
+
+def test_a_session_with_no_model_saved_gets_the_one_it_last_ran_on(tmp_path):
+    record = job(tmp_path, ["--name", NAME], linked=False)
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2", "medium")
+    jobs.on_bridge(SID, tmp_path / "jobs", talk)
+    assert saved(record) == ["--name", NAME, "--model", "fable"]
+
+
+def test_a_session_whose_conversation_says_nothing_of_its_model_keeps_its_saved_flags(tmp_path):
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    before = record.read_text(encoding="utf-8")
+    talk = tmp_path / "talk.jsonl"
+    talk.write_text(json.dumps({"type": "user", "message": {"content": "Hi"}}) + "\n", encoding="utf-8")
+    assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
+    assert jobs.on_bridge(SID, tmp_path / "jobs", tmp_path / "none.jsonl") == []
+    assert record.read_text(encoding="utf-8") == before
+
+
+async def test_a_session_the_bridge_wakes_keeps_the_model_it_last_ran_on(tmp_path, monkeypatch):
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    ran_on(conversation(tmp_path / "projects", tmp_path), "claude-fable-5-2", "medium")
+    no_claude_code(monkeypatch)
+    await the_real_wake(str(tmp_path), SID, tmp_path / "jobs", tmp_path / "projects")
+    assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
+
+
+async def test_a_woken_session_s_conversation_is_found_by_its_id_under_another_project(tmp_path, monkeypatch):
+    # A session working in a worktree writes under the worktree's project, while its record names
+    # the main folder (6 obsidian-mcp sessions on the owner's PC, 2026-12-09).
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    ran_on(conversation(tmp_path / "projects", tmp_path / ".claude" / "worktrees" / "wt"), "claude-fable-5-2", "medium")
+    no_claude_code(monkeypatch)
+    await the_real_wake(str(tmp_path), SID, tmp_path / "jobs", tmp_path / "projects")
+    assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
+
+
+async def test_a_conversation_attached_again_keeps_the_model_it_last_ran_on(tmp_path, monkeypatch):
+    # A session Claude Code closed, which the relay attaches to or messages, is woken through this.
+    from fakes import FakeClaude
+    from test_server import FakeConversations
+    from test_server import conversation as listed_conversation
+
+    from claude_voice.server import build_server
+    from claude_voice.sessions import SessionManager
+    from claude_voice.store import Store
+
+    monkeypatch.setattr(jobs, "wake_background", the_real_wake)  # the bridge builds its own wake from it
+    no_claude_code(monkeypatch)
+    folder, live = tmp_path / "home" / "desk", tmp_path / "live"
+    folder.mkdir(parents=True)
+    live.mkdir()
+    record = job(tmp_path, list(STARTED_ON), linked=False)
+    ran_on(conversation(tmp_path / "projects", folder), "claude-fable-5-2", "medium")
+
+    async def known():
+        return {SID}
+
+    srv = build_server(
+        SessionManager(Store(tmp_path / "b.db"), project_root=tmp_path / "home", client_factory=FakeClaude()),
+        conversations=FakeConversations([listed_conversation(SID, str(folder), "Desk work")]),
+        live_dir=live,
+        start_seconds=0.2,
+        background_sessions=known,
+        daemon_log=tmp_path / "daemon.log",
+        jobs_dir=tmp_path / "jobs",
+        projects_dir=tmp_path / "projects",
+    )
+    async with Client(srv) as c:
+        await c.call_tool("attach_conversation", {"claude_session_id": SID})
+    assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
+
+
+class TheBridgesOwnWake:
+    """Handed to the served bridge in place of a stand-in, so it wakes through its own, Claude Code's."""
+
+    wake = None
+
+
+@pytest.mark.parametrize("how", ["named_to_wake_at_start", "interrupted_by_a_shutdown"])
+async def test_a_session_woken_at_the_bridge_s_start_keeps_the_model_it_last_ran_on(tmp_path, monkeypatch, caplog, how):
+    # The bridge's restart at 2026-12-09 20:08 could have brought the shaman back so.
+    monkeypatch.setattr(jobs, "wake_background", the_real_wake)  # the bridge builds its own wake from it
+    no_claude_code(monkeypatch)
+    sid = COORDINATOR if how == "named_to_wake_at_start" else SID
+    log = tmp_path / "daemon.log"
+    log.write_text("")
+
+    def listed(work):
+        return [{"sessionId": s, "cwd": str(work), "state": "done", "name": s} for s in (COORDINATOR, SID)]
+
+    srv, work, live = served(
+        tmp_path,
+        monkeypatch,
+        listed,
+        TheBridgesOwnWake(),
+        was_live=[SID],
+        daemon_log=log,
+        projects_dir=tmp_path / "projects",
+    )
+    if how == "interrupted_by_a_shutdown":
+        # The session named to wake at start runs, so the bridge goes straight to the interrupted ones.
+        entry = {"pid": PID, "sessionId": COORDINATOR, "cwd": str(work), "name": "Coordinator", "kind": "bg"}
+        (live / "coordinator.json").write_text(json.dumps(entry), encoding="utf-8")
+    record = tmp_path / "jobs" / sid[:8] / "state.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    fields = {"sessionId": sid, "name": "Coordinator" if sid == COORDINATOR else NAME, "cwd": str(work)}
+    record.write_text(json.dumps({**fields, "respawnFlags": list(STARTED_ON)}), encoding="utf-8")
+    ran_on(conversation(tmp_path / "projects", work, sid), "claude-fable-5-2", "medium")
+    caplog.set_level("INFO", logger="claude_voice")
+
+    def done():
+        if '"fable"' not in record.read_text(encoding="utf-8"):
+            return False
+        # Left running, the wake's process outlives the test's event loop.
+        return ("named in" if how == "named_to_wake_at_start" else "interrupted by the last shutdown") in caplog.text
+
+    async with Client(srv) as c:
+        for _ in range(200):
+            if done():
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.3)  # Windows closes an ended process's pipes a moment later
+        await c.list_tools()
+    assert saved(record)[-4:] == ["--effort", "high", "--model", "fable"]
