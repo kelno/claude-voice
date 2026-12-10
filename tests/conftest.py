@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from claude_voice.guard import HARMLESS_GIT
+
 #: The variables git reads to work in one repository rather than the one around its folder, as
 #: `git rev-parse --local-env-vars` lists them. `git rebase --exec` in a worktree hands its command
 #: GIT_DIR, and every test that drove git in a folder of its own then worked in the real checkout:
@@ -34,6 +36,14 @@ GIT_REPOSITORY_VARIABLES = (
 )
 for _name in GIT_REPOSITORY_VARIABLES:
     os.environ.pop(_name, None)
+
+#: Any other git variable in the caller's shell, such as GIT_ASKPASS from an editor's terminal,
+#: makes the guard refuse every push as not plain (its rule "a git variable in the hook environment
+#: fails the plain shape"), so its tests failed in such a shell whatever the change (ledger F379).
+#: Only those the guard counts harmless stay. Its test is
+#: test_the_suite_judges_a_push_the_same_whatever_git_variables_the_shell_holds.
+for _name in [n for n in os.environ if n.startswith("GIT_") and n not in HARMLESS_GIT]:
+    os.environ.pop(_name)
 
 #: The owner's real home, read before any test can move it. Only the checkout the suite runs in and
 #: the machine's temporary folder may be written under it.
