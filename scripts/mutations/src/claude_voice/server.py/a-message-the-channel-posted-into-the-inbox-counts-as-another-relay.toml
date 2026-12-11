@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message the channel posted into the inbox counts as another relay"
+file = "src/claude_voice/server.py"
+find = 'return turn\.get\("origin"\) == "peer" and turn\.get\("source"\) == "unknown"$'
+replace = 'return False'

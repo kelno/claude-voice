@@ -366,3 +366,17 @@ def test_a_transcript_rewritten_shorter_is_searched_from_its_start(tmp_path):
     before = transcripts.transcript_end(path)
     transcript_of(tmp_path, enqueued("hi"))
     assert transcripts.queued_since(path, before, "hi")
+
+
+def test_a_peer_message_says_who_sent_it():
+    # "unknown" when one of the session's own processes posted it into its inbox, as the bridge's
+    # channel does; a session's SendMessage gives its address (seen 2026-12-11).
+    posted = {
+        "type": "user",
+        "isMeta": True,
+        "origin": {"kind": "peer", "from": "unknown"},
+        "message": {"content": "x"},
+    }
+    sent = {"type": "user", "isMeta": True, "origin": {"kind": "peer", "from": "uds:p"}, "message": {"content": "y"}}
+    leant = [transcripts._lean(json.dumps(e).encode()) for e in (posted, sent)]
+    assert [t["source"] for t in recent_turns(leant, origins=True)] == ["unknown", "uds:p"]

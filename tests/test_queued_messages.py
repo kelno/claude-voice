@@ -82,7 +82,7 @@ def courier(text):
     return {
         "type": "user",
         "isMeta": True,
-        "origin": {"kind": "peer", "name": "Relay"},
+        "origin": {"kind": "peer", "from": "uds:x", "name": "Relay"},
         "message": {"role": "user", "content": f"Another Claude session sent a message:\n{tag}\n{text}\n"},
     }
 

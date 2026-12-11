@@ -339,14 +339,16 @@ SPEAKERS = {"peer": "Another session", "channel": "A channel", "task-notificatio
 
 def by_relay(turn: dict[str, Any]) -> bool:
     """Whether a message in a session came through the bridge: from the relay channel, or posted by
-    it into the session's inbox, which Claude Code marks as from another session like any session's
-    SendMessage, so only the bridge's note under it tells them apart (ADR-CV-110)."""
+    it into the session's inbox (ADR-CV-110). Claude Code marks such a post as from another session,
+    as it does a session's SendMessage, but with no address, since the channel is one of the
+    session's own processes. The bridge's note doesn't tell them apart: a session forwarding a
+    relayed message quotes it, and the bridge's own notices carry none."""
     if turn.get("origin") == "channel":
         # RULE: only the relay channel counts as another relay
         relay = turn.get("source") == transcripts.RELAY_CHANNEL
         return relay
-    # RULE: a message from another session carrying the bridge's note counts as another relay
-    return turn.get("origin") == "peer" and RELAYED_MESSAGE_NOTE[:30] in str(turn.get("text") or "")
+    # RULE: a message the channel posted into the inbox counts as another relay
+    return turn.get("origin") == "peer" and turn.get("source") == "unknown"
 
 
 def started_by(turn: dict[str, Any]) -> str:

@@ -57,10 +57,11 @@ def recent_turns(messages: Iterable[Any], limit: int | None = 10, origins: bool 
     """What a person would read: prompts and Claude's text, with tool names folded in.
 
     With `origins`, a user turn also says where it came from, as Claude Code records it: "human"
-    for one typed into the session, "peer" for a message from another session (the relay's own
-    among them, which the bridge's channel posts into the session's inbox), "channel" for a channel's
-    event (`source` names the channel; RELAY_CHANNEL is the bridge's own), "task-notification" for
-    a background task's completion note, None if unrecorded.
+    for one typed into the session, "peer" for a message from another session (`source` is its
+    address, or "unknown" when one of the session's own processes posted it into its inbox, as the
+    bridge's channel does), "channel" for a channel's event (`source` names the channel;
+    RELAY_CHANNEL is the bridge's own), "task-notification" for a background task's completion
+    note, None if unrecorded.
     """
     turns: list[dict[str, Any]] = []
     pending_tools: list[str] = []
@@ -549,7 +550,8 @@ def _lean(raw: bytes) -> Any:
         stop=message.get("stop_reason"),  # Claude's: "tool_use" mid-turn, "end_turn" at its end
         error=entry.get("error"),
         origin=(entry.get("origin") or {}).get("kind"),
-        source=(entry.get("origin") or {}).get("server"),  # the channel's, for a channel event
+        # The channel's, for a channel event; for a message from another session, who sent it.
+        source=(entry.get("origin") or {}).get("server") or (entry.get("origin") or {}).get("from"),
         task=_started_in_background(entry),
         at=entry.get("timestamp"),
         ended=ended,

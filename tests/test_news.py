@@ -1733,9 +1733,25 @@ async def test_a_bridge_message_that_is_not_a_relayed_one_reads_whole(served):
     assert not any(t.get("relayed") for t in users)
 
 
-async def test_a_message_from_another_session_carrying_the_bridge_s_note_counts_as_another_relay(served):
+@pytest.mark.parametrize(
+    "text, sender, starter",
+    [
+        # The channel's post of a relayed message, and of the bridge's own notices, which carry no note.
+        ("Another Claude session sent a message:\nWhich folder?\n\n{note}", "unknown", "another relay"),
+        ("Another Claude session sent a message:\nCarry on with what you were doing.", "unknown", "another relay"),
+        # A session's own SendMessage quoting a relayed message, note and all, is that session's.
+        (
+            'Another Claude session sent a message:\n<cross-session-message from="uds:x" from-name="planner">\n'
+            "Forwarding: Which folder?\n\n{note}\n</cross-session-message>",
+            "uds:x",
+            "another session",
+        ),
+    ],
+)
+async def test_a_message_the_channel_posted_into_the_inbox_counts_as_another_relay(served, text, sender, starter):
     # The channel posts relayed messages into the session's inbox, so Claude Code marks them as from
-    # another session, like a session's own SendMessage; the bridge's note under each tells them apart.
+    # another session, like a session's own SendMessage; only a post by one of the session's own
+    # processes, as the channel is, has no sender Claude Code can name (ADR-CV-110).
     url, desk = served
     note = "[Sent through the claude-voice bridge by the relay, ...]"
     http, client = conversation(url)
@@ -1743,10 +1759,10 @@ async def test_a_message_from_another_session_carrying_the_bridge_s_note_counts_
         sent = await call(c, "message_active_session", session="billing-ab", message="Run the export.")
         desk.transcript.append(turn("assistant", "Export done."))
         await call(c, "read_session_output", session="billing-ab", after=sent["next_after"])
-        desk.transcript.append(turn("user", f"Another Claude session sent a message:\nWhich folder?\n\n{note}", "peer"))
+        desk.transcript.append(turn("user", text.format(note=note), "peer", sender))
         desk.transcript.append(turn("assistant", "In billing."))
         out = await call(c, "list_active_sessions")
-    assert out["news"] == "[Juniper] billing-ab (idle): new turn, started by another relay, read with after=3"
+    assert out["news"] == f"[Juniper] billing-ab (idle): new turn, started by {starter}, read with after=3"
 
 
 async def test_a_turn_the_relay_channel_started_is_named_as_another_relay_s(served):
