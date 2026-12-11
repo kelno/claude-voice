@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session whose channel is from before the inbox is restarted like one whose channel was lost"
+file = "src/claude_voice/server.py"
+find = 'if out is not None and out\.get\("outdated"\):$'
+replace = 'if False:'

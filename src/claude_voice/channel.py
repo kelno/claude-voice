@@ -163,7 +163,8 @@ def connect_once(link: Path, post: Callable[[str], None], pid: int) -> None:
             stream.write(json.dumps(msg).encode() + b"\n")
             stream.flush()
 
-        send({"secret": info["secret"], "pid": pid})
+        # "posts" tells the bridge this channel posts into the inbox, unlike one started before it.
+        send({"secret": info["secret"], "pid": pid, "posts": "inbox"})
         carry(stream, post, lambda i: send({"ack": i}), lambda i, why: send({"fail": i, "why": why}))
 
 

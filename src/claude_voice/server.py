@@ -5324,6 +5324,10 @@ def build_server(
         sid, pid = str(target.get("sessionId")), int(target.get("pid") or 0)
         # RULE: a session with a connected channel gets the message through it, not the courier
         out = await channels.deliver(sid, text)
+        # One started before the inbox is connected, so not waited for: restarted at once, as a lost one.
+        # RULE: a session whose channel is from before the inbox is restarted like one whose channel was lost
+        if out is not None and out.get("outdated"):
+            return None, True
         expected = out is None and bool(pid) and channel_hub.started_with_channel(pid)
         # RULE: a session started with the channel is waited for until it connects
         if expected:

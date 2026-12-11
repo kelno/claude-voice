@@ -380,6 +380,29 @@ async def test_a_session_whose_channel_was_lost_is_restarted_in_place_and_gets_t
     assert hub.handed[-1][1].startswith("hello")
 
 
+async def test_a_session_whose_channel_is_from_before_the_inbox_is_restarted_like_one_whose_channel_was_lost(
+    world, monkeypatch
+):
+    # A session keeps the channel process it started with, so after the bridge moves to the inbox
+    # (ADR-CV-110) a session started before still runs one that sends channel events, which a busy
+    # session sets aside and the bridge can't confirm. A restart in place gives it the new one, at its
+    # first message rather than in a round over every session (the review of 2026-12-11).
+    from claude_voice import channel_hub, server
+
+    monkeypatch.setattr(channel_hub, "started_with_channel", lambda pid: True)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_SECONDS", 30)  # not waited for: it is connected
+    old = {"delivered": False, "detail": channel_hub.OUTDATED, "path": "channel", "outdated": True}
+    hub = Hub(old)
+    srv, done = lost_channel_bridge(world, hub)
+    async with Client(srv) as c:
+        out = await asyncio.wait_for(
+            c.call_tool("message_active_session", {"session": "billing", "message": "hello"}), 10
+        )
+    assert done == [("stop", "sid-1"), ("settled", "sid-1"), ("wake", "sid-1")]
+    assert out.structured_content["delivered"] is True
+    assert hub.handed[-1][1].startswith("hello")
+
+
 async def test_a_working_session_whose_channel_was_lost_is_not_restarted_mid_turn(world, monkeypatch):
     from claude_voice import channel_hub, server
 

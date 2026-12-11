@@ -20,11 +20,12 @@ class Peer:
         self.reader, self.writer = reader, writer
 
     @classmethod
-    async def open(cls, link, secret=None, pid=4242):
+    async def open(cls, link, secret=None, pid=4242, posts="inbox"):
         info = json.loads(link.read_text(encoding="utf-8"))
         reader, writer = await asyncio.open_connection("127.0.0.1", info["port"])
         peer = cls(reader, writer)
-        await peer.send({"secret": secret if secret is not None else info["secret"], "pid": pid})
+        hello = {"secret": secret if secret is not None else info["secret"], "pid": pid}
+        await peer.send(hello | ({"posts": posts} if posts else {}))
         return peer
 
     async def send(self, msg):
@@ -170,3 +171,28 @@ def test_a_channel_whose_session_was_started_without_channels_is_passed_over():
     flags[100] = ["claude.exe", "--channels", "plugin:relay-channel@claude-voice", "--settings", "{}"]
     assert ancestor_session(300, lambda: live, parents=parents.get, accepts=started_with) == "sess-1"
     assert channel_hub.started_with_channel(100, cmdline=lambda pid: None) is False
+
+
+async def test_a_channel_from_before_the_inbox_is_reported_outdated(tmp_path):
+    # It still sends channel events, which a busy session sets aside and the bridge can't confirm
+    # in the transcript; its session is restarted in place for a new one (ADR-CV-110).
+    link = tmp_path / "channel.json"
+    hub = ChannelHub(link, session_of=lambda pid: "sess-1")
+    await hub.start()
+    try:
+        old = await Peer.open(link, posts=None)
+        assert await connected(hub, "sess-1")
+        out = await asyncio.wait_for(hub.deliver("sess-1", "hello"), 1)
+        assert out == {"delivered": False, "detail": channel_hub.OUTDATED, "path": "channel", "outdated": True}
+        new = await Peer.open(link)  # once restarted, its new channel is the one used
+        for _ in range(100):
+            if len(hub._links) == 2:
+                break
+            await asyncio.sleep(0.01)
+        sending = asyncio.create_task(hub.deliver("sess-1", "again"))
+        item = await new.take()
+        await new.send({"ack": item["id"]})
+        assert (await sending)["delivered"] is True
+        await old.close()
+    finally:
+        await hub.stop()

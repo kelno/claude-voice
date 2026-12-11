@@ -27,6 +27,11 @@ HOST = "127.0.0.1"
 # The relay channel's plugin, as Claude Code names it in --channels and enabledPlugins.
 CHANNEL_PLUGIN = "relay-channel@claude-voice"
 ACK_SECONDS = 5.0  # how long a channel has to confirm it passed a message on
+# What a channel says in its hello when it posts messages into its session's inbox. A session keeps
+# the channel process it started with, so one started before the inbox (ADR-CV-110) still sends
+# channel events, which a busy session sets aside and the bridge can't confirm in the transcript.
+POSTS = "inbox"
+OUTDATED = "the session's relay channel is from before the bridge posted into the inbox"
 
 
 def _parents(pid: int) -> list[int] | None:
@@ -71,9 +76,10 @@ def ancestor_session(
 class _Link:
     """One connected channel: its process, how to write to it, and the messages awaiting its word."""
 
-    def __init__(self, pid: int, writer: asyncio.StreamWriter) -> None:
+    def __init__(self, pid: int, writer: asyncio.StreamWriter, posts: bool = True) -> None:
         self.pid = pid
         self.writer = writer
+        self.posts = posts  # into its session's inbox, rather than as channel events (POSTS)
         # Each message's outcome: None once posted, or why the channel couldn't post it.
         self.waiting: dict[int, asyncio.Future[str | None]] = {}
 
@@ -119,7 +125,7 @@ class ChannelHub:
             if not secrets.compare_digest(given.encode(), self._secret.encode()):
                 writer.close()
                 return
-            link = _Link(int(hello["pid"]), writer)
+            link = _Link(int(hello["pid"]), writer, posts=hello.get("posts") == POSTS)
         except (TimeoutError, ValueError, KeyError, TypeError, AttributeError, OSError):
             writer.close()
             return
@@ -139,7 +145,9 @@ class ChannelHub:
             writer.close()
 
     def _link_of(self, session: str) -> _Link | None:
-        return next((link for link in reversed(self._links) if self.session_of(link.pid) == session), None)
+        """The session's newest channel, preferring one that posts into the inbox."""
+        mine = [link for link in reversed(self._links) if self.session_of(link.pid) == session]
+        return next((link for link in mine if link.posts), mine[0] if mine else None)
 
     def connected(self, session: str) -> bool:
         return self._link_of(session) is not None
@@ -159,6 +167,10 @@ class ChannelHub:
         link = self._link_of(session)
         if link is None:
             return None
+        # Not handed over: the bridge restarts its session in place for a new channel, as for a lost one.
+        # RULE: a channel from before the inbox is reported outdated
+        if not link.posts:
+            return {"delivered": False, "detail": OUTDATED, "path": "channel", "outdated": True}
         self._next += 1
         mid = self._next
         done: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a channel from before the inbox is reported outdated"
+file = "src/claude_voice/channel_hub.py"
+find = 'if not link\.posts:$'
+replace = 'if False:'
