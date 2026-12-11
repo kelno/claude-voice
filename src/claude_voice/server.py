@@ -487,6 +487,14 @@ NOT_QUEUED = (
     " take it in. Delivery through the bridge is probably broken for every session, since Claude Code may"
     " have changed its inbox, so tell the owner, who can still reach the session through Remote Control."
 )
+# Said when the channel couldn't post a message, around its own reason, which names neither the
+# session nor what to do (the review of 2026-12-11). DRAFT, to be worded by the shaman.
+NOT_POSTED = (
+    "'{name}' didn't get the message, because its relay channel couldn't post it into the session's inbox:"
+    " {why}. Delivery through the bridge is probably broken for this session, so tell the owner, who can"
+    " still reach the session through Remote Control."
+)
+NOT_POSTED_WHY_CHARS = 300  # the channel's reason is whatever its process sent
 # Said when a session has no channel: only the sessions the bridge starts or resumes have one.
 NO_CHANNEL = (
     "'{name}' has no relay channel, so the bridge can't write into it. Only sessions the bridge"
@@ -5245,6 +5253,9 @@ def build_server(
             if out.get("delivered") and out.get("path") == "channel" and not await queued(path, before, text):
                 log.error("message to %s never queued in its transcript: delivery may be broken", target.get("name"))
                 return {**out, "delivered": False, "detail": NOT_QUEUED.format(name=target.get("name"))}
+            if out.get("not_posted"):
+                why = transcripts.clip(str(out["not_posted"]), NOT_POSTED_WHY_CHARS)
+                return {**out, "detail": NOT_POSTED.format(name=target.get("name"), why=why.rstrip("."))}
             return out
 
     async def queued(path: Path, before: int, text: str) -> bool:

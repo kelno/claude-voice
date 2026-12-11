@@ -196,6 +196,21 @@ async def test_a_message_claude_code_never_queued_is_reported_not_delivered(worl
     assert any(r.levelname == "ERROR" and "never queued" in r.getMessage() for r in caplog.records)
 
 
+async def test_a_message_the_channel_could_not_post_is_explained_to_the_sender(world):
+    # The channel's own reason is a Python error about a pipe, read by a sender who knows neither the
+    # pipe nor which session it was (the review of 2026-12-11).
+    from claude_voice import server
+
+    why = "[Errno 2] No such file or directory: '" + "x" * 2000 + "'"
+    hub = Hub({"delivered": False, "detail": why, "path": "channel", "not_posted": why})
+    async with Client(bridge(world, hub, Courier())) as c:
+        result = await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+    said = result.content[0].text
+    assert result.is_error and server.NOT_POSTED.split("{why}")[0].format(name="billing") in said
+    assert "'billing'" in said and "[Errno 2]" in said and len(said) < 1000
+    assert "sign-in" not in said.lower()
+
+
 async def test_asking_a_session_goes_through_its_channel_too(world):
     hub, courier = Hub({"delivered": True, "detail": "", "path": "channel"}), Courier()
     async with Client(bridge(world, hub, courier)) as c:

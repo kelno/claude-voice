@@ -35,10 +35,11 @@ TOKEN_VAR = "CLAUDE_CODE_MESSAGING_TOKEN"
 PIPE_BUSY = 231
 BUSY_SECONDS = 2.0  # how long a busy inbox is tried again
 BUSY_PAUSE = 0.05
+# The reason the bridge puts in its own sentence to the sender (server.py, NOT_POSTED). DRAFT, to be
+# worded by the shaman.
 NO_INBOX = (
-    f"This session's channel has no inbox to post to ({SOCKET_VAR} or {TOKEN_VAR} missing from its "
-    "environment), so Claude Code may have changed how it runs channels. Tell the owner, who can still reach "
-    "the session through Remote Control."
+    f"it has no inbox to post to, since {SOCKET_VAR} or {TOKEN_VAR} is missing from its environment, so "
+    "Claude Code may have changed how it runs channels"
 )
 
 Message = dict[str, Any]

@@ -118,7 +118,8 @@ async def test_a_message_the_channel_could_not_post_is_reported_not_delivered_wi
         item = await peer.take()
         await peer.send({"fail": item["id"], "why": "no inbox in this channel's environment"})
         out = await asyncio.wait_for(sending, 1)
-        assert out == {"delivered": False, "detail": "no inbox in this channel's environment", "path": "channel"}
+        why = "no inbox in this channel's environment"
+        assert out == {"delivered": False, "detail": why, "path": "channel", "not_posted": why}
     finally:
         await hub.stop()
 

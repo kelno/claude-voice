@@ -190,5 +190,5 @@ class ChannelHub:
         # RULE: a message the channel could not post is reported not delivered with its reason
         if why is not None:
             log.error("channel of %s could not post a message: %s", session, why)
-            return {"delivered": False, "detail": why, "path": "channel"}
+            return {"delivered": False, "detail": why, "path": "channel", "not_posted": why}
         return {"delivered": True, "detail": "", "path": "channel"}
