@@ -336,12 +336,24 @@ STARTED_BY = {"human": "the owner typing", "peer": "another session", "task-noti
 SPEAKERS = {"peer": "Another session", "channel": "A channel", "task-notification": "Background task"}
 
 
-def started_by(turn: dict[str, Any]) -> str:
-    """Who started a turn, from the message that started it."""
+def by_relay(turn: dict[str, Any]) -> bool:
+    """Whether a message in a session came through the bridge: from the relay channel, or posted by
+    it into the session's inbox, which Claude Code marks as from another session like any session's
+    SendMessage, so only the bridge's note under it tells them apart (ADR-CV-110)."""
     if turn.get("origin") == "channel":
         # RULE: only the relay channel counts as another relay
         relay = turn.get("source") == transcripts.RELAY_CHANNEL
-        return "another relay" if relay else f"the channel {turn.get('source') or 'of a plugin'}"
+        return relay
+    # RULE: a message from another session carrying the bridge's note counts as another relay
+    return turn.get("origin") == "peer" and RELAYED_MESSAGE_NOTE[:30] in str(turn.get("text") or "")
+
+
+def started_by(turn: dict[str, Any]) -> str:
+    """Who started a turn, from the message that started it."""
+    if by_relay(turn):
+        return "another relay"
+    if turn.get("origin") == "channel":
+        return f"the channel {turn.get('source') or 'of a plugin'}"
     return STARTED_BY.get(str(turn.get("origin")), "something else")
 
 
@@ -475,10 +487,11 @@ NO_CHANNEL = (
     " starts or resumes have one, while a session the owner opened themselves, in the desktop app or a"
     " terminal, is theirs to type to."
 )
-# What comes before a relayed message's own words: the line and tag of a message from another
-# session (the courier's, upstream's way), or the tag of the bridge's channel.
+# What comes before a relayed message's own words: the line, and the tag, of a message from another
+# session (the courier's, upstream's way, with the tag; the channel's, posted into the inbox, without
+# it), or the tag of a channel event.
 RELAY_WRAPPER = re.compile(
-    r"^\s*(?:Another Claude session sent a message:\s*)?<(?:cross-session-message|channel)\b[^>]*>"
+    r"^\s*(?:Another Claude session sent a message:\s*(?:<cross-session-message\b[^>]*>)?|<channel\b[^>]*>)"
 )
 # Said when a result leaves part of the reply unread: the relay told the owner a reply it had only
 # part of (seen live, 2026-11-12).
@@ -1455,10 +1468,12 @@ def _asked_at(turns: list[dict[str, Any]], probe: str) -> dict[str, Any] | None:
 
 def _mid_work(asked: dict[str, Any] | None, was_busy: bool) -> bool:
     """Whether our message reached a busy session mid-work, so its first words after it answer it.
-    Claude Code queues a channel event to a busy session until its turn ends (none of 336 seen
-    on 2026-11-14 landed mid-turn): its first words then are the next turn's, often progress."""
+    Claude Code queued a channel event to a busy session until its turn ends (none of 336 seen
+    on 2026-11-14 landed mid-turn): its first words then are the next turn's, often progress. A
+    message the channel posts into the inbox reaches a busy session at its next tool call, as no
+    turn of its own, and becomes one only when the turn ended first, so the same holds for it."""
     # RULE: a message queued to the end of a turn is not answered mid-work
-    return was_busy and asked is not None and asked.get("origin") != "channel"
+    return was_busy and asked is not None and asked.get("origin") != "channel" and not by_relay(asked)
 
 
 def _settled(

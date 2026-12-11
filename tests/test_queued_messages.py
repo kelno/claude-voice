@@ -87,6 +87,16 @@ def courier(text):
     }
 
 
+def inbox(text):
+    """A message the channel posted into the session's inbox, once it starts a turn (ADR-CV-110)."""
+    return {
+        "type": "user",
+        "isMeta": True,
+        "origin": {"kind": "peer", "from": "unknown"},
+        "message": {"role": "user", "content": f"Another Claude session sent a message:\n{text}"},
+    }
+
+
 def busy_on_the_owners_turn(tmp_path, world):  # noqa: F811
     root, live = world
     desk = Desk(live, str(root / "billing"))
@@ -99,7 +109,7 @@ def busy_on_the_owners_turn(tmp_path, world):  # noqa: F811
     return desk, log
 
 
-@pytest.mark.parametrize("landed", [channel, courier])
+@pytest.mark.parametrize("landed", [channel, courier, inbox])
 async def test_a_follow_waits_for_its_own_message_to_land(tmp_path, world, landed):  # noqa: F811
     desk, log = busy_on_the_owners_turn(tmp_path, world)
     hub = Hub(log)
@@ -119,7 +129,8 @@ async def test_a_follow_waits_for_its_own_message_to_land(tmp_path, world, lande
     assert read["reply"] == "In billing." and read["reply_final"] is True
 
 
-async def test_a_message_queued_to_the_end_of_a_turn_is_not_answered_mid_work(tmp_path, world):  # noqa: F811
+@pytest.mark.parametrize("landed", [channel, inbox])
+async def test_a_message_queued_to_the_end_of_a_turn_is_not_answered_mid_work(tmp_path, world, landed):  # noqa: F811
     desk, log = busy_on_the_owners_turn(tmp_path, world)
     hub = Hub(log)
 
@@ -127,7 +138,7 @@ async def test_a_message_queued_to_the_end_of_a_turn_is_not_answered_mid_work(tm
         await hub.took.wait()
         await asyncio.sleep(0.02)
         log.add(said("Tests fixed."))  # the owner's turn ends
-        log.add(channel(hub.handed[0]))  # the question, queued until then
+        log.add(landed(hub.handed[0]))  # the question, queued until then
         await asyncio.sleep(0.05)
         log.add(said("Let me look at the folders."))  # a progress line
         await asyncio.sleep(0.1)

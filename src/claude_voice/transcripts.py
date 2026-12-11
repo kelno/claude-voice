@@ -58,8 +58,9 @@ def recent_turns(messages: Iterable[Any], limit: int | None = 10, origins: bool 
 
     With `origins`, a user turn also says where it came from, as Claude Code records it: "human"
     for one typed into the session, "peer" for a message from another session (the relay's own
-    among them), "channel" for a channel's event (`source` names the channel; RELAY_CHANNEL is the
-    bridge's own), "task-notification" for a background task's completion note, None if unrecorded.
+    among them, which the bridge's channel posts into the session's inbox), "channel" for a channel's
+    event (`source` names the channel; RELAY_CHANNEL is the bridge's own), "task-notification" for
+    a background task's completion note, None if unrecorded.
     """
     turns: list[dict[str, Any]] = []
     pending_tools: list[str] = []
