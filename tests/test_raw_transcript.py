@@ -380,3 +380,18 @@ def test_a_peer_message_says_who_sent_it():
     sent = {"type": "user", "isMeta": True, "origin": {"kind": "peer", "from": "uds:p"}, "message": {"content": "y"}}
     leant = [transcripts._lean(json.dumps(e).encode()) for e in (posted, sent)]
     assert [t["source"] for t in recent_turns(leant, origins=True)] == ["unknown", "uds:p"]
+
+
+def test_a_transcript_that_cant_be_read_counts_as_not_queued_yet(tmp_path, monkeypatch):
+    # The message is already in by then, so an error here must not reach the sender as a failed
+    # send, which they would repeat; the bridge looks again until its limit (ADR-CV-110).
+    transcript_of(tmp_path, enqueued("hello"))
+    path = transcripts.transcript_path("q", "/w", tmp_path)
+
+    def locked(*args, **kwargs):
+        raise PermissionError("locked by another process")
+
+    monkeypatch.setattr(type(path), "open", locked)
+    assert transcripts.queued_since(path, 0, "hello") is False
+    monkeypatch.setattr(type(path), "stat", locked)
+    assert transcripts.transcript_end(path) == 0

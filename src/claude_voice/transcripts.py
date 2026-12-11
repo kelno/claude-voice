@@ -443,6 +443,9 @@ def transcript_end(path: Path) -> int:
         return path.stat().st_size
     except FileNotFoundError:
         return 0
+    except OSError as exc:
+        log.warning("couldn't measure transcript %s, searched from its start: %s", path, exc)
+        return 0
 
 
 def queued_since(path: Path, since: int, text: str) -> bool:
@@ -456,11 +459,12 @@ def queued_since(path: Path, since: int, text: str) -> bool:
         text: The message, exactly as posted.
 
     Returns:
-        True once its whole line is written.
+        True once its whole line is written; False until then, and while the transcript can't be
+        read, since the message is already sent and the caller looks again.
     """
-    if transcript_end(path) < since:
-        since = 0
     try:
+        if path.stat().st_size < since:
+            since = 0
         with path.open("rb") as f:
             f.seek(since)
             for raw in f:
@@ -473,6 +477,9 @@ def queued_since(path: Path, since: int, text: str) -> bool:
                     if entry.get("operation") == "enqueue" and entry.get("content") == text:
                         return True
     except FileNotFoundError:
+        return False
+    except OSError as exc:
+        log.warning("couldn't read transcript %s for a queued message: %s", path, exc)
         return False
     return False
 

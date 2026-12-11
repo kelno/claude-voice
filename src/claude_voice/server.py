@@ -473,8 +473,10 @@ RELAYED_STUB_CHARS = 80
 CHANNEL_CONNECT_SECONDS = 15.0
 CHANNEL_CONNECT_POLL_SECONDS = 0.25
 # How long a message the channel posted has to show as queued in its session's transcript, which
-# Claude Code writes the moment the message reaches the inbox, and how often the bridge looks.
-QUEUED_SECONDS = 5.0
+# Claude Code writes the moment the message reaches the inbox, and how often the bridge looks. The
+# slowest of 1020 channel hand-overs on the owner's PC took 2.4 s (the review of 2026-12-11), and a
+# longer limit costs nothing when the message arrives, while a miss tells the sender it didn't.
+QUEUED_SECONDS = 15.0
 QUEUED_POLL_SECONDS = 0.1
 # Said when Claude Code never queued a message the channel posted: the inbox's line is from Claude
 # Code's debug log, so a change on its side drops every message, with no fallback (ADR-CV-110).
