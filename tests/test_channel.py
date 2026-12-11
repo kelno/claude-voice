@@ -193,3 +193,44 @@ def test_a_channel_that_reaches_itself_drops_the_connection_and_tries_again(monk
     monkeypatch.setattr(channel.socket, "create_connection", lambda address, timeout: Itself())
     with pytest.raises(OSError):
         channel.connect_once(link, post=lambda text: None, pid=1)
+
+
+def test_a_post_to_a_missing_inbox_fails_and_makes_no_file(tmp_path):
+    # Opened for writing only, never created: a path that isn't the inbox gets nothing written to it.
+    where = tmp_path / "no-inbox"
+    with pytest.raises(OSError):
+        channel.post("hi", {"CLAUDE_CODE_MESSAGING_SOCKET": str(where), "CLAUDE_CODE_MESSAGING_TOKEN": "tok"})
+    assert not where.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a named pipe's instances are a Windows matter")
+def test_a_busy_inbox_is_tried_again_for_a_moment(monkeypatch, tmp_path):
+    # Every instance of a named pipe can be taken at once, when several processes write to one
+    # session's inbox; Claude Code's own clients wait and try again, and so does the channel.
+    target = tmp_path / "inbox"
+    target.touch()
+    real_open, tries = channel.os.open, []
+
+    def busy_then_free(path, flags, *rest):
+        tries.append(path)
+        if len(tries) < 3:
+            raise OSError(None, "All pipe instances are busy", None, channel.PIPE_BUSY)
+        return real_open(str(target), flags)
+
+    monkeypatch.setattr(channel.os, "open", busy_then_free)
+    channel.post("hi", {"CLAUDE_CODE_MESSAGING_SOCKET": "the-inbox", "CLAUDE_CODE_MESSAGING_TOKEN": "tok"})
+    assert len(tries) == 3
+    assert [json.loads(line)["type"] for line in target.read_bytes().splitlines()] == ["auth", "user"]
+
+
+def test_every_byte_of_a_line_is_written_even_when_a_write_falls_short():
+    out, sizes = bytearray(), []
+
+    def write(data):
+        n = min(len(data), 7)
+        sizes.append(n)
+        out.extend(bytes(data[:n]))
+        return n
+
+    channel.write_all(write, b"0123456789abcdefghij")
+    assert bytes(out) == b"0123456789abcdefghij" and sizes == [7, 7, 6]

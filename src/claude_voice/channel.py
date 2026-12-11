@@ -19,6 +19,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,10 @@ PAUSE = 2.0  # seconds between tries while the bridge is away
 # Where Claude Code gives its child processes the session's inbox and the token that admits them.
 SOCKET_VAR = "CLAUDE_CODE_MESSAGING_SOCKET"
 TOKEN_VAR = "CLAUDE_CODE_MESSAGING_TOKEN"
+# Windows' error when every instance of a named pipe is taken; Claude Code's own clients wait and retry.
+PIPE_BUSY = 231
+BUSY_SECONDS = 2.0  # how long a busy inbox is tried again
+BUSY_PAUSE = 0.05
 NO_INBOX = (
     f"This session's channel has no inbox to post to ({SOCKET_VAR} or {TOKEN_VAR} missing from its "
     "environment), so Claude Code may have changed how it runs channels. Tell the owner, who can still reach "
@@ -85,13 +90,38 @@ def inbox_lines(token: str, text: str) -> list[bytes]:
     return [json.dumps(auth).encode() + b"\n", json.dumps(message).encode() + b"\n"]
 
 
+def write_all(write: Callable[[memoryview], int], data: bytes) -> None:
+    """Write all of `data` with `write`, which may write less than it was given."""
+    view = memoryview(data)
+    while view:
+        view = view[write(view) :]
+
+
+def _open_pipe(where: str) -> int:
+    """Open the named pipe at `where` for writing, waiting a moment while all its instances are busy.
+
+    Opened without O_CREAT, so a path that isn't the pipe gets no file made there."""
+    deadline = time.monotonic() + BUSY_SECONDS
+    while True:
+        try:
+            return os.open(where, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+        except OSError as exc:
+            # RULE: a busy inbox is tried again for a moment
+            if getattr(exc, "winerror", None) != PIPE_BUSY or time.monotonic() >= deadline:
+                raise
+            time.sleep(BUSY_PAUSE)
+
+
 def _send(where: str, lines: list[bytes]) -> None:
     """Write `lines` to the inbox at `where`, one write each, as tested against Claude Code."""
     if sys.platform == "win32":
         # A named pipe, written and never read: a read left waiting on it blocks its close.
-        with open(where, "wb", buffering=0) as pipe:
+        pipe = _open_pipe(where)
+        try:
             for line in lines:
-                pipe.write(line)
+                write_all(lambda chunk: os.write(pipe, chunk), line)
+        finally:
+            os.close(pipe)
     else:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.connect(where)

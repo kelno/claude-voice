@@ -1,0 +1,5 @@
+[[rule]]
+name = "a busy inbox is tried again for a moment"
+file = "src/claude_voice/channel.py"
+find = 'if getattr\(exc, "winerror", None\) != PIPE_BUSY or time\.monotonic\(\) >= deadline:$'
+replace = 'if True:'
