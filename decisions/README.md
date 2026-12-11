@@ -63,6 +63,7 @@ decision nobody writes down.
 | [ADR-CV-107](ADR-CV-107-an-idle-session-is-parked-rather-than-stopped.md) | An idle session with Remote Control is parked for Claude Code to close, so it stays in the app's list | Accepted, as a trial |
 | [ADR-CV-108](ADR-CV-108-the-bridge-handles-every-session-not-only-those-it-started.md) | The bridge handles every session, not only those it started | Accepted |
 | [ADR-CV-109](ADR-CV-109-a-call-not-yet-in-its-transcript-gets-a-receipt.md) | A call not yet in its session's transcript gets a receipt, and its retry is told apart by it | Accepted |
+| [ADR-CV-110](ADR-CV-110-the-channel-posts-each-message-into-the-sessions-inbox.md) | The channel posts each message into its session's inbox, with no fallback, and a break is said on every send | Accepted |
 
 What is deliberately left undone, and what would make each worth doing, is
 [`deferred.md`](deferred.md). A thing left undone with no trigger is a thing
