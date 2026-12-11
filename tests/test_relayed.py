@@ -32,7 +32,7 @@ def test_the_note_says_who_sees_what_and_where_to_answer():
     assert "relay" in note
     assert "owner" in note and "sees only" in note
     assert "self-contained" in note
-    assert "inbox" in note and "reply text" in note
+    assert "can't receive a SendMessage" in note and "reply text" in note
     # Only a quote is approval, and the passkey for what a quote can't settle (owner, 2026-11-15).
     assert "Only the owner's quoted words are their approval" in note and "account or ideas" in note
     assert "confirm_ask" in note
@@ -102,7 +102,7 @@ async def test_a_message_from_a_claude_code_session_says_to_answer_it_by_direct_
     assert by_planner.startswith("Go.\n\n[Sent through the claude-voice bridge by planner,")
     assert 'SendMessage to "planner"' in by_planner and "confirm_ask" in by_planner
     assert "inbox" not in by_planner and RELAYED_MESSAGE_NOTE not in by_planner
-    # The claude.ai relay has no inbox: its note is unchanged.
+    # The claude.ai relay can't receive a SendMessage: its note is unchanged.
     assert by_voice == f"And you?\n\n{RELAYED_MESSAGE_NOTE}"
 
 

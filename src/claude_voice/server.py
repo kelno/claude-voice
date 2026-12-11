@@ -152,7 +152,8 @@ def relayed_note(sender: str, answer: str) -> str:
 
 
 RELAYED_MESSAGE_NOTE = relayed_note(
-    "the relay, a voice assistant or session", "It has no inbox, so answer in your reply text, self-contained."
+    "the relay, a voice assistant or session",
+    "It can't receive a SendMessage, so answer in your reply text, self-contained.",
 )
 ANSWER_BY_MESSAGE = (
     'Answer by SendMessage to "{name}", self-contained, because a direct message wakes it, while your '
@@ -475,11 +476,12 @@ QUEUED_SECONDS = 5.0
 QUEUED_POLL_SECONDS = 0.1
 # Said when Claude Code never queued a message the channel posted: the inbox's line is from Claude
 # Code's debug log, so a change on its side drops every message, with no fallback (ADR-CV-110).
-# DRAFT, to be worded by the shaman.
+# Claude Code queues a message the moment it reaches the inbox, even mid-tool-call, so only a break
+# trips this.
 NOT_QUEUED = (
-    "'{name}' didn't get the message: its channel posted it into the session's inbox, but Claude Code didn't"
-    " take it in. The bridge's delivery is probably broken, for every session, since Claude Code may have"
-    " changed its inbox, so tell the owner; reach the session through Remote Control meanwhile."
+    "'{name}' didn't get the message. Its channel posted it into the session's inbox, but Claude Code didn't"
+    " take it in. Delivery through the bridge is probably broken for every session, since Claude Code may"
+    " have changed its inbox, so tell the owner, who can still reach the session through Remote Control."
 )
 # Said when a session has no channel: only the sessions the bridge starts or resumes have one.
 NO_CHANNEL = (

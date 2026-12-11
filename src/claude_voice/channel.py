@@ -31,8 +31,9 @@ PAUSE = 2.0  # seconds between tries while the bridge is away
 SOCKET_VAR = "CLAUDE_CODE_MESSAGING_SOCKET"
 TOKEN_VAR = "CLAUDE_CODE_MESSAGING_TOKEN"
 NO_INBOX = (
-    f"this session's channel has no inbox to post to ({SOCKET_VAR} or {TOKEN_VAR} missing from its "
-    "environment), so Claude Code may have changed how it runs channels"
+    f"This session's channel has no inbox to post to ({SOCKET_VAR} or {TOKEN_VAR} missing from its "
+    "environment), so Claude Code may have changed how it runs channels. Tell the owner, who can still reach "
+    "the session through Remote Control."
 )
 
 Message = dict[str, Any]
