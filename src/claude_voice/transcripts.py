@@ -430,6 +430,51 @@ def doing_line(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> 
     return ""
 
 
+def transcript_path(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> Path:
+    """Where Claude Code keeps the transcript of session `session_id`, started in folder `cwd`."""
+    return projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
+
+
+def transcript_end(path: Path) -> int:
+    """How far the transcript at `path` goes, in bytes: 0 while it isn't written yet."""
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def queued_since(path: Path, since: int, text: str) -> bool:
+    """Whether Claude Code queued the message `text` for its session past byte `since` of the
+    transcript at `path`, as it does the moment a message reaches the session's inbox, busy or idle.
+
+    Args:
+        path: The session's transcript.
+        since: Where it ended before the message was sent; searched from its start when it has
+            since been rewritten shorter.
+        text: The message, exactly as posted.
+
+    Returns:
+        True once its whole line is written.
+    """
+    if transcript_end(path) < since:
+        since = 0
+    try:
+        with path.open("rb") as f:
+            f.seek(since)
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    return False  # still being written
+                if b'"queue-operation"' not in raw:
+                    continue  # most lines, read without parsing
+                with contextlib.suppress(ValueError, AttributeError):
+                    entry = json.loads(raw)
+                    if entry.get("operation") == "enqueue" and entry.get("content") == text:
+                        return True
+    except FileNotFoundError:
+        return False
+    return False
+
+
 def read_raw_transcript(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> list[Any]:
     """A session's turns, read from Claude Code's transcript file itself.
 
@@ -438,7 +483,7 @@ def read_raw_transcript(session_id: str, cwd: str, projects_dir: Path = PROJECTS
     voice's questions, so they are kept here. Other meta entries and helper
     agents' lines are left out.
     """
-    path = projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
+    path = transcript_path(session_id, cwd, projects_dir)
     try:
         size = path.stat().st_size
     except OSError:

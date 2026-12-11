@@ -457,6 +457,18 @@ RELAYED_STUB_CHARS = 80
 # start or a resume, and how often it looks.
 CHANNEL_CONNECT_SECONDS = 15.0
 CHANNEL_CONNECT_POLL_SECONDS = 0.25
+# How long a message the channel posted has to show as queued in its session's transcript, which
+# Claude Code writes the moment the message reaches the inbox, and how often the bridge looks.
+QUEUED_SECONDS = 5.0
+QUEUED_POLL_SECONDS = 0.1
+# Said when Claude Code never queued a message the channel posted: the inbox's line is from Claude
+# Code's debug log, so a change on its side drops every message, with no fallback (ADR-CV-110).
+# DRAFT, to be worded by the shaman.
+NOT_QUEUED = (
+    "'{name}' didn't get the message: its channel posted it into the session's inbox, but Claude Code didn't"
+    " take it in. The bridge's delivery is probably broken, for every session, since Claude Code may have"
+    " changed its inbox, so tell the owner; reach the session through Remote Control meanwhile."
+)
 # Said when a session has no channel: only the sessions the bridge starts or resumes have one.
 NO_CHANNEL = (
     "'{name}' has no relay channel, so the bridge can't write into it. Only sessions the bridge"
@@ -5203,7 +5215,26 @@ def build_server(
         if under_way.now(sid, target):
             return {"delivered": False, "detail": compactions.NOT_SENT.format(name=target.get("name")), "path": None}
         with messaging.to(sid):
-            return await deliver_into(target, text)
+            path = transcripts.transcript_path(sid, str(target.get("cwd") or ""), projects_dir)
+            before = await asyncio.to_thread(transcripts.transcript_end, path)
+            out = await deliver_into(target, text)
+            # The channel's word only says the line was written: Claude Code drops a line it no longer
+            # takes without a word, so the transcript says whether the message went in (ADR-CV-110).
+            # RULE: a message Claude Code never queued is reported not delivered
+            if out.get("delivered") and out.get("path") == "channel" and not await queued(path, before, text):
+                log.error("message to %s never queued in its transcript: delivery may be broken", target.get("name"))
+                return {**out, "delivered": False, "detail": NOT_QUEUED.format(name=target.get("name"))}
+            return out
+
+    async def queued(path: Path, before: int, text: str) -> bool:
+        """Whether Claude Code queued `text` in the transcript at `path` past `before`, within QUEUED_SECONDS."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + QUEUED_SECONDS
+        while not await asyncio.to_thread(transcripts.queued_since, path, before, text):
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(QUEUED_POLL_SECONDS)
+        return True
 
     async def deliver_into(target: dict[str, Any], text: str) -> dict[str, Any]:
         """Write `text` into a running session through its channel, and no other way: the courier,
@@ -5286,9 +5317,10 @@ def build_server(
         return out, expected
 
     async def undelivered(out: dict[str, Any]) -> ToolError:
-        """The error for a message that didn't reach its session: without a channel, why; otherwise
-        what went wrong, with what Claude Code's sign-in has to do with it."""
-        if out.get("path") is None and channels is not None:
+        """The error for a message that didn't reach its session: through the channel or without
+        one, why; from the courier, a model session, what went wrong, with what Claude Code's
+        sign-in has to do with it. Posting into an inbox needs no sign-in."""
+        if out.get("path") != "courier" and channels is not None:
             return ToolError(str(out.get("detail")))
         return ToolError(await asyncio.to_thread(signed_in.undelivered, out.get("detail") or "unknown reason"))
 

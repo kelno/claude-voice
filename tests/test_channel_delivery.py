@@ -24,12 +24,15 @@ PID = os.getpid()
 
 
 class Hub:
-    """Stands in for the channel hub: connected sessions, and what each was handed."""
+    """Stands in for the channel hub: connected sessions, and what each was handed. With `queues`,
+    a message it calls delivered is queued in the session's transcript, as Claude Code does on
+    receipt (queuing, below)."""
 
-    def __init__(self, answer):
+    def __init__(self, answer, queues=True):
         self.answer = answer  # what deliver returns: a result, or None for "no channel"
         self.handed = []
         self.started = self.stopped = False
+        self.queues = queues
 
     async def start(self):
         self.started = True
@@ -43,6 +46,25 @@ class Hub:
 
     def status(self):
         return {"listening": True, "connected": 1}
+
+
+def queuing(hub, world):
+    """`hub`, whose deliveries Claude Code queues in the session's transcript, with the line it
+    writes when a message reaches the session's inbox, unless the hub's `queues` is off."""
+    tmp_path, root, _ = world
+    handed = hub.deliver
+
+    async def deliver(session, text):
+        out = await handed(session, text)
+        if getattr(hub, "queues", True) and (out or {}).get("delivered"):
+            path = transcripts.transcript_path(session, str(root / "billing"), tmp_path / "projects")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "queue-operation", "operation": "enqueue", "content": text}) + "\n")
+        return out
+
+    hub.deliver = deliver
+    return hub
 
 
 class Courier:
@@ -76,7 +98,7 @@ def bridge(world, hub, courier):
         conversations=lambda directory=None, limit=None: [],
         live_dir=live,
         deliver=courier,
-        channels=hub,
+        channels=queuing(hub, world) if hub is not None else None,
         read_transcript=lambda sid, directory: [],
         poll_seconds=0.01,
         projects_dir=tmp_path / "projects",
@@ -156,6 +178,22 @@ async def test_a_message_the_channel_took_but_never_confirmed_is_not_sent_again_
         result = await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
     assert result.is_error and "did not confirm" in result.content[0].text
     assert courier.carried == []
+
+
+async def test_a_message_claude_code_never_queued_is_reported_not_delivered(world, monkeypatch, caplog):
+    # The channel's line into the inbox is from Claude Code's debug log, and a line it no longer
+    # takes is dropped without a word; with no fallback, the sender hears it on each send (ADR-CV-110).
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "QUEUED_SECONDS", 0.2)
+    hub, courier = Hub({"delivered": True, "detail": "", "path": "channel"}, queues=False), Courier()
+    async with Client(bridge(world, hub, courier)) as c:
+        result = await c.call_tool("message_active_session", {"session": "billing", "message": "hello"})
+    assert result.is_error and courier.carried == []
+    said = result.content[0].text
+    assert "billing" in said and "inbox" in said
+    assert "sign-in" not in said.lower()  # nothing to do with Claude Code's sign-in
+    assert any(r.levelname == "ERROR" and "never queued" in r.getMessage() for r in caplog.records)
 
 
 async def test_asking_a_session_goes_through_its_channel_too(world):
@@ -268,7 +306,7 @@ def lost_channel_bridge(
         conversations=lambda directory=None, limit=None: [],
         live_dir=live,
         deliver=Courier(),
-        channels=hub,
+        channels=queuing(hub, world) if hub is not None else None,
         read_transcript=lambda sid, directory: [],
         poll_seconds=0.01,
         projects_dir=tmp_path / "projects",

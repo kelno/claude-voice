@@ -336,3 +336,33 @@ def test_a_session_waiting_on_a_permission_prompt_has_no_open_question(tmp_path)
     transcript_of(tmp_path, asks("q1", {"question": "Open?"}))
     assert transcripts.open_question("q", "/w", tmp_path, waiting_for="input needed") is not None
     assert transcripts.open_question("q", "/w", tmp_path, waiting_for="permission prompt") is None
+
+
+def enqueued(text, operation="enqueue"):
+    return json.dumps({"type": "queue-operation", "operation": operation, "timestamp": "t", "content": text})
+
+
+def test_a_message_claude_code_queued_is_found_only_past_where_the_transcript_ended(tmp_path):
+    # Claude Code writes this line the moment a message reaches the session's inbox, busy or idle
+    # (seen 2026-12-11), so it says the message went in (ADR-CV-110).
+    path = transcripts.transcript_path("q", "/w", tmp_path)
+    assert path == tmp_path / project_key_for_directory("/w") / "q.jsonl"
+    assert transcripts.transcript_end(path) == 0  # not written yet
+    transcript_of(tmp_path, enqueued("hello"))
+    before = transcripts.transcript_end(path)
+    assert transcripts.queued_since(path, 0, "hello")
+    assert not transcripts.queued_since(path, before, "hello")  # an earlier one doesn't count
+    with path.open("a", encoding="utf-8") as f:
+        f.write(enqueued("hello", "remove") + "\n" + enqueued("hello there") + "\n" + enqueued("hello")[:20])
+    assert not transcripts.queued_since(path, before, "hello")  # another text, or a line half written
+    with path.open("a", encoding="utf-8") as f:
+        f.write(enqueued("hello")[20:] + "\n")
+    assert transcripts.queued_since(path, before, "hello")
+
+
+def test_a_transcript_rewritten_shorter_is_searched_from_its_start(tmp_path):
+    transcript_of(tmp_path, enqueued("a much longer earlier message"), enqueued("x"))
+    path = transcripts.transcript_path("q", "/w", tmp_path)
+    before = transcripts.transcript_end(path)
+    transcript_of(tmp_path, enqueued("hi"))
+    assert transcripts.queued_since(path, before, "hi")
