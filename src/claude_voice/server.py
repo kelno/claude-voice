@@ -2551,8 +2551,8 @@ def build_server(
 
     def turn_ends(d: dict[str, Any], asked_at: int) -> set[int]:
         """The session's messages that end a turn, before its question at `asked_at`: those a user
-        turn follows, and the one just before the question, since Claude Code holds a message to a
-        busy session until its turn ends."""
+        turn follows, and the one just before the question, since a question that reached a busy
+        session as its turn ended starts the next turn."""
         turns = numbered_turns(d)
         return {
             t["index"]

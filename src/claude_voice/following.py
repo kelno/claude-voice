@@ -72,8 +72,9 @@ def follow_state(turns: list[dict[str, Any]], mark: dict[str, Any], state: str) 
     ended, not read yet), "read" (read: following it is over), "waiting" (paused on a permission
     prompt, mid-turn) or "working"; and its latest message since the relay's, if any. Notes in the
     mark once the reply is seen to have ended."""
-    # Claude Code queues a message to a busy session until its turn ends: what comes before
-    # the relay's own message is the end of that turn, not a reply to it.
+    # A message to a busy session reaches it at its next tool call, as no turn of its own, or, when
+    # the turn ends first, starts the next one: what comes before it then is the end of that turn,
+    # not a reply to it.
     # RULE: a follow waits for its own message to land
     landed = own_message(turns, mark)
     start = mark["sent"] if landed is None else landed
