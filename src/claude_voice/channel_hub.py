@@ -153,7 +153,10 @@ class ChannelHub:
         return self._link_of(session) is not None
 
     def status(self) -> dict[str, Any]:
-        return {"listening": self._server is not None, "connected": len(self._links)}
+        """Whether the hub listens, how many channels are connected, and how many of them are from
+        before the inbox, whose sessions are restarted at their next message (OUTDATED)."""
+        outdated = sum(1 for link in self._links if not link.posts)
+        return {"listening": self._server is not None, "connected": len(self._links), "outdated": outdated}
 
     async def deliver(self, session: str, text: str) -> dict[str, Any] | None:
         """Hand `text` to the channel of `session`, to post into the session's inbox; None when

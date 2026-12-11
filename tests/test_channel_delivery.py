@@ -579,3 +579,25 @@ async def test_only_a_background_session_is_restarted_for_its_channel(world, mon
     said = result.content[0].text
     assert result.is_error and done == []
     assert "lost its relay channel" in said and "window" in said
+
+
+async def test_an_old_channel_that_connects_during_the_wait_for_it_is_restarted_too(world, monkeypatch):
+    # Right after the bridge restarts, an old channel redials within two seconds: a message sent
+    # then finds no channel, waits, and meets the old one (the second review of 2026-12-11).
+    from claude_voice import channel_hub, server
+
+    class RedialsOld(Hub):
+        async def deliver(self, session, text):
+            self.handed.append((session, text))
+            return None if len(self.handed) == 1 else self.answer
+
+    monkeypatch.setattr(channel_hub, "started_with_channel", lambda pid: True)
+    monkeypatch.setattr(server, "CHANNEL_CONNECT_POLL_SECONDS", 0.01)
+    hub = RedialsOld({"delivered": False, "detail": channel_hub.OUTDATED, "path": "channel", "outdated": True})
+    srv, done = lost_channel_bridge(world, hub)
+    async with Client(srv) as c:
+        out = await asyncio.wait_for(
+            c.call_tool("message_active_session", {"session": "billing", "message": "hello"}), 10
+        )
+    assert done == [("stop", "sid-1"), ("settled", "sid-1"), ("wake", "sid-1")]
+    assert out.structured_content["delivered"] is True

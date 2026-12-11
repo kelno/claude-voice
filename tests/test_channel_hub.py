@@ -129,7 +129,7 @@ async def test_a_session_with_no_channel_is_left_to_the_courier(tmp_path):
     await hub.start()
     try:
         assert await hub.deliver("sess-9", "hello") is None
-        assert hub.status() == {"listening": True, "connected": 0}
+        assert hub.status() == {"listening": True, "connected": 0, "outdated": 0}
     finally:
         await hub.stop()
 
@@ -185,6 +185,7 @@ async def test_a_channel_from_before_the_inbox_is_reported_outdated(tmp_path):
         assert await connected(hub, "sess-1")
         out = await asyncio.wait_for(hub.deliver("sess-1", "hello"), 1)
         assert out == {"delivered": False, "detail": channel_hub.OUTDATED, "path": "channel", "outdated": True}
+        assert hub.status()["outdated"] == 1  # health shows the sessions not moved over yet
         new = await Peer.open(link)  # once restarted, its new channel is the one used
         for _ in range(100):
             if len(hub._links) == 2:
