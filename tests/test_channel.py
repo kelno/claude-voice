@@ -7,10 +7,13 @@ unlike the courier.
 """
 
 import asyncio
+import contextlib
 import json
+import os
 import socket
 import sys
 import threading
+import time
 from multiprocessing import connection
 
 import pytest
@@ -204,23 +207,47 @@ def test_a_post_to_a_missing_inbox_fails_and_makes_no_file(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="a named pipe's instances are a Windows matter")
-def test_a_busy_inbox_is_tried_again_for_a_moment(monkeypatch, tmp_path):
+def test_a_busy_inbox_is_tried_again_for_a_moment(tmp_path):
     # Every instance of a named pipe can be taken at once, when several processes write to one
-    # session's inbox; Claude Code's own clients wait and try again, and so does the channel.
-    target = tmp_path / "inbox"
-    target.touch()
-    real_open, tries = channel.os.open, []
+    # session's inbox; Claude Code's own clients wait and try again, and so does the channel. A real
+    # pipe with one instance, since Windows reports a busy pipe to os.open as an invalid argument,
+    # not as the busy error a hand-made one would carry (the review of 2026-12-11).
+    import _winapi
 
-    def busy_then_free(path, flags, *rest):
-        tries.append(path)
-        if len(tries) < 3:
-            raise OSError(None, "All pipe instances are busy", None, channel.PIPE_BUSY)
-        return real_open(str(target), flags)
+    where = rf"\\.\pipe\claude-voice-busy-{tmp_path.name}"
+    mode = _winapi.PIPE_WAIT  # in bytes, as Windows makes it by default
 
-    monkeypatch.setattr(channel.os, "open", busy_then_free)
-    channel.post("hi", {"CLAUDE_CODE_MESSAGING_SOCKET": "the-inbox", "CLAUDE_CODE_MESSAGING_TOKEN": "tok"})
-    assert len(tries) == 3
-    assert [json.loads(line)["type"] for line in target.read_bytes().splitlines()] == ["auth", "user"]
+    def instance():
+        return _winapi.CreateNamedPipe(where, _winapi.PIPE_ACCESS_INBOUND, mode, 2, 65536, 65536, 0, _winapi.NULL)
+
+    pipes = [instance()]
+    first = os.open(where, os.O_WRONLY)  # takes the one instance there is, so the pipe is busy
+    got = []
+
+    def free_it_later():
+        time.sleep(0.3)
+        pipes.append(instance())  # a second one, free
+        with contextlib.suppress(OSError):  # the post may have connected already
+            _winapi.ConnectNamedPipe(pipes[-1], False)
+        data = b""
+        while data.count(b"\n") < 2:
+            chunk, _ = _winapi.ReadFile(pipes[-1], 65536)
+            data += chunk
+        got.append(data)
+
+    worker = threading.Thread(target=free_it_later, daemon=True)
+    worker.start()
+    try:
+        began = time.monotonic()
+        channel.post("hi", {"CLAUDE_CODE_MESSAGING_SOCKET": where, "CLAUDE_CODE_MESSAGING_TOKEN": "tok"})
+        waited = time.monotonic() - began
+        worker.join(5)
+    finally:
+        os.close(first)
+        for handle in pipes:
+            _winapi.CloseHandle(handle)
+    assert 0.2 < waited < channel.BUSY_SECONDS
+    assert [json.loads(line)["type"] for line in got[0].splitlines()] == ["auth", "user"]
 
 
 def test_every_byte_of_a_line_is_written_even_when_a_write_falls_short():

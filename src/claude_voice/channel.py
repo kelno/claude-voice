@@ -14,6 +14,7 @@ script, with whatever Python the plugin's command finds.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import socket
@@ -34,7 +35,6 @@ TOKEN_VAR = "CLAUDE_CODE_MESSAGING_TOKEN"
 # Windows' error when every instance of a named pipe is taken; Claude Code's own clients wait and retry.
 PIPE_BUSY = 231
 BUSY_SECONDS = 2.0  # how long a busy inbox is tried again
-BUSY_PAUSE = 0.05
 # The reason the bridge puts in brackets in its own sentence to the sender (server.py, NOT_POSTED).
 NO_INBOX = (
     f"{SOCKET_VAR} or {TOKEN_VAR} is missing from the channel's environment, so Claude Code may have changed "
@@ -100,16 +100,24 @@ def write_all(write: Callable[[memoryview], int], data: bytes) -> None:
 def _open_pipe(where: str) -> int:
     """Open the named pipe at `where` for writing, waiting a moment while all its instances are busy.
 
-    Opened without O_CREAT, so a path that isn't the pipe gets no file made there."""
+    Opened without O_CREAT, so a path that isn't the pipe gets no file made there. os.open reports a
+    busy pipe as an invalid argument, with no Windows error code, so Windows' own wait for a free
+    instance, WaitNamedPipe, says which it is: it fails at once for a pipe that isn't there."""
+    import _winapi  # Windows' own module, standard library there
+
     deadline = time.monotonic() + BUSY_SECONDS
     while True:
         try:
             return os.open(where, os.O_WRONLY | getattr(os, "O_BINARY", 0))
         except OSError as exc:
+            left = deadline - time.monotonic()
             # RULE: a busy inbox is tried again for a moment
-            if getattr(exc, "winerror", None) != PIPE_BUSY or time.monotonic() >= deadline:
+            if not (exc.errno == errno.EINVAL or getattr(exc, "winerror", None) == PIPE_BUSY) or left <= 0:
                 raise
-            time.sleep(BUSY_PAUSE)
+            try:
+                _winapi.WaitNamedPipe(where, max(1, int(left * 1000)))
+            except OSError:
+                raise exc from None  # still busy when the time ran out, or not a pipe at all
 
 
 def _send(where: str, lines: list[bytes]) -> None:
