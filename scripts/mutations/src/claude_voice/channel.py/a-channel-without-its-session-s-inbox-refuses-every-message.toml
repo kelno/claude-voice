@@ -1,0 +1,5 @@
+[[rule]]
+name = "a channel without its session's inbox refuses every message"
+file = "src/claude_voice/channel.py"
+find = 'if not where or not token:$'
+replace = 'if False:'

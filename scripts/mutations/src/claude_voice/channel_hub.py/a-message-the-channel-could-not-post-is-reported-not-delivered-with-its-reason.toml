@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message the channel could not post is reported not delivered with its reason"
+file = "src/claude_voice/channel_hub.py"
+find = 'if why is not None:$'
+replace = 'if False:'

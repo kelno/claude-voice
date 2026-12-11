@@ -1,11 +1,12 @@
 """The channel a bridge-started session runs: the relay's messages, carried in with no model between.
 
-Claude Code starts this as an MCP server over stdio, from the plugin in ``plugin/``, and
-it declares the ``claude/channel`` capability (Claude Code's channels, a research
-preview). It connects to the bridge's hub on this computer, says which process it is so
-the hub can tell which session it serves, and turns each message the hub hands it into a
-``notifications/claude/channel`` event, which starts a turn in an idle session. It then
-acknowledges the message, so the bridge knows it reached Claude Code.
+Claude Code starts this as an MCP server over stdio, from the plugin in ``plugin/``. It
+connects to the bridge's hub on this computer, says which process it is so the hub can tell
+which session it serves, and posts each message the hub hands it into its own session's
+cross-session inbox, the one ``SendMessage`` uses. Claude Code takes such a message as
+another session's request, whether the session is busy or idle, where a channel event sent
+mid-turn was set aside as untrusted (ADR-CV-110). It then tells the hub the message went in,
+or why it couldn't.
 
 Standard library only, and no imports from the rest of the package: it runs as a plain
 script, with whatever Python the plugin's command finds.
@@ -18,7 +19,7 @@ import os
 import socket
 import sys
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,13 @@ NAME = "claude-voice"
 VERSION = "0.1.0"
 LINK = Path("~/.local/state/claude-voice/channel.json")  # the hub's port and secret, written at each start
 PAUSE = 2.0  # seconds between tries while the bridge is away
+# Where Claude Code gives its child processes the session's inbox and the token that admits them.
+SOCKET_VAR = "CLAUDE_CODE_MESSAGING_SOCKET"
+TOKEN_VAR = "CLAUDE_CODE_MESSAGING_TOKEN"
+NO_INBOX = (
+    f"this session's channel has no inbox to post to ({SOCKET_VAR} or {TOKEN_VAR} missing from its "
+    "environment), so Claude Code may have changed how it runs channels"
+)
 
 Message = dict[str, Any]
 
@@ -62,17 +70,66 @@ def answer(msg: Message) -> Message | None:
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"no method {method}"}}
 
 
-def event(item: Message) -> Message:
-    """The channel event for one message the hub handed over, its text unchanged."""
-    return {
-        "jsonrpc": "2.0",
-        "method": "notifications/claude/channel",
-        "params": {"content": str(item.get("content", "")), "meta": {"via": "claude-voice bridge"}},
-    }
+class NoInbox(OSError):
+    """This process wasn't given its session's inbox, so it can post nothing."""
 
 
-def carry(lines: Iterable[bytes], write: Callable[[Message], None], ack: Callable[[Any], None]) -> None:
-    """Pass on each message from the hub as an event, and acknowledge it once written."""
+def inbox_lines(token: str, text: str) -> list[bytes]:
+    """The two lines that put `text` in a session's inbox: the token that admits this process,
+    then the message. Claude Code documents the first; the second is from its debug log's recipe,
+    and a line it doesn't know is dropped without a word, which the bridge's check in the
+    session's transcript catches (ADR-CV-110)."""
+    auth = {"type": "auth", "token": token}
+    message = {"type": "user", "message": {"role": "user", "content": text}}
+    return [json.dumps(auth).encode() + b"\n", json.dumps(message).encode() + b"\n"]
+
+
+def _send(where: str, lines: list[bytes]) -> None:
+    """Write `lines` to the inbox at `where`, one write each, as tested against Claude Code."""
+    if sys.platform == "win32":
+        # A named pipe, written and never read: a read left waiting on it blocks its close.
+        with open(where, "wb", buffering=0) as pipe:
+            for line in lines:
+                pipe.write(line)
+    else:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(where)
+            for line in lines:
+                sock.sendall(line)
+
+
+def post(
+    text: str,
+    environ: Mapping[str, str] | None = None,
+    send: Callable[[str, list[bytes]], None] = _send,
+) -> None:
+    """Post `text`, unchanged, into the inbox of the session that started this process.
+
+    Args:
+        text: The message, the bridge's note under it included.
+        environ: Where to find the inbox and its token; this process's environment by default.
+        send: What writes the lines to the inbox.
+
+    Raises:
+        NoInbox: This process wasn't given its session's inbox or token.
+        OSError: Writing to the inbox failed.
+    """
+    environ = os.environ if environ is None else environ
+    where, token = environ.get(SOCKET_VAR), environ.get(TOKEN_VAR)
+    # No other path is tried: a channel without its inbox is the bridge broken, said on every send.
+    # RULE: a channel without its session's inbox refuses every message
+    if not where or not token:
+        raise NoInbox(NO_INBOX)
+    send(where, inbox_lines(token, text))
+
+
+def carry(
+    lines: Iterable[bytes],
+    post: Callable[[str], None],
+    ack: Callable[[Any], None],
+    fail: Callable[[Any, str], None],
+) -> None:
+    """Post each message from the hub into the session's inbox, and tell the hub it went in, or why not."""
     for raw in lines:
         try:
             item = json.loads(raw)
@@ -80,11 +137,15 @@ def carry(lines: Iterable[bytes], write: Callable[[Message], None], ack: Callabl
             continue
         if not isinstance(item, dict) or "id" not in item:
             continue
-        write(event(item))
+        try:
+            post(str(item.get("content", "")))
+        except OSError as exc:
+            fail(item["id"], str(exc) or type(exc).__name__)
+            continue
         ack(item["id"])
 
 
-def connect_once(link: Path, write: Callable[[Message], None], pid: int) -> None:
+def connect_once(link: Path, post: Callable[[str], None], pid: int) -> None:
     """One connection to the hub: say who this is, then carry messages until it ends."""
     info = json.loads(link.expanduser().read_text(encoding="utf-8"))
     with socket.create_connection(("127.0.0.1", int(info["port"])), timeout=5) as sock:
@@ -102,38 +163,37 @@ def connect_once(link: Path, write: Callable[[Message], None], pid: int) -> None
             stream.flush()
 
         send({"secret": info["secret"], "pid": pid})
-        carry(stream, write, lambda i: send({"ack": i}))
+        carry(stream, post, lambda i: send({"ack": i}), lambda i, why: send({"fail": i, "why": why}))
 
 
 def bridge_loop(
-    write: Callable[[Message], None],
+    post: Callable[[str], None],
     ready: threading.Event,
     link: Path = LINK,
     pid: int | None = None,
     stop: threading.Event | None = None,
     pause: float = PAUSE,
 ) -> None:
-    """Stay connected to the hub, through bridge restarts, once Claude Code is ready for events."""
+    """Stay connected to the hub, through bridge restarts, once Claude Code has started the session."""
     stop = stop or threading.Event()
     ready.wait()
     while not stop.is_set():
         try:
-            connect_once(link, write, pid if pid is not None else os.getpid())
+            connect_once(link, post, pid if pid is not None else os.getpid())
         except (OSError, ValueError, KeyError, TypeError):
             pass
         stop.wait(pause)
 
 
 def main() -> None:
-    """Serve Claude Code on stdin and stdout, and carry the hub's messages in."""
-    out, lock, ready = sys.stdout.buffer, threading.Lock(), threading.Event()
+    """Serve Claude Code on stdin and stdout, and post the hub's messages into the session's inbox."""
+    out, ready = sys.stdout.buffer, threading.Event()
 
     def write(msg: Message) -> None:
-        with lock:
-            out.write(json.dumps(msg).encode() + b"\n")
-            out.flush()
+        out.write(json.dumps(msg).encode() + b"\n")
+        out.flush()
 
-    threading.Thread(target=bridge_loop, args=(write, ready), daemon=True).start()
+    threading.Thread(target=bridge_loop, args=(post, ready), daemon=True).start()
     for raw in sys.stdin.buffer:
         try:
             msg = json.loads(raw)

@@ -1,14 +1,17 @@
 """The channel: a small MCP server each bridge-started session runs, carrying the relay's messages in.
 
-Claude Code starts it as a subprocess and talks MCP over its stdin and stdout. It declares
-the ``claude/channel`` capability and turns each message the bridge hands it into a
-``notifications/claude/channel`` event, which starts a turn in an idle session. No model
-sits in between, unlike the courier.
+Claude Code starts it as a subprocess and talks MCP over its stdin and stdout. It posts each
+message the bridge hands it into its own session's cross-session inbox, where Claude Code
+takes it as another session's request, busy or idle (ADR-CV-110). No model sits in between,
+unlike the courier.
 """
 
 import asyncio
 import json
+import socket
+import sys
 import threading
+from multiprocessing import connection
 
 import pytest
 
@@ -49,33 +52,100 @@ def test_the_channel_answers_pings_and_offers_no_tools():
     assert channel.answer({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
 
-def test_a_relayed_message_becomes_one_channel_event_with_its_text_unchanged():
-    out = channel.event({"id": 7, "content": "Hello\n\nsecond line"})
-    assert out == {
-        "jsonrpc": "2.0",
-        "method": "notifications/claude/channel",
-        "params": {"content": "Hello\n\nsecond line", "meta": {"via": "claude-voice bridge"}},
-    }
+INBOX = {"CLAUDE_CODE_MESSAGING_SOCKET": "the-inbox", "CLAUDE_CODE_MESSAGING_TOKEN": "tok"}
 
 
-def test_each_message_is_acknowledged_only_after_its_event_is_written():
+def test_a_relayed_message_is_posted_into_the_sessions_inbox_with_its_text_unchanged():
+    sent = []
+    channel.post("Hello\n\nsecond line", INBOX, send=lambda where, lines: sent.append((where, lines)))
+    [(where, lines)] = sent
+    assert where == "the-inbox"
+    assert [json.loads(line) for line in lines] == [
+        {"type": "auth", "token": "tok"},
+        {"type": "user", "message": {"role": "user", "content": "Hello\n\nsecond line"}},
+    ]
+    assert all(line.endswith(b"\n") and line.count(b"\n") == 1 for line in lines)
+
+
+def test_a_channel_without_its_session_s_inbox_refuses_every_message():
+    # Claude Code gives a channel its session's inbox without promising to; without it, every
+    # message fails at once and says why, with no other path (ADR-CV-110).
+    sent = []
+    for environ in ({}, {"CLAUDE_CODE_MESSAGING_SOCKET": "the-inbox"}, {"CLAUDE_CODE_MESSAGING_TOKEN": "tok"}):
+        with pytest.raises(channel.NoInbox, match="CLAUDE_CODE_MESSAGING_SOCKET"):
+            channel.post("hello", environ, send=lambda where, lines: sent.append(lines))
+    assert sent == []
+
+
+def test_a_post_reaches_the_inbox_over_the_platforms_own_transport(tmp_path):
+    # A named pipe on Windows, a Unix socket elsewhere, as Claude Code's inbox is.
+    got: list[bytes] = []
+    if sys.platform == "win32":
+        where = rf"\\.\pipe\claude-voice-test-{tmp_path.name}"
+        listener = connection.Listener(where, family="AF_PIPE")
+
+        def serve():
+            with listener.accept() as conn:
+                got.extend([conn.recv_bytes(), conn.recv_bytes()])
+
+        close = listener.close
+    else:
+        where = str(tmp_path / "inbox.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(where)
+        server.listen(1)
+
+        def serve():
+            conn, _ = server.accept()
+            with conn, conn.makefile("rb") as stream:
+                got.extend(stream)
+
+        close = server.close
+
+    worker = threading.Thread(target=serve, daemon=True)  # a failed post leaves it waiting
+    worker.start()
+    try:
+        channel.post("hi", {"CLAUDE_CODE_MESSAGING_SOCKET": where, "CLAUDE_CODE_MESSAGING_TOKEN": "tok"})
+        worker.join(5)
+    finally:
+        close()
+    assert [json.loads(line)["type"] for line in got] == ["auth", "user"]
+
+
+def test_each_message_is_acknowledged_only_after_it_is_posted():
     order = []
     lines = [json.dumps({"id": 1, "content": "one"}).encode() + b"\n", b"\n", b"not json\n"]
     channel.carry(
-        lines, write=lambda m: order.append(("event", m["params"]["content"])), ack=lambda i: order.append(("ack", i))
+        lines,
+        post=lambda text: order.append(("posted", text)),
+        ack=lambda i: order.append(("ack", i)),
+        fail=lambda i, why: order.append(("fail", i)),
     )
-    assert order == [("event", "one"), ("ack", 1)]
+    assert order == [("posted", "one"), ("ack", 1)]
+
+
+def test_a_message_that_cannot_be_posted_is_reported_with_why_and_the_next_still_goes():
+    out = []
+
+    def post(text):
+        if text == "one":
+            raise OSError("the pipe is gone")
+        out.append(("posted", text))
+
+    lines = [json.dumps({"id": i, "content": c}).encode() + b"\n" for i, c in ((1, "one"), (2, "two"))]
+    channel.carry(lines, post=post, ack=lambda i: out.append(("ack", i)), fail=lambda i, why: out.append((i, why)))
+    assert out == [(1, "the pipe is gone"), ("posted", "two"), ("ack", 2)]
 
 
 async def test_a_message_reaches_the_session_through_the_bridges_hub(tmp_path):
     link = tmp_path / "channel.json"
     hub = ChannelHub(link, session_of=lambda pid: "sess-1" if pid == 4242 else None)
     await hub.start()
-    events, stop = [], threading.Event()
+    posted, stop = [], threading.Event()
     ready = threading.Event()
     ready.set()
     worker = threading.Thread(
-        target=channel.bridge_loop, args=(events.append, ready, link, 4242), kwargs={"stop": stop, "pause": 0.05}
+        target=channel.bridge_loop, args=(posted.append, ready, link, 4242), kwargs={"stop": stop, "pause": 0.05}
     )
     worker.start()
     try:
@@ -89,7 +159,7 @@ async def test_a_message_reaches_the_session_through_the_bridges_hub(tmp_path):
         await hub.stop()
         await asyncio.to_thread(worker.join, 5)
     assert out["delivered"] is True and out["path"] == "channel"
-    assert [e["params"]["content"] for e in events] == ["Hi from the relay"]
+    assert posted == ["Hi from the relay"]
 
 
 def test_a_channel_that_reaches_itself_drops_the_connection_and_tries_again(monkeypatch, tmp_path):
@@ -122,4 +192,4 @@ def test_a_channel_that_reaches_itself_drops_the_connection_and_tries_again(monk
 
     monkeypatch.setattr(channel.socket, "create_connection", lambda address, timeout: Itself())
     with pytest.raises(OSError):
-        channel.connect_once(link, write=lambda m: None, pid=1)
+        channel.connect_once(link, post=lambda text: None, pid=1)

@@ -74,7 +74,8 @@ class _Link:
     def __init__(self, pid: int, writer: asyncio.StreamWriter) -> None:
         self.pid = pid
         self.writer = writer
-        self.waiting: dict[int, asyncio.Future[None]] = {}
+        # Each message's outcome: None once posted, or why the channel couldn't post it.
+        self.waiting: dict[int, asyncio.Future[str | None]] = {}
 
 
 class ChannelHub:
@@ -125,10 +126,12 @@ class ChannelHub:
         self._links.append(link)
         try:
             while line := await reader.readline():
-                with contextlib.suppress(ValueError, TypeError, AttributeError):
-                    done = link.waiting.get(int(json.loads(line)["ack"]))
+                with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
+                    word = json.loads(line)
+                    failed = "fail" in word
+                    done = link.waiting.get(int(word["fail" if failed else "ack"]))
                     if done is not None and not done.done():
-                        done.set_result(None)
+                        done.set_result(str(word.get("why") or "no reason given") if failed else None)
         except (OSError, KeyError):
             pass
         finally:
@@ -145,22 +148,25 @@ class ChannelHub:
         return {"listening": self._server is not None, "connected": len(self._links)}
 
     async def deliver(self, session: str, text: str) -> dict[str, Any] | None:
-        """Hand `text` to the channel of `session`; None when that session has no channel.
+        """Hand `text` to the channel of `session`, to post into the session's inbox; None when
+        that session has no channel.
 
         A message written to a channel that then never confirms it is reported as not
-        delivered, and not sent again any other way: it may already be in the session.
+        delivered, and not sent again any other way: it may already be in the session. One the
+        channel couldn't post is reported with the channel's reason, and not sent any other way
+        either (ADR-CV-110).
         """
         link = self._link_of(session)
         if link is None:
             return None
         self._next += 1
         mid = self._next
-        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        done: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
         link.waiting[mid] = done
         try:
             link.writer.write(json.dumps({"id": mid, "content": text}).encode() + b"\n")
             await link.writer.drain()
-            await asyncio.wait_for(done, self.ack_seconds)
+            why = await asyncio.wait_for(done, self.ack_seconds)
         except (TimeoutError, OSError):
             return {
                 "delivered": False,
@@ -169,4 +175,8 @@ class ChannelHub:
             }
         finally:
             link.waiting.pop(mid, None)
+        # RULE: a message the channel could not post is reported not delivered with its reason
+        if why is not None:
+            log.error("channel of %s could not post a message: %s", session, why)
+            return {"delivered": False, "detail": why, "path": "channel"}
         return {"delivered": True, "detail": "", "path": "channel"}

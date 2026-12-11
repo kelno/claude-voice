@@ -104,6 +104,24 @@ async def test_a_message_the_channel_took_but_never_confirmed_is_reported_and_no
         await hub.stop()
 
 
+async def test_a_message_the_channel_could_not_post_is_reported_not_delivered_with_its_reason(tmp_path):
+    # No fallback (ADR-CV-110): a channel that can't post into its session's inbox says why, and the
+    # sender hears it at once rather than after the wait for a confirmation.
+    link = tmp_path / "channel.json"
+    hub = ChannelHub(link, session_of=lambda pid: "sess-1", ack_seconds=5)
+    await hub.start()
+    try:
+        peer = await Peer.open(link)
+        assert await connected(hub, "sess-1")
+        sending = asyncio.create_task(hub.deliver("sess-1", "hello"))
+        item = await peer.take()
+        await peer.send({"fail": item["id"], "why": "no inbox in this channel's environment"})
+        out = await asyncio.wait_for(sending, 1)
+        assert out == {"delivered": False, "detail": "no inbox in this channel's environment", "path": "channel"}
+    finally:
+        await hub.stop()
+
+
 async def test_a_session_with_no_channel_is_left_to_the_courier(tmp_path):
     hub = ChannelHub(tmp_path / "channel.json", session_of=lambda pid: None)
     await hub.start()
