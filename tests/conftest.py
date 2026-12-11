@@ -70,6 +70,7 @@ PYTHON = tuple({Path(p).resolve() for p in (sys.base_prefix, sys.base_exec_prefi
 OWNERS_IN_CHECKOUT = {CHECKOUT / ".claude" / "settings.local.json", CHECKOUT / ".claude" / "org.toml"}
 OWNERS_IN_CHECKOUT |= {CHECKOUT / "CLAUDE.local.md"}
 WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+PIPES = ("\\\\.\\pipe\\", "//./pipe/")  # where Windows names its named pipes
 #: For each change, where among its audit arguments each written path is, and the folder handle a
 #: relative path is read against (shutil.rmtree removes by name inside an open folder). A link's
 #: source is not written, only where it is made; a database file is made without an open event.
@@ -102,6 +103,10 @@ def _owners(target: object, folder: object = None) -> Path | None:
     `folder` is the open folder a relative path is read against, when the call named one."""
     if not isinstance(target, (str, bytes, os.PathLike)):
         return None  # a file descriptor: its path was checked when it was opened
+    # A Windows named pipe is no file of the owner's, and resolving its path below would connect to
+    # it, taking the one instance its server had waiting, so the test's own open then fails.
+    if os.fsdecode(target).startswith(PIPES):
+        return None
     try:
         path = Path(os.fsdecode(target)).expanduser()
         if isinstance(folder, int) and folder >= 0 and not path.is_absolute():
