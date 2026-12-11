@@ -35,11 +35,10 @@ TOKEN_VAR = "CLAUDE_CODE_MESSAGING_TOKEN"
 PIPE_BUSY = 231
 BUSY_SECONDS = 2.0  # how long a busy inbox is tried again
 BUSY_PAUSE = 0.05
-# The reason the bridge puts in its own sentence to the sender (server.py, NOT_POSTED). DRAFT, to be
-# worded by the shaman.
+# The reason the bridge puts in brackets in its own sentence to the sender (server.py, NOT_POSTED).
 NO_INBOX = (
-    f"it has no inbox to post to, since {SOCKET_VAR} or {TOKEN_VAR} is missing from its environment, so "
-    "Claude Code may have changed how it runs channels"
+    f"{SOCKET_VAR} or {TOKEN_VAR} is missing from the channel's environment, so Claude Code may have changed "
+    "how it runs channels"
 )
 
 Message = dict[str, Any]

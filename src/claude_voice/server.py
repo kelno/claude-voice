@@ -488,11 +488,12 @@ NOT_QUEUED = (
     " have changed its inbox, so tell the owner, who can still reach the session through Remote Control."
 )
 # Said when the channel couldn't post a message, around its own reason, which names neither the
-# session nor what to do (the review of 2026-12-11). DRAFT, to be worded by the shaman.
+# session nor what to do (the review of 2026-12-11). The reason sits in brackets, so a raw error
+# reads as a detail of a whole sentence.
 NOT_POSTED = (
-    "'{name}' didn't get the message, because its relay channel couldn't post it into the session's inbox:"
-    " {why}. Delivery through the bridge is probably broken for this session, so tell the owner, who can"
-    " still reach the session through Remote Control."
+    "'{name}' didn't get the message. Its relay channel couldn't post it into the session's inbox ({why})."
+    " Delivery through the bridge is probably broken for this session, so tell the owner, who can still"
+    " reach the session through Remote Control."
 )
 NOT_POSTED_WHY_CHARS = 300  # the channel's reason is whatever its process sent
 # Said when a session has no channel: only the sessions the bridge starts or resumes have one.
