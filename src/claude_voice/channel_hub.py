@@ -84,6 +84,19 @@ class _Link:
         self.waiting: dict[int, asyncio.Future[str | None]] = {}
 
 
+def _settle(link: _Link, line: bytes) -> None:
+    """Settle the message a channel's line answers for: `{"ack": id}` once posted, or
+    `{"fail": id, "why": ...}` when the channel couldn't post it. A line that isn't one of
+    those, or answers for no message still waiting, settles nothing; the message it may
+    concern then times out as unconfirmed."""
+    with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
+        word = json.loads(line)
+        failed = "fail" in word
+        done = link.waiting.get(int(word["fail" if failed else "ack"]))
+        if done is not None and not done.done():
+            done.set_result(str(word.get("why") or "no reason given") if failed else None)
+
+
 class ChannelHub:
     def __init__(
         self,
@@ -132,13 +145,8 @@ class ChannelHub:
         self._links.append(link)
         try:
             while line := await reader.readline():
-                with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
-                    word = json.loads(line)
-                    failed = "fail" in word
-                    done = link.waiting.get(int(word["fail" if failed else "ack"]))
-                    if done is not None and not done.done():
-                        done.set_result(str(word.get("why") or "no reason given") if failed else None)
-        except (OSError, KeyError):
+                _settle(link, line)
+        except OSError:
             pass
         finally:
             self._links.remove(link)
