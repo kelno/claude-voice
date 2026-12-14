@@ -38,6 +38,7 @@ def _bridge(tmp_path):
         oauth=oauth,
         conversations=lambda **k: [],
         live_dir=tmp_path,
+        switched_off=frozenset(),  # the fork switches the approver off; these test upstream's code
     )
     return server, oauth
 

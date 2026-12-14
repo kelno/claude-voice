@@ -18,8 +18,11 @@ pytestmark = [
     pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux"),
 ]
 
-SLEEP = os.path.realpath(shutil.which("sleep") or "/bin/sleep")
-SH = os.path.realpath(shutil.which("sh") or "/bin/sh")
+# Started by their names on the PATH, not resolved: on NixOS `sleep` is a link to coreutils' one program for
+# every command, which picks the command by the name it is started under, so resolved it ran as `coreutils 30`
+# and ended at once. The pane's check resolves both sides itself.
+SLEEP = shutil.which("sleep") or "/bin/sleep"
+SH = shutil.which("sh") or "/bin/sh"
 
 
 def _cmdline(pid: int) -> list[str]:
