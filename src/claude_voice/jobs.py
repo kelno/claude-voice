@@ -20,17 +20,10 @@ from pathlib import Path
 from typing import Any
 
 from . import procs, transcripts
+from .claude_binary import claude_cli
 from .transcripts import clean_env
 
 log = logging.getLogger("claude_voice")
-
-
-def claude_cli() -> str:
-    """The Claude Code program the fork runs: the one installed for the owner, found where a
-    service's PATH may not reach (procs.find), else the one bundled with the Agent SDK."""
-    import claude_agent_sdk
-
-    return procs.find("claude") or str(Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude")
 
 
 # Claude Code keeps one record per background session here, as <short id>/state.json.

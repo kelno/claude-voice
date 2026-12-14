@@ -39,6 +39,7 @@ from claude_agent_sdk import (
 )
 
 from . import channel_hub, held_folder, lineage, procs, window_settings
+from .claude_binary import claude_cli
 
 MESSAGING_TOOLS = frozenset({"ListAgents", "SendMessage", "ToolSearch"})
 # Claude Code accepts any model name at start and only refuses it at the first message, with
@@ -816,6 +817,7 @@ class Courier:
             allowed_tools=[],
             max_turns=6,
             settings=json.dumps({"disableClaudeAiConnectors": True}),
+            cli_path=claude_cli(),
             system_prompt=COURIER_PROMPT,
             extra_args={"name": self.name},
         )
@@ -981,6 +983,7 @@ async def summarize(text: str, question: str | None, language: str | None = None
             setting_sources=[],
             max_turns=1,
             settings=json.dumps({"disableClaudeAiConnectors": True}),
+            cli_path=claude_cli(),
             system_prompt=DIGEST_PROMPT,
         )
         async with ClaudeSDKClient(opts) as client:
@@ -1027,6 +1030,7 @@ class SideReader:
             tools=[],
             setting_sources=[],
             settings=json.dumps({"disableClaudeAiConnectors": True}),
+            cli_path=claude_cli(),
             system_prompt=SIDE_PROMPT,
         )
         client = self.client_factory(opts)
@@ -1222,10 +1226,7 @@ async def start_background(
     sessions like any other session. Returns what Claude Code printed in the background.
     """
 
-    import claude_agent_sdk
-
-    bundled = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
-    cli = procs.find("claude") or str(bundled)
+    cli = claude_cli()
     shell = login_shell() if terminal else None
     command = background_command(
         cli,
@@ -1330,10 +1331,7 @@ def stop_window(pid: int) -> None:
 async def stop_background(session_id: str) -> None:
     """Stop a background session, as `claude stop <id>` does from a terminal."""
 
-    import claude_agent_sdk
-
-    bundled = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
-    cli = procs.find("claude") or str(bundled)
+    cli = claude_cli()
     # `claude stop` takes the background job's short id, which `claude agents` maps to the session.
     listing = await asyncio.create_subprocess_exec(
         cli, "agents", "--json", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE

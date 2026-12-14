@@ -28,6 +28,8 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
+from .claude_binary import claude_cli
+
 # Tools that only read. Everything else is refused, including commands, which could read
 # as well as write and can't be told apart.
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "NotebookRead", "ToolSearch"})
@@ -82,6 +84,7 @@ def fork_options(session_id: str, cwd: str) -> ClaudeAgentOptions:
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[refuse_changes])]},
         can_use_tool=_only_reading,
         settings=json.dumps({"disableClaudeAiConnectors": True}),
+        cli_path=claude_cli(),
     )
 
 

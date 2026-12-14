@@ -50,10 +50,9 @@ SIGN_IN = (
 
 def claude_code_login() -> tuple[bool, str]:
     """Whether the Claude Code the bridge runs is signed in, asked of Claude Code itself."""
-    import claude_agent_sdk
+    from .claude_binary import claude_cli
 
-    bundled = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
-    cli = str(bundled) if bundled.exists() else procs.find("claude")
+    cli = claude_cli()
     if not cli:
         return False, "Claude Code was not found"
     try:
