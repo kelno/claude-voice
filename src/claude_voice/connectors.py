@@ -20,8 +20,9 @@ import contextlib
 import json
 import logging
 import os
+import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,7 +32,19 @@ from .transcripts import project_key_for_directory
 
 log = logging.getLogger(__name__)
 
-CACHE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path("~/AppData/Local").expanduser()) / "claude-cli-nodejs" / "Cache"
+
+def cache_dir(platform: str, environ: Mapping[str, str], home: Path) -> Path:
+    """Where Claude Code keeps its MCP servers' logs on this system: its cache folder, as the
+    env-paths library lays one out for "claude-cli" (hence the "-nodejs" ending)."""
+    name = "claude-cli-nodejs"
+    if platform == "win32":
+        return Path(environ.get("LOCALAPPDATA") or home / "AppData" / "Local") / name / "Cache"
+    if platform == "darwin":
+        return home / "Library" / "Caches" / name
+    return Path(environ.get("XDG_CACHE_HOME") or home / ".cache") / name
+
+
+CACHE_DIR = cache_dir(sys.platform, os.environ, Path.home())
 CONNECTOR = "mcp-logs-claude-ai-"  # the log folders of claude.ai connectors
 LOAD_SECONDS = 90  # how long a start's connectors may take to show up in its logs
 EARLY_SECONDS = 5  # a process logs its servers a moment after it starts

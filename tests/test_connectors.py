@@ -8,14 +8,17 @@ had one for the channel plugin and none for a claude.ai connector.
 """
 
 import json
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 from claude_voice import connectors
 from claude_voice.transcripts import project_key_for_directory
 
 SID = "252eb71d-d82d-4a4b-9212-8ba291e1e692"
 OTHER = "11111111-2222-3333-4444-555555555555"
-CWD = "D:\\sync\\SyncAll\\Obsidian"
+# A folder as this computer writes it, since Claude Code names its log folders after it.
+CWD = "D:\\sync\\SyncAll\\Obsidian" if sys.platform == "win32" else "/home/owner/sync/SyncAll/Obsidian"
 WAKE = "2026-11-13T13-02-04-843Z"  # the respawn after the wake: the channel plugin only
 EARLIER = "2026-11-13T00-21-29-715Z"  # a start the night before, with every connector
 
@@ -85,7 +88,7 @@ def test_a_session_that_moved_into_a_worktree_is_judged_by_the_folder_it_started
     # Claude Code kept its logs under the repository's folder.
     full_start(tmp_path, EARLIER)
     log(tmp_path, "plugin-relay-channel-claude-voice", WAKE)
-    moved = dict(row(WAKE), cwd=CWD + "\\.claude\\worktrees\\compact")
+    moved = dict(row(WAKE), cwd=str(Path(CWD) / ".claude" / "worktrees" / "compact"))
     assert connectors.missing(tmp_path, moved, now=at(WAKE) + 120) is True
 
 
@@ -275,3 +278,13 @@ async def test_a_restart_refused_while_the_session_is_compacted_is_not_counted_a
     refusing[0] = False
     await mender.step()  # still without them, and not told its restart failed: it is tried now
     assert world.restarted == [SID] and world.sent == []
+
+
+def test_claude_codes_logs_are_looked_for_where_it_keeps_them_on_each_system(tmp_path):
+    # Windows keeps them under the local app data; Linux and macOS under the user's cache folder,
+    # where the bridge looked for nothing until 2026-12-14, so no session was ever found missing.
+    win = connectors.cache_dir("win32", {"LOCALAPPDATA": str(tmp_path / "Local")}, tmp_path)
+    assert win == tmp_path / "Local" / "claude-cli-nodejs" / "Cache"
+    assert connectors.cache_dir("linux", {}, tmp_path) == tmp_path / ".cache" / "claude-cli-nodejs"
+    xdg = connectors.cache_dir("linux", {"XDG_CACHE_HOME": str(tmp_path / "xdg")}, tmp_path)
+    assert xdg == tmp_path / "xdg" / "claude-cli-nodejs"
