@@ -115,7 +115,8 @@ def _open_pipe(where: str) -> int:
             if not (exc.errno == errno.EINVAL or getattr(exc, "winerror", None) == PIPE_BUSY) or left <= 0:
                 raise
             try:
-                _winapi.WaitNamedPipe(where, max(1, int(left * 1000)))
+                # Typeshed gives _winapi this function only when checking for Windows.
+                _winapi.WaitNamedPipe(where, max(1, int(left * 1000)))  # type: ignore[attr-defined,unused-ignore]
             except OSError:
                 raise exc from None  # still busy when the time ran out, or not a pipe at all
 
