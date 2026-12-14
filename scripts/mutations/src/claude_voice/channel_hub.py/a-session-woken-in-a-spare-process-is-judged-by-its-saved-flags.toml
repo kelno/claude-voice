@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session woken in a spare process is judged by its saved flags"
+file = "src/claude_voice/channel_hub.py"
+find = 'return started_with_channel\(pid\) or f"plugin:\{CHANNEL_PLUGIN\}" in \(saved_flags\(session\) or \[\]\)'
+replace = 'return started_with_channel(pid)'

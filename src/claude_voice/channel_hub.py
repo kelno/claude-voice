@@ -56,21 +56,33 @@ def started_with_channel(pid: int, cmdline: Callable[[int], list[str] | None] = 
     return any(arg == f"plugin:{CHANNEL_PLUGIN}" for arg in cmdline(pid) or [])
 
 
+def channel_expected(pid: int, session: str, saved_flags: Callable[[str], list[str] | None]) -> bool:
+    """Whether session `session`, in Claude Code process `pid`, runs the relay channel: started with
+    it on its command line, or with it in the flags its job record saved (`saved_flags`).
+
+    Claude Code's daemon wakes a background session in a process it started ahead of time
+    ("claude bg-spare"), whose command line holds none of the session's own flags: they reach it
+    later, from the job record. Judged by its command line alone, every session woken that way
+    was refused its channel (seen 2026-12-14)."""
+    # RULE: a session woken in a spare process is judged by its saved flags
+    return started_with_channel(pid) or f"plugin:{CHANNEL_PLUGIN}" in (saved_flags(session) or [])
+
+
 def ancestor_session(
     pid: int,
     live: Callable[[], list[dict[str, Any]]],
     parents: Callable[[int], list[int] | None] = _parents,
-    accepts: Callable[[int], bool] = lambda pid: True,
+    accepts: Callable[[int, str], bool] = lambda pid, session: True,
 ) -> str | None:
     """The session whose Claude Code process is the nearest parent of process `pid`, if any,
-    and if `accepts` takes that process."""
+    and if `accepts` takes that process and its session."""
     chain = parents(pid)
     if not chain:
         return None
     by_pid = {int(d["pid"]): str(d["sessionId"]) for d in live() if "pid" in d and "sessionId" in d}
     found = next((p for p in chain if p in by_pid), None)
     # RULE: a channel whose session was started without channels is passed over
-    return by_pid[found] if found is not None and accepts(found) else None
+    return by_pid[found] if found is not None and accepts(found, by_pid[found]) else None
 
 
 class _Link:

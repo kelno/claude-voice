@@ -251,6 +251,14 @@ def _relay_enabled_at(flags: list[Any]) -> int | None:
     return at if isinstance(enabled, dict) and enabled.get(transcripts.CHANNEL_PLUGIN) is True else None
 
 
+def saved_flags(session_id: str, jobs_dir: Path = JOBS_DIR) -> list[str] | None:
+    """The flags Claude Code saved for a background session in its job record, which it is woken
+    with; None when the session has no record."""
+    found = _job_record(session_id, jobs_dir)
+    flags = found[1].get("respawnFlags") if found else None
+    return [str(f) for f in flags] if isinstance(flags, list) else None
+
+
 def _job_record(session_id: str, jobs_dir: Path) -> tuple[Path, dict[str, Any]] | None:
     for path in jobs_dir.glob("*/state.json"):
         try:

@@ -109,7 +109,7 @@ from . import (
 )
 from . import beads as beads_store  # the module; fleet_recap's parameter is named beads
 from . import compacting as compactions  # the module; the sessions waiting to be compacted are `compacting`
-from .channel_hub import ChannelHub, ancestor_session, started_with_channel
+from .channel_hub import ChannelHub, ancestor_session, channel_expected
 from .metrics import METRICS
 from .oauth import ACCESS_TTL, MIN_ACCESS_TTL, SCOPE, OAuthProvider, PublicClientMetadata
 from .presence import Presence
@@ -5340,7 +5340,7 @@ def build_server(
         sid, pid = str(target.get("sessionId")), int(target.get("pid") or 0)
         # RULE: a session with a connected channel gets the message through it, not the courier
         out = await channels.deliver(sid, text)
-        expected = out is None and bool(pid) and channel_hub.started_with_channel(pid)
+        expected = out is None and bool(pid) and channel_hub.channel_expected(pid, sid, jobs.saved_flags)
         # RULE: a session started with the channel is waited for until it connects
         if expected:
             for _ in range(int(CHANNEL_CONNECT_SECONDS / CHANNEL_CONNECT_POLL_SECONDS)):
@@ -6709,7 +6709,9 @@ def serve_forever(cfg: Config) -> None:
         channels=ChannelHub(
             channel.LINK,
             session_of=lambda pid: ancestor_session(
-                pid, lambda: events.read_live(LIVE_DIR), accepts=started_with_channel
+                pid,
+                lambda: events.read_live(LIVE_DIR),
+                accepts=lambda pid, session: channel_expected(pid, session, jobs.saved_flags),
             ),
         ),
         activity_file=config.STATE_DIR.expanduser() / activity.FILE,

@@ -167,7 +167,7 @@ def test_a_channel_whose_session_was_started_without_channels_is_passed_over():
     parents = {300: [100, 1]}
     live = [{"pid": 100, "sessionId": "sess-1"}]
     flags = {100: ["claude.exe", "--session-id", "x"]}
-    started_with = lambda pid: channel_hub.started_with_channel(pid, cmdline=flags.get)  # noqa: E731
+    started_with = lambda pid, session: channel_hub.started_with_channel(pid, cmdline=flags.get)  # noqa: E731
     assert ancestor_session(300, lambda: live, parents=parents.get, accepts=started_with) is None
     flags[100] = ["claude.exe", "--channels", "plugin:relay-channel@claude-voice", "--settings", "{}"]
     assert ancestor_session(300, lambda: live, parents=parents.get, accepts=started_with) == "sess-1"
@@ -198,3 +198,18 @@ async def test_a_channel_from_before_the_inbox_is_reported_outdated(tmp_path):
         await old.close()
     finally:
         await hub.stop()
+
+
+def test_a_session_woken_in_a_spare_process_is_judged_by_its_saved_flags(monkeypatch):
+    # Claude Code's daemon wakes a background session in a process it started ahead of time
+    # ("claude bg-spare"), whose command line holds none of the session's flags: they reach it
+    # later, from its job record. Its channel works, so the hub takes it (seen 2026-12-14).
+    monkeypatch.setattr(channel_hub, "started_with_channel", lambda pid: False)
+    parents = {300: [100, 1]}
+    live = [{"pid": 100, "sessionId": "sess-1"}]
+    saved = {"sess-1": ["--remote-control", "--channels", "plugin:relay-channel@claude-voice"]}
+    expected = lambda pid, session: channel_hub.channel_expected(pid, session, saved.get)  # noqa: E731
+    assert ancestor_session(300, lambda: live, parents=parents.get, accepts=expected) == "sess-1"
+    saved["sess-1"] = ["--remote-control"]
+    assert ancestor_session(300, lambda: live, parents=parents.get, accepts=expected) is None
+    assert channel_hub.channel_expected(100, "no-record", saved.get) is False

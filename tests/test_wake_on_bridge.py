@@ -337,3 +337,9 @@ async def test_a_session_woken_at_the_bridge_s_start_keeps_the_model_it_last_ran
         await asyncio.sleep(0.3)  # Windows closes an ended process's pipes a moment later
         await c.list_tools()
     assert saved(record)[-4:] == ["--effort", "high", "--model", "fable"]
+
+
+def test_a_sessions_saved_flags_are_read_from_its_job_record(tmp_path):
+    job(tmp_path, VIPER)
+    assert jobs.saved_flags(SID, tmp_path / "jobs") == VIPER
+    assert jobs.saved_flags("someone-else", tmp_path / "jobs") is None
