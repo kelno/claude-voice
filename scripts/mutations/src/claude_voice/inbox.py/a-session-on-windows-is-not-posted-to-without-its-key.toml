@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session on windows is not posted to without its key"
+file = "src/claude_voice/inbox.py"
+find = 'if self\.platform == "win32":$'
+replace = 'if False:'

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, 2026-12-11, by the owner of the kelno/claude-voice fork, after two rounds of tests; proposed the same day by the session investigating ledger F377. It changes how every message the bridge sends reaches a running session, and it rests on a line format Claude Code doesn't document.
+Accepted, 2026-12-11, by the owner of the kelno/claude-voice fork, after two rounds of tests; since 2026-12-14 the bridge posts into the inbox itself, and the channel is gone (ADR-CV-111), while the line, the check in the transcript and the rule of no fallback stand. It was proposed the same day by the session investigating ledger F377. It changes how every message the bridge sends reaches a running session, and it rests on a line format Claude Code doesn't document.
 
 ## Context
 
@@ -42,5 +42,5 @@ The channel posts each message the hub hands it into its own session's inbox, wi
 
 ## Related
 
-- `docs/channel.md`; `src/claude_voice/channel.py`, `channel_hub.py`.
+- `docs/inbox.md`; the channel's own files went with ADR-CV-111.
 - Ledger F377 and Q209.

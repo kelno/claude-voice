@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message is posted into the session's inbox as one user line with no token"
+file = "src/claude_voice/inbox.py"
+find = 'sock\.sendall\(message_line\(text\)\)$'
+replace = 'pass'

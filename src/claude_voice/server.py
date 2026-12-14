@@ -49,9 +49,6 @@ from . import (
     approver_token,
     boxed,
     calllog,
-    channel,
-    channel_hub,
-    channel_lost,
     config,
     confirm,
     confirm_page,
@@ -109,7 +106,7 @@ from . import (
 )
 from . import beads as beads_store  # the module; fleet_recap's parameter is named beads
 from . import compacting as compactions  # the module; the sessions waiting to be compacted are `compacting`
-from .channel_hub import ChannelHub, ancestor_session, channel_expected
+from . import inbox as inboxes  # the module; build_server's parameter is named inbox
 from .metrics import METRICS
 from .oauth import ACCESS_TTL, MIN_ACCESS_TTL, SCOPE, OAuthProvider, PublicClientMetadata
 from .presence import Presence
@@ -122,7 +119,7 @@ MIN_TOKEN_CHARS = 32
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 COURIER_PREFIX = "claude-voice-msg-"
 # The note under every message relayed into a running session, the one home of what a receiving
-# session needs about it (channel.py says none of it, on purpose): who sent it, that the owner sees
+# session needs about it: who sent it, that the owner sees
 # only what the sender passes on, how to answer, and what authority it carries. Paid on every
 # message, so kept to what the session can't know otherwise (owner, 2026-11-15).
 # One text, two variants by sender, maintained together: the claude.ai relay, which has no inbox,
@@ -338,16 +335,17 @@ SPEAKERS = {"peer": "Another session", "channel": "A channel", "task-notificatio
 
 
 def by_relay(turn: dict[str, Any]) -> bool:
-    """Whether a message in a session came through the bridge: from the relay channel, or posted by
-    it into the session's inbox (ADR-CV-110). Claude Code marks such a post as from another session,
-    as it does a session's SendMessage, but with no address, since the channel is one of the
-    session's own processes. The bridge's note doesn't tell them apart: a session forwarding a
-    relayed message quotes it, and the bridge's own notices carry none."""
+    """Whether a message in a session came through the bridge: posted by it into the session's inbox
+    (ADR-CV-111), or, in a conversation from before, an event of the relay channel it once used.
+    Claude Code marks such a post as from another session, as it does a session's SendMessage, but
+    with no address, since the bridge is no session (seen 2026-12-14). The bridge's note doesn't tell
+    them apart: a session forwarding a relayed message quotes it, and the bridge's own notices carry
+    none."""
     if turn.get("origin") == "channel":
         # RULE: only the relay channel counts as another relay
         relay = turn.get("source") == transcripts.RELAY_CHANNEL
         return relay
-    # RULE: a message the channel posted into the inbox counts as another relay
+    # RULE: a message the bridge posted into the inbox counts as another relay
     return turn.get("origin") == "peer" and turn.get("source") == "unknown"
 
 
@@ -468,43 +466,33 @@ EARLIER_CUT = (
 # reply (seen live, 2026-11-12).
 RELAYED_STUB = "[relayed message] "
 RELAYED_STUB_CHARS = 80
-# How long a message waits for the channel of a session started with it to connect, right after a
-# start or a resume, and how often it looks.
-CHANNEL_CONNECT_SECONDS = 15.0
-CHANNEL_CONNECT_POLL_SECONDS = 0.25
-# How long a message the channel posted has to show as queued in its session's transcript, which
+# How long a message the bridge posted has to show as queued in its session's transcript, which
 # Claude Code writes the moment the message reaches the inbox, and how often the bridge looks. The
 # slowest of 1020 channel hand-overs on the owner's PC took 2.4 s (the review of 2026-12-11), and a
 # longer limit costs nothing when the message arrives, while a miss tells the sender it didn't.
 QUEUED_SECONDS = 15.0
 QUEUED_POLL_SECONDS = 0.1
-# Said when Claude Code never queued a message the channel posted: the inbox's line is from Claude
+# Said when Claude Code never queued a message the bridge posted: the inbox's line is from Claude
 # Code's debug log, so a change on its side drops every message, with no fallback (ADR-CV-110).
 # Claude Code queues a message the moment it reaches the inbox, even mid-tool-call, so only a break
 # trips this.
 NOT_QUEUED = (
-    "'{name}' didn't get the message. Its channel posted it into the session's inbox, but Claude Code didn't"
+    "'{name}' didn't get the message. The bridge posted it into the session's inbox, but Claude Code didn't"
     " take it in. Delivery through the bridge is probably broken for every session, since Claude Code may"
     " have changed its inbox, so tell the owner, who can still reach the session through Remote Control."
 )
-# Said when the channel couldn't post a message, around its own reason, which names neither the
+# Said when the bridge couldn't post a message, around the reason, which names neither the
 # session nor what to do (the review of 2026-12-11). The reason sits in brackets, so a raw error
 # reads as a detail of a whole sentence.
 NOT_POSTED = (
-    "'{name}' didn't get the message. Its relay channel couldn't post it into the session's inbox ({why})."
+    "'{name}' didn't get the message. The bridge couldn't post it into the session's inbox ({why})."
     " Delivery through the bridge is probably broken for this session, so tell the owner, who can still"
     " reach the session through Remote Control."
 )
-NOT_POSTED_WHY_CHARS = 300  # the channel's reason is whatever its process sent
-# Said when a session has no channel: only the sessions the bridge starts or resumes have one.
-NO_CHANNEL = (
-    "'{name}' has no relay channel, so the bridge can't write into it. Only sessions the bridge"
-    " starts or resumes have one, while a session the owner opened themselves, in the desktop app or a"
-    " terminal, is theirs to type to."
-)
+NOT_POSTED_WHY_CHARS = 300  # the reason may hold a raw system error
 # What comes before a relayed message's own words: the line, and the tag, of a message from another
-# session (the courier's, upstream's way, with the tag; the channel's, posted into the inbox, without
-# it), or the tag of a channel event.
+# session (the courier's, upstream's way, with the tag; one posted into the inbox, by the bridge or by
+# the relay channel it once used, without it), or the tag of a channel event from before ADR-CV-110.
 RELAY_WRAPPER = re.compile(
     r"^\s*(?:Another Claude session sent a message:\s*(?:<cross-session-message\b[^>]*>)?|<channel\b[^>]*>)"
 )
@@ -653,9 +641,8 @@ Sessions
   since the bridge tells it to, so don't resume it or nudge it. A "project" the owner names is
   a folder to the bridge, while claude.ai Projects, the chat workspaces, are
   out of its reach. A session the bridge started can start one itself with
-  the bridge's tools. Only sessions the bridge starts or resumes take your
-  messages. One the owner opened themselves, in the desktop app or a
-  terminal, is theirs to type to, so never ask one to do anything. A desktop
+  the bridge's tools. Every running session takes your messages, whoever
+  started it: the bridge, the owner in a terminal or agent view. A desktop
   app session left idle a few minutes is copied to the bridge under a new id,
   with its history (copied_to on the original names the copy), so give work
   to the copy. A session the owner archives in the Claude app is stopped by
@@ -1356,8 +1343,8 @@ CARRY_ON_UNCOMPACTED = (
 )
 # How long the bridge looks for the woken session to be running again before it gives up telling it.
 RESUMED_SECONDS = 60.0
-# How often it tries to tell it, and how long it waits between tries: a send that fails on a lost
-# channel restarts the session, and the relay is told to send again in a minute (channel_lost.STILL_LOST).
+# How often it tries to tell it, and how long it waits between tries: a session whose inbox isn't up
+# a moment after its wake may be ready a little later.
 CARRY_ON_TRIES = 2
 CARRY_ON_RETRY_SECONDS = 30.0
 # How long a compaction waits for Claude Code to stop the session. A stop once took about two
@@ -1485,7 +1472,7 @@ def _mid_work(asked: dict[str, Any] | None, was_busy: bool) -> bool:
     """Whether our message reached a busy session mid-work, so its first words after it answer it.
     Claude Code queued a channel event to a busy session until its turn ends (none of 336 seen
     on 2026-11-14 landed mid-turn): its first words then are the next turn's, often progress. A
-    message the channel posts into the inbox reaches a busy session at its next tool call, as no
+    message the bridge posts into the inbox reaches a busy session at its next tool call, as no
     turn of its own, and becomes one only when the turn ended first, so the same holds for it."""
     # RULE: a message queued to the end of a turn is not answered mid-work
     return was_busy and asked is not None and asked.get("origin") != "channel" and not by_relay(asked)
@@ -1629,7 +1616,7 @@ def build_server(
     live_dir: Path = LIVE_DIR,
     route: Callable[[str, Any, str], dict[str, Any]] | None = None,
     deliver: Callable[[str, str], Awaitable[dict[str, Any]]] = transcripts.deliver_relayed,
-    channels: Any = None,
+    inbox: Any = None,
     read_transcript: Callable[[str, str | None], list[Any]] | None = None,
     watch_interval: float | None = None,
     take_up_compactions: bool | None = None,
@@ -2004,8 +1991,6 @@ def build_server(
             # The served bridge starts at logon: bring back what the last shutdown stopped.
             waking = asyncio.create_task(wake_at_logon(was_live, was_parked))
             waking.add_done_callback(log_failure("the wake-up of interrupted sessions"))
-        if channels is not None:
-            await channels.start()
         # The software report is built on a thread of its own, so the bridge listens at once.
         stop_software = software_report.start() if watch_interval else None
         # The hooks report approver calls here; nothing listens while the approver is off.
@@ -2020,8 +2005,6 @@ def build_server(
         finally:
             if task:
                 task.cancel()
-            if channels is not None:
-                await channels.stop()
             if starting and not starting.done():
                 # A check already under way runs on in its thread until its own time limit.
                 # It starts the plugin only to list its tools and stops it again, and nothing is
@@ -4194,7 +4177,7 @@ def build_server(
         store.set_setting(app_sync.COPIES, {**desktop_copies(), original: info})
 
     async def copy_to_bridge(path: Path, label: str | None, claude_session_id: str) -> dict[str, Any]:
-        """Start a copy of a conversation under a new id, on Remote Control with the relay channel, the
+        """Start a copy of a conversation under a new id, on Remote Control, the
         bridge's own way, and remember it as that conversation's copy. The desktop app takes typing to
         a copy like this, not to its own session resumed in place (app_sync.py)."""
         grant = manager.grant_for(claude_session_id, str(path), manager.new_mode)
@@ -4249,21 +4232,22 @@ def build_server(
 
     async def restart_in_place(d: dict[str, Any]) -> None:
         """Stop a background session and resume it in place, its conversation,
-        name and Remote Control kept: a fresh start loads its claude.ai connectors again, and its
-        relay channel. A restart already under way for it is waited for instead: a second stop
+        name and Remote Control kept: a fresh start loads its claude.ai connectors again. A restart
+        already under way for it is waited for instead: a second stop
         could end the session the first had just woken, and a second wake start a stray copy
         (the review of 2026-12-05)."""
         sid = str(d.get("sessionId"))
         # Its compaction stopped it, runs /compact on its conversation and wakes it itself: a stop and
         # a wake here would wake it in the middle of that, and its compaction's wake be a second (F364).
-        # Once woken and listed in the background again, it is back: its carry-on message, sent then,
-        # restarts it when its relay channel is lost, as any message does.
+        # Once woken and listed in the background again, it is back, and restarted like any other: the
+        # connectors check may find it came back without its connectors.
         listed_now = next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None)
         # RULE: a session being compacted is not restarted in place
-        # RULE: a session woken from its compaction is restarted in place when its channel is lost
+        # RULE: a session woken from its compaction can be restarted in place
         if under_way.now(sid, listed_now):
             raise connectors.NotNow(compactions.AWAY.format(name=under_way.sessions[sid].name))
-        # RULE: a session already being restarted in place is not restarted again
+        # Only the connectors check restarts in place now, one session at a time, but a second caller
+        # must not stop the session the first had just woken.
         task = restarting.get(sid)
         if task is None:
             task = restarting[sid] = asyncio.ensure_future(stop_and_wake(d))
@@ -4355,8 +4339,8 @@ def build_server(
             if not known or not why:
                 raise
         else:
-            # Listed under its id while it is compacted is the compaction's own process, with no
-            # channel: refused as a session the owner opened, it read as unreachable (ledger F340).
+            # Listed under its id while it is compacted is the compaction's own process, a
+            # one-shot run with no inbox worth posting into (ledger F340).
             listed_as = str(found.get("sessionId"))
             # RULE: a message to a session whose compaction runs says it is being compacted
             if under_way.now(listed_as, found):
@@ -4938,7 +4922,7 @@ def build_server(
             watcher.record(
                 name,
                 "compaction_not_told",
-                # A send the channel didn't confirm may have reached it all the same (the review of 2026-12-08).
+                # A send not seen queued may have reached it all the same (the review of 2026-12-08).
                 f"{name} was woken from its compaction, but the bridge couldn't confirm it told it to carry on,"
                 f" so it may sit idle until someone does: {why}",
             )
@@ -5248,10 +5232,10 @@ def build_server(
             path = transcripts.transcript_path(sid, str(target.get("cwd") or ""), projects_dir)
             before = await asyncio.to_thread(transcripts.transcript_end, path)
             out = await deliver_into(target, text)
-            # The channel's word only says the line was written: Claude Code drops a line it no longer
+            # A post only says the line was written: Claude Code drops a line it no longer
             # takes without a word, so the transcript says whether the message went in (ADR-CV-110).
             # RULE: a message Claude Code never queued is reported not delivered
-            if out.get("delivered") and out.get("path") == "channel" and not await queued(path, before, text):
+            if out.get("delivered") and out.get("path") == "inbox" and not await queued(path, before, text):
                 log.error("message to %s never queued in its transcript: delivery may be broken", target.get("name"))
                 return {**out, "delivered": False, "detail": NOT_QUEUED.format(name=target.get("name"))}
             if out.get("not_posted"):
@@ -5270,96 +5254,20 @@ def build_server(
         return True
 
     async def deliver_into(target: dict[str, Any], text: str) -> dict[str, Any]:
-        """Write `text` into a running session through its channel, and no other way: the courier,
-        which carried messages to sessions with no channel, is left unused, since every session is
-        to run under the bridge (owner, 2026-11-21). Only a bridge built without channels,
-        upstream's way, still sends by courier.
-
-        A session started with the channel is waited for until it connects, for a message sent
-        right after a start or a resume; one whose channel never comes is restarted in place
-        (channel_lost.py), its result's "restarted" saying so. A message the channel took but
-        never confirmed is reported, not sent again: it may already be in the session."""
-        if channels is None:
+        """Post `text` into a running session's inbox, whoever started it (ADR-CV-111), and no other
+        way. Only a bridge built without the inbox, upstream's way, sends by courier."""
+        if inbox is None:
             return {**await deliver(address(target), text), "path": "courier"}
-        out, expected = await through_channel(target, text)
-        # RULE: a session whose channel was lost is restarted in place and gets the message
-        if out is None and expected:
-            # The caller's listing is from before the wait for the channel, up to 15 s ago, and a turn
-            # may have started since (the owner typing in the app, another session's message), which
-            # a restart would cut off (the review of 2026-12-05). One no longer listed is being
-            # restarted already, so the listing from before stands.
-            was = target
-            # RULE: a session whose channel was lost is judged at rest on its listing after the wait
-            target = next((x for x in live_sessions() if x.get("sessionId") == target.get("sessionId")), target)
-            sid = str(was.get("sessionId"))
-            # Stopped meanwhile by its compaction, a restart for its channel would stop and wake it
-            # in the middle of it (the review of 2026-12-05, ledger F340). The listing stayed `was`
-            # when Claude Code no longer lists it.
-            # RULE: a session stopped to be compacted during the wait for its channel is not restarted
-            if under_way.now(sid, None if target is was else target):
-                detail = compactions.NOT_SENT.format(name=under_way.sessions[sid].name)
-                return {"delivered": False, "detail": detail, "path": None}
-            # Listed under another process, it was restarted by another send while this one waited,
-            # its channel maybe not connected yet: a restart now could cut off the message that send
-            # just handed it (the second review of 2026-12-05).
-            # RULE: a session restarted by another send during the wait for its channel is not restarted again
-            if target.get("pid") != was.get("pid"):
-                again = target
-            else:
-                # restart_in_place refuses a session being compacted (connectors.NotNow), which would
-                # come back as FAILED's advice to attach or stop it. It can't here only because nothing
-                # awaits between the check above and that one, so keep it so (the review of 2026-12-08).
-                restarted, why = await channel_lost.restart(
-                    target, lambda d: session_state(d) == "idle", restart_in_place, find_live
-                )
-                if restarted is None:
-                    log.info("channel lost -> %s, not delivered: %s", target.get("name"), why)
-                    return {"delivered": False, "detail": why, "path": None}
-                log.info("channel lost -> %s, restarted in place", target.get("name"))
-                again = restarted
-            reached, _ = await through_channel(again, text)
-            # RULE: a session whose channel stays lost after its restart is not called the owner's
-            if reached is None:
-                log.info("channel lost -> %s, still lost after its restart", target.get("name"))
-                return {
-                    "delivered": False,
-                    "detail": channel_lost.STILL_LOST.format(name=again.get("name")),
-                    "path": None,
-                }
-            out = {**reached, "restarted": channel_lost.RESTARTED}
-        # RULE: a session without a channel is not reached by the courier
-        if out is None:
-            log.info("no channel -> %s, not delivered", target.get("name"))
-            return {"delivered": False, "detail": NO_CHANNEL.format(name=target.get("name")), "path": None}
-        log.info("channel -> %s %s", target.get("name"), "delivered" if out.get("delivered") else "not delivered")
+        # RULE: any running session gets the message through its inbox, not the courier
+        out: dict[str, Any] = await inbox.deliver(target, text)
+        log.info("inbox -> %s %s", target.get("name"), "posted" if out.get("delivered") else "not posted")
         return out
 
-    async def through_channel(target: dict[str, Any], text: str) -> tuple[dict[str, Any] | None, bool]:
-        """Hand `text` to the session's channel, waiting for it to connect when the session was
-        started with one: the outcome (None without a channel), and whether a channel was expected."""
-        sid, pid = str(target.get("sessionId")), int(target.get("pid") or 0)
-        # RULE: a session with a connected channel gets the message through it, not the courier
-        out = await channels.deliver(sid, text)
-        expected = out is None and bool(pid) and channel_hub.channel_expected(pid, sid, jobs.saved_flags)
-        # RULE: a session started with the channel is waited for until it connects
-        if expected:
-            for _ in range(int(CHANNEL_CONNECT_SECONDS / CHANNEL_CONNECT_POLL_SECONDS)):
-                await asyncio.sleep(CHANNEL_CONNECT_POLL_SECONDS)
-                if (out := await channels.deliver(sid, text)) is not None:
-                    break
-        # One started before the inbox, connected at once or during the wait (old channels redial
-        # every two seconds after a bridge restart): restarted, as a lost one, and logged as what it is.
-        # RULE: a session whose channel is from before the inbox is restarted like one whose channel was lost
-        if out is not None and out.get("outdated"):
-            log.info("old channel -> %s, from before the inbox: restarted like a lost one", target.get("name"))
-            return None, True
-        return out, expected
-
     async def undelivered(out: dict[str, Any]) -> ToolError:
-        """The error for a message that didn't reach its session: through the channel or without
-        one, why; from the courier, a model session, what went wrong, with what Claude Code's
+        """The error for a message that didn't reach its session: through its inbox, why; from the
+        courier, a model session, what went wrong, with what Claude Code's
         sign-in has to do with it. Posting into an inbox needs no sign-in."""
-        if out.get("path") != "courier" and channels is not None:
+        if out.get("path") != "courier" and inbox is not None:
             return ToolError(str(out.get("detail")))
         return ToolError(await asyncio.to_thread(signed_in.undelivered, out.get("detail") or "unknown reason"))
 
@@ -5536,8 +5444,8 @@ def build_server(
         """Send to a session and return at once, for wait_for_session to get the reply.
         Returns once delivered, in a few seconds, so use it when your next step doesn't depend on the
         answer, then wait_for_session(after=next_after), or read_session_output(after=next_after)
-        later. A session Claude Code closed on its own, a parked one a PC shutdown closed, or one
-        whose relay channel was lost, is resumed first, and resumed says so."""
+        later. A session Claude Code closed on its own, or a parked one a PC shutdown closed, is resumed
+        first, and resumed says so."""
         target, resumed = await find_live_or_wake(session)
         woke = {"resumed": resumed} if resumed else {}
         moved = moved_to(target)
@@ -5902,8 +5810,8 @@ def build_server(
         meanwhile), "not_received" (the message never reached its conversation), "moved" (the conversation now
         lives in moved_to, and nothing was sent), or "needs_choice" (it waits for its user to pick one of
         question.options).
-        A session Claude Code closed on its own, a parked one a PC shutdown closed, or one whose relay channel
-        was lost, is resumed first, and resumed says so.
+        A session Claude Code closed on its own, or a parked one a PC shutdown closed, is resumed first, and
+        resumed says so.
         Its turns may start with messages it wrote before your question that you hadn't read (before_question
         counts them), which aren't its reply. When your question doesn't show in its conversation, its reply is only
         its final words, and what it wrote before them since you asked comes first in the same way."""
@@ -6289,7 +6197,7 @@ def build_server(
     def health() -> dict[str, Any]:
         """The bridge's own state: version, memory, calls and errors per tool, folders.
         Also since when it runs, its last restart and why, the latency per tool since start, the latest
-        errors, the courier, channels and watcher, Claude Code's sign-in, and the root and granted folders."""
+        errors, the courier, the inbox and the watcher, Claude Code's sign-in, and the root and granted folders."""
         snap = METRICS.snapshot()
         courier = transcripts.shared_courier()
         offered = [p.status() for p in active_plugins]
@@ -6311,7 +6219,7 @@ def build_server(
             "errors": snap["errors"],
             "courier": {"warm": courier.warm, "last_delivery_ms": courier.last_delivery_ms},
             "sign_in": signed_in.state(),
-            "channels": channels.status() if channels is not None else None,
+            "inbox": inbox.status() if inbox is not None else None,
             "watcher": {
                 "last_check_at": last_check[0] if last_check else None,
                 "tree_version": tree_version[0] if tree_version else tree.build()["version"],
@@ -6706,14 +6614,7 @@ def serve_forever(cfg: Config) -> None:
         ui_origins=cfg.ui_origins,
         bridge_port=cfg.port,
         bridge_host=cfg.host,
-        channels=ChannelHub(
-            channel.LINK,
-            session_of=lambda pid: ancestor_session(
-                pid,
-                lambda: events.read_live(LIVE_DIR),
-                accepts=lambda pid, session: channel_expected(pid, session, jobs.saved_flags),
-            ),
-        ),
+        inbox=inboxes.Inbox(lambda: events.read_live(LIVE_DIR)),
         activity_file=config.STATE_DIR.expanduser() / activity.FILE,
         plugins_behind=True,
         proof=cfg.proof,

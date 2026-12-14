@@ -1,7 +1,8 @@
-"""A session the bridge wakes comes back with the Remote Control link and relay channel it had,
-whatever flags Claude Code saved for it (2026-12-08: a session sent to the background with /bg had
-neither saved). One kept off them stays off. It comes back on the model it last ran on, too,
-which Claude Code doesn't save when the owner changes it mid-session (2026-12-09)."""
+"""A session the bridge wakes comes back with the Remote Control link it had, whatever flags Claude
+Code saved for it (2026-12-08: a session sent to the background with /bg had it unsaved). One kept
+off it stays off. It comes back on the model it last ran on, too, which Claude Code doesn't save
+when the owner changes it mid-session (2026-12-09). The relay channel the bridge once started its
+sessions with is dropped from the saved flags: the bridge posts into any session's inbox (ADR-CV-111)."""
 
 import asyncio
 import json
@@ -20,7 +21,10 @@ NAME = "Viper: run 3 docs and rows view"
 CHANNEL = "relay-channel@claude-voice"
 # As Claude Code saved them for the Viper session, sent to the background from a window with /bg.
 WITH_RELAY = json.dumps({"worktree": {"bgIsolation": "none"}, "enabledPlugins": {CHANNEL: True}})
-VIPER = ["--settings", WITH_RELAY, "--permission-mode", "auto", "--name", NAME, "--model", "opus"]
+WITHOUT_RELAY = json.dumps({"worktree": {"bgIsolation": "none"}})
+VIPER = ["--settings", WITHOUT_RELAY, "--permission-mode", "auto", "--name", NAME, "--model", "opus"]
+# As Claude Code saved them for a session the bridge started with the relay channel (ADR-CV-110).
+BRIDGE_STARTED = ["--remote-control", "--channels", f"plugin:{CHANNEL}", "--settings", WITH_RELAY, *VIPER[2:]]
 
 
 def job(tmp_path, flags, linked=True, **more):
@@ -45,11 +49,11 @@ def no_claude_code(monkeypatch):
     monkeypatch.setattr(jobs, "wake_command", lambda cli, session_id: [cli, "-c", "print('woken')"])
 
 
-async def test_a_session_the_bridge_wakes_gets_back_its_remote_control_link_and_relay_channel(tmp_path, monkeypatch):
+async def test_a_session_the_bridge_wakes_gets_back_its_remote_control_link(tmp_path, monkeypatch):
     record = job(tmp_path, list(VIPER))
     no_claude_code(monkeypatch)
     await the_real_wake(str(tmp_path), SID, tmp_path / "jobs", tmp_path / "projects")
-    assert saved(record) == ["--remote-control", "--channels", f"plugin:{CHANNEL}", *VIPER]
+    assert saved(record) == ["--remote-control", *VIPER]
 
 
 def test_a_woken_session_that_had_a_remote_control_link_gets_it_back(tmp_path):
@@ -59,10 +63,25 @@ def test_a_woken_session_that_had_a_remote_control_link_gets_it_back(tmp_path):
     assert saved(record) == ["--remote-control", "--name", NAME]
 
 
-def test_a_woken_session_whose_settings_enable_the_relay_s_plugin_gets_its_channel(tmp_path):
-    record = job(tmp_path, ["--remote-control", *VIPER])
+def test_a_woken_session_loses_the_relay_channel_it_was_started_with(tmp_path):
+    # Its plugin and the channel allowlist go with the channel, so the flags would name a plugin
+    # no longer there.
+    record = job(tmp_path, list(BRIDGE_STARTED))
     assert jobs.on_bridge(SID, tmp_path / "jobs") == ["--channels"]
-    assert saved(record) == ["--remote-control", "--channels", f"plugin:{CHANNEL}", *VIPER]
+    assert saved(record) == ["--remote-control", *VIPER]
+
+
+def test_a_woken_session_keeps_the_other_channels_it_was_started_with(tmp_path):
+    record = job(tmp_path, ["--remote-control", "--channels", "plugin:ci@x", f"plugin:{CHANNEL}", *VIPER])
+    assert jobs.on_bridge(SID, tmp_path / "jobs") == ["--channels"]
+    assert saved(record) == ["--remote-control", "--channels", "plugin:ci@x", *VIPER]
+
+
+def test_a_woken_session_whose_settings_alone_enable_the_relay_s_plugin_loses_it(tmp_path):
+    # A session sent to the background from a window the bridge opened saved the plugin, not --channels.
+    record = job(tmp_path, ["--remote-control", "--settings", WITH_RELAY, *VIPER[2:]])
+    assert jobs.on_bridge(SID, tmp_path / "jobs") == ["--channels"]
+    assert saved(record) == ["--remote-control", *VIPER]
 
 
 @pytest.mark.parametrize(
@@ -76,7 +95,7 @@ def test_a_woken_session_whose_settings_enable_the_relay_s_plugin_gets_its_chann
         ["--name", NAME, "--settings", json.dumps({"worktree": {"bgIsolation": "none"}})],
     ],
 )
-def test_a_woken_session_kept_off_remote_control_and_the_channel_stays_so(tmp_path, flags):
+def test_a_woken_session_kept_off_remote_control_stays_so(tmp_path, flags):
     record = job(tmp_path, list(flags), linked=False)
     before = record.read_text(encoding="utf-8")
     assert jobs.on_bridge(SID, tmp_path / "jobs") == []
@@ -84,8 +103,8 @@ def test_a_woken_session_kept_off_remote_control_and_the_channel_stays_so(tmp_pa
 
 
 def test_a_session_already_on_the_bridge_keeps_its_saved_flags(tmp_path):
-    # As Claude Code saves a session the bridge started (transcripts.start_command).
-    record = job(tmp_path, ["--remote-control", "--channels", f"plugin:{CHANNEL}", *VIPER])
+    # As Claude Code saves a session the bridge starts (transcripts.start_command).
+    record = job(tmp_path, ["--remote-control", *VIPER])
     before = record.read_text(encoding="utf-8")
     assert jobs.on_bridge(SID, tmp_path / "jobs") == []
     assert record.read_text(encoding="utf-8") == before

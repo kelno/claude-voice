@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session with no inbox is reported not posted with why"
+file = "src/claude_voice/inbox.py"
+find = 'return self\._failed\(why\)$'
+replace = 'return {"delivered": True, "detail": "", "path": "inbox"}'

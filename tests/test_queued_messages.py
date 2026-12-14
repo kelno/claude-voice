@@ -17,29 +17,23 @@ from claude_voice.store import Store
 from claude_voice.transcripts import project_key_for_directory
 
 
-class Hub:
-    """The bridge's channel hub: it takes each message and confirms it, adding nothing itself, and
-    Claude Code queues it in the session's transcript, as it does on receipt."""
+class Inbox:
+    """The session's inbox: the bridge posts each message, adding nothing itself, and Claude Code
+    queues it in the session's transcript, as it does on receipt."""
 
     def __init__(self, log):
         self.log = log
         self.handed = []
         self.took = asyncio.Event()
 
-    async def start(self):
-        pass
-
-    async def stop(self):
-        pass
-
-    async def deliver(self, session, text):
+    async def deliver(self, target, text):
         self.handed.append(text)
         self.took.set()
         self.log.add({"type": "queue-operation", "operation": "enqueue", "content": text})
-        return {"delivered": True, "detail": "", "path": "channel"}
+        return {"delivered": True, "detail": "", "path": "inbox"}
 
     def status(self):
-        return {"listening": True, "connected": 1}
+        return {"posted": len(self.handed), "not_posted": 0}
 
 
 class RawLog:
@@ -88,7 +82,7 @@ def courier(text):
 
 
 def inbox(text):
-    """A message the channel posted into the session's inbox, once it starts a turn (ADR-CV-110)."""
+    """A message the bridge posted into the session's inbox, once it starts a turn (ADR-CV-111)."""
     return {
         "type": "user",
         "isMeta": True,
@@ -112,8 +106,8 @@ def busy_on_the_owners_turn(tmp_path, world):  # noqa: F811
 @pytest.mark.parametrize("landed", [channel, courier, inbox])
 async def test_a_follow_waits_for_its_own_message_to_land(tmp_path, world, landed):  # noqa: F811
     desk, log = busy_on_the_owners_turn(tmp_path, world)
-    hub = Hub(log)
-    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), channels=hub) as url:
+    hub = Inbox(log)
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), inbox=hub) as url:
         http, client = conversation(url)
         async with http, client as c:
             await call(c, "message_active_session", session="billing-ab", message="Which folder?")
@@ -132,7 +126,7 @@ async def test_a_follow_waits_for_its_own_message_to_land(tmp_path, world, lande
 @pytest.mark.parametrize("landed", [channel, inbox])
 async def test_a_message_queued_to_the_end_of_a_turn_is_not_answered_mid_work(tmp_path, world, landed):  # noqa: F811
     desk, log = busy_on_the_owners_turn(tmp_path, world)
-    hub = Hub(log)
+    hub = Inbox(log)
 
     async def session_works():
         await hub.took.wait()
@@ -145,7 +139,7 @@ async def test_a_message_queued_to_the_end_of_a_turn_is_not_answered_mid_work(tm
         log.add(said("In billing."))  # the answer
         desk.set("idle")
 
-    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), channels=hub) as url:
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), inbox=hub) as url:
         http, client = conversation(url)
         async with http, client as c:
             work = asyncio.create_task(session_works())
@@ -158,8 +152,8 @@ async def test_a_message_the_owner_typed_is_never_taken_for_the_relay_s_own(tmp_
     # A short relayed message ("Yes, go ahead") can match words the owner typed in the session
     # while the relay's message waited for the turn to end; the follow must not start from them.
     desk, log = busy_on_the_owners_turn(tmp_path, world)
-    hub = Hub(log)
-    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), channels=hub) as url:
+    hub = Inbox(log)
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), inbox=hub) as url:
         http, client = conversation(url)
         async with http, client as c:
             await call(c, "message_active_session", session="billing-ab", message="Yes, go ahead")

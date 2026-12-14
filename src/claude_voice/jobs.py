@@ -95,15 +95,16 @@ def rename_job(session_id: str, name: str, jobs_dir: Path = JOBS_DIR) -> None:
 
 
 def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR, transcript: Path | None = None) -> list[str]:
-    """Have a background session's next wake give it back the Remote Control link, the relay
-    channel and the model it ran with, through its job record's saved flags; the flags the record
-    had to gain or change.
+    """Have a background session's next wake give it back the Remote Control link and the model it
+    ran with, and drop the relay channel it may have been started with, through its job record's
+    saved flags; the flags the record had to gain, change or lose.
 
     A session sent to the background from a window with /bg took that window's Remote Control link
-    and the relay's plugin with it, but Claude Code saved neither flag for it, so a wake brought it
-    back with no link to open it from the Claude app, and no channel for the relay's messages
-    (2026-12-08, the Viper session, ledger Q204). Only what a session had comes back: one kept off
-    Remote Control or the channel stays so (the review of 2026-12-08). Claude Code keeps the
+    with it, but Claude Code didn't save the flag for it, so a wake brought it back with no link to
+    open it from the Claude app (2026-12-08, the Viper session, ledger Q204). Only what a session
+    had comes back: one kept off Remote Control stays so (the review of 2026-12-08). A session the
+    bridge started before it posted into the inbox (ADR-CV-111) saved the relay channel's flags,
+    which name a plugin no longer there. Claude Code keeps the
     model a session started with, and not one the owner picked later in it, so a wake brought the
     shaman back on Opus after the owner had moved it to Fable (2026-12-09, ledger F376, Q207): the model
     comes from what its own turns were last sent with, in `transcript`, so a switch is kept once a
@@ -118,7 +119,7 @@ def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR, transcript: Path | Non
     if found is None or not isinstance(flags, list):
         return []
     path, record = found
-    added = _give_back_reach(record, flags)
+    added = _give_back_reach(record, flags) + _drop_channel(flags)
     # RULE: a woken session keeps the model it last ran on
     if _keep_model(session_id, flags, ran):
         added.append("--model")
@@ -128,20 +129,41 @@ def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR, transcript: Path | Non
 
 
 def _give_back_reach(record: dict[str, Any], flags: list[Any]) -> list[str]:
-    """Add back to saved flags the Remote Control link and relay channel the session had; the
-    flags added."""
+    """Add back to saved flags the Remote Control link the session had; the flags added."""
     added = []
     # Its record keeps the link's id once it has had one. Claude Code saves the flag bare.
     # RULE: a woken session that had a Remote Control link gets it back
     if record.get("bridgeSessionId") and "--remote-control" not in flags:
         flags.insert(0, "--remote-control")
         added.append("--remote-control")
-    # RULE: a woken session whose settings enable the relay's plugin gets its channel
-    if "--channels" not in flags and (at := _relay_enabled_at(flags)) is not None:
-        # --channels takes a list, which the flag after it, --settings here, ends.
-        flags[at:at] = ["--channels", f"plugin:{transcripts.CHANNEL_PLUGIN}"]
-        added.append("--channels")
     return added
+
+
+def _drop_channel(flags: list[Any]) -> list[str]:
+    """Take the relay channel out of saved flags: its --channels entry, and its plugin from inline
+    settings; ["--channels"] when there was anything to take."""
+    dropped = False
+    if f"plugin:{RELAY_PLUGIN}" in flags:
+        at = flags.index(f"plugin:{RELAY_PLUGIN}")
+        # --channels takes a list, ended by the next flag: alone in it, the flag goes too.
+        alone = at > 0 and flags[at - 1] == "--channels" and (at + 1 == len(flags) or str(flags[at + 1])[:1] == "-")
+        # RULE: a woken session loses the relay channel it was started with
+        del flags[at - (1 if alone else 0) : at + 1]
+        dropped = True
+    if "--settings" in flags[:-1]:
+        at = flags.index("--settings") + 1
+        try:
+            settings = json.loads(str(flags[at]))
+        except ValueError:
+            settings = None
+        enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
+        if isinstance(enabled, dict) and RELAY_PLUGIN in enabled:
+            del enabled[RELAY_PLUGIN]
+            if not enabled:
+                del settings["enabledPlugins"]
+            flags[at] = json.dumps(settings)
+            dropped = True
+    return ["--channels"] if dropped else []
 
 
 #: How much of a transcript's end is read for the model its turns were last sent with. Each request
@@ -230,25 +252,11 @@ def _flag_value(flags: list[Any], flag: str) -> str | None:
 
 
 def _set_flag(flags: list[Any], flag: str, value: str) -> None:
-    """Set a flag's value in place, or add it at the end, where it also ends a --channels list."""
+    """Set a flag's value in place, or add it at the end."""
     if flag in flags[:-1]:
         flags[flags.index(flag) + 1] = value
     else:
         flags += [flag, value]
-
-
-def _relay_enabled_at(flags: list[Any]) -> int | None:
-    """Where saved flags hold `--settings` with the relay's plugin enabled inline, or None. A
-    settings file, or settings that don't enable it, are left as they are."""
-    if "--settings" not in flags[:-1]:
-        return None
-    at = flags.index("--settings")
-    try:
-        settings = json.loads(str(flags[at + 1]))
-    except ValueError:
-        return None
-    enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
-    return at if isinstance(enabled, dict) and enabled.get(transcripts.CHANNEL_PLUGIN) is True else None
 
 
 def saved_flags(session_id: str, jobs_dir: Path = JOBS_DIR) -> list[str] | None:
@@ -405,6 +413,8 @@ async def background_sessions() -> set[str]:
     return {str(j["sessionId"]) for j in await background_jobs()}
 
 
+# The relay channel the bridge once started its sessions with (ADR-CV-110), dropped from saved flags.
+RELAY_PLUGIN = "relay-channel@claude-voice"
 WAKE_SECONDS = 60  # how long Claude Code may take to hand a woken session to the background
 
 
@@ -412,7 +422,7 @@ def wake_command(cli: str, session_id: str) -> list[str]:
     """The command that continues a former background session in place.
 
     Claude Code saved that session's options in its job record (its name, Remote Control, model,
-    permission mode, the relay channel) and starts it again with them; on_bridge first corrects
+    permission mode) and starts it again with them; on_bridge first corrects
     those it saved wrong or not at all. Given any other flag, it would start a copy of the
     conversation instead, so this takes nothing but the id; anything else to change about a woken
     session is changed after it is running.
@@ -426,10 +436,11 @@ async def wake_background(
 ) -> str:
     """Continue a former background session in place (wake_command): a session a shutdown
     interrupted, one stopped for a compaction or a restart, or a conversation the relay attaches
-    to. It comes back with the Remote Control link and relay channel it had, on the model it last
-    ran on (on_bridge). Returns what Claude Code printed, such as a "note:" line."""
+    to. It comes back with the Remote Control link it had, on the model it last ran on, and without
+    the relay channel it may have been started with (on_bridge). Returns what Claude Code printed,
+    such as a "note:" line."""
     try:
-        # RULE: a session the bridge wakes gets back its Remote Control link and relay channel
+        # RULE: a session the bridge wakes gets back its Remote Control link
         if added := on_bridge(session_id, jobs_dir, conversation_of(session_id, cwd, projects_dir)):
             log.info("wake %s: set %s in its saved flags", session_id, " and ".join(added))
     except Exception as exc:

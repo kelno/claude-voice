@@ -1,0 +1,5 @@
+[[rule]]
+name = "a woken session loses the relay channel it was started with"
+file = "src/claude_voice/jobs.py"
+find = 'del flags\[at - \(1 if alone else 0\) : at \+ 1\]$'
+replace = 'pass'

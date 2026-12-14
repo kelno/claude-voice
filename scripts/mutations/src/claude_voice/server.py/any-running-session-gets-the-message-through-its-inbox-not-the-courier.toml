@@ -1,0 +1,5 @@
+[[rule]]
+name = "any running session gets the message through its inbox, not the courier"
+file = "src/claude_voice/server.py"
+find = 'out: dict\[str, Any\] = await inbox\.deliver\(target, text\)$'
+replace = 'out: dict[str, Any] = {**await deliver(address(target), text), "path": "courier"}'

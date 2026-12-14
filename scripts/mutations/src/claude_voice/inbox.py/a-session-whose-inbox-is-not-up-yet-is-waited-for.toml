@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session whose inbox is not up yet is waited for"
+file = "src/claude_voice/inbox.py"
+find = 'why = str\(exc\) or type\(exc\)\.__name__$'
+replace = 'return self._failed(str(exc))'

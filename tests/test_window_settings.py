@@ -13,7 +13,7 @@ from claude_voice import transcripts, window_settings
 
 def test_a_session_in_a_window_gets_its_settings_from_a_file(tmp_path):
     command = transcripts.background_command(
-        "claude", "{bridge: x}", prompt="go", terminal=["wt.exe", "--"], settings='{"hooks": {}}', channel=True
+        "claude", "{bridge: x}", prompt="go", terminal=["wt.exe", "--"], settings='{"hooks": {}}'
     )
     inline = command[command.index("--settings") + 1]
     out = window_settings.in_a_file(command, "{bridge: x}", tmp_path)

@@ -18,11 +18,10 @@ import psutil
 import pytest
 from fakes import FakeClaude
 from mcp.client import Client
-from test_channel_delivery import Hub
 from test_confirm import call, outcome, reached, transcript
 
-from claude_voice import channel_hub, config, confirm, connectors, jobs, procs, server, transcripts
 from claude_voice import compacting as compactions
+from claude_voice import config, confirm, connectors, jobs, procs, server, transcripts
 from claude_voice.jobs import wake_background as the_real_wake  # the suite swaps jobs.wake_background
 from claude_voice.server import build_server, compact_when_idle
 from claude_voice.sessions import SessionManager
@@ -98,13 +97,19 @@ def bridge(tmp_path, monkeypatch):
     return compact_bridge(tmp_path, monkeypatch)
 
 
-@pytest.fixture
-def channel_bridge(tmp_path, monkeypatch):
-    """The same, with the session started with the relay channel, which never connects."""
-    monkeypatch.setattr(channel_hub, "started_with_channel", lambda pid: True)
-    monkeypatch.setattr(server, "CHANNEL_CONNECT_POLL_SECONDS", 0.05)
-    monkeypatch.setattr(server, "CHANNEL_CONNECT_SECONDS", 1.0)
-    return compact_bridge(tmp_path, monkeypatch, channels=Hub(None))
+class Refusing:
+    """An inbox that posts nothing, with the reason Claude Code's missing socket gives."""
+
+    def __init__(self):
+        self.handed = []
+
+    async def deliver(self, target, text):
+        self.handed.append((target["sessionId"], text))
+        why = "[Errno 2] No such file or directory"
+        return {"delivered": False, "detail": why, "path": "inbox", "not_posted": why}
+
+    def status(self):
+        return {"posted": 0, "not_posted": len(self.handed)}
 
 
 def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_after=0.0, **options):
@@ -472,31 +477,6 @@ def test_a_session_stopped_to_be_compacted_counts_as_compacting_until_it_is_list
     assert under_way.now("sid-7", None) and under_way.now("sid-7", compaction)
     assert not under_way.now("sid-7", background) and not under_way.now("sid-8", None)
     assert list(under_way.unlisted(set())) == ["sid-7"] and under_way.unlisted({"sid-7"}) == {}
-
-
-async def test_a_session_stopped_to_be_compacted_during_the_wait_for_its_channel_is_not_restarted(
-    channel_bridge, monkeypatch
-):
-    # The review of 2026-12-05 (ledger F340): a message found the session running and waited for
-    # its channel, the compaction stopped the session meanwhile, and the message then restarted it
-    # in place for its channel, a second stop and wake in the middle of the compaction. The
-    # compaction now waits for a message on its way (ledger F343); this guard stays behind it, for
-    # any stop that comes during the wait all the same.
-    monkeypatch.setattr(compactions.Messages, "busy", lambda self, sid: False)
-    bridge = channel_bridge
-    bridge["store"].record_started("sid-7", "desk", bridge["cwd"])
-    bridge["held"].clear()
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
-    async with reached(bridge["server"]) as app:
-        async with Client(bridge["server"]) as c:
-            sending = asyncio.ensure_future(c.call_tool("message_active_session", {"session": "desk", "message": "Hi"}))
-            await asyncio.sleep(0.1)  # it found the session running and waits for its channel
-            await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
-            refused = await sending
-        bridge["held"].set()
-    text = refused.content[0].text
-    assert refused.is_error and "being compacted" in text and "within two minutes" in text
-    assert [step for step in bridge["done"] if step[0] == "stop"] == [("stop", "sid-7")]  # the compaction's own
 
 
 @pytest.mark.parametrize("listed", [False, True])
@@ -1054,29 +1034,31 @@ async def test_a_session_being_compacted_is_not_restarted_in_place(tmp_path, mon
     assert steps(bridge)[:4] == ["told", "stop", "compact", "wake"] and steps(bridge).count("stop") == 1
 
 
-async def test_a_session_woken_from_its_compaction_is_restarted_in_place_when_its_channel_is_lost(channel_bridge):
-    # Its carry-on message comes once it is listed in the background again, and a lost channel then
-    # (the F271 case, after a take-up) is mended as for any message (the review of 2026-12-08).
-    bridge = channel_bridge
-    bridge["woken"].update(bridge["entry"], status="idle")
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
-    async with reached(bridge["server"]) as app:
+async def test_a_session_woken_from_its_compaction_can_be_restarted_in_place(tmp_path, monkeypatch):
+    # Once listed in the background again, it is back, and the connectors check restarts it like any
+    # other session when it came back without its claude.ai connectors (the review of 2026-12-08).
+    async def claude_ai_answers():
+        return True
+
+    bridge = mended_bridge(tmp_path, monkeypatch, claude_ai_answers)
+    monkeypatch.setattr(connectors, "missing", lambda cache, d: steps(bridge).count("wake") == 1)
+    async with reached(bridge["build"]()) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: steps(bridge).count("wake") == 2)
-    assert steps(bridge)[:5] == ["stop", "compact", "wake", "stop", "wake"]
+    assert [step for step in steps(bridge) if step != "told"][:5] == ["stop", "compact", "wake", "stop", "wake"]
 
 
-async def test_a_session_woken_from_its_compaction_is_told_again_when_a_send_fails(channel_bridge, monkeypatch):
-    # Its channel still lost after the restart, the first carry-on fails, and the relay would be
-    # told to send again in a minute (channel_lost.STILL_LOST).
+async def test_a_session_woken_from_its_compaction_is_told_again_when_a_send_fails(tmp_path, monkeypatch):
+    # Its inbox not up a moment after its wake, the first carry-on fails (ledger F119).
     monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.1)
-    bridge = channel_bridge
+    box = Refusing()
+    bridge = compact_bridge(tmp_path, monkeypatch, inbox=box)
     bridge["woken"].update(bridge["entry"], status="idle")
     (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
-        await until(lambda: steps(bridge).count("wake") == 1 + server.CARRY_ON_TRIES, tries=600)
-    assert steps(bridge)[:7] == ["stop", "compact", "wake", "stop", "wake", "stop", "wake"]
+        await until(lambda: len(box.handed) == server.CARRY_ON_TRIES, tries=600)
+    assert len(box.handed) == server.CARRY_ON_TRIES and steps(bridge)[:3] == ["stop", "compact", "wake"]
 
 
 async def test_a_session_its_compaction_couldn_t_tell_to_carry_on_is_recorded_for_the_owner(bridge, monkeypatch):

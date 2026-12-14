@@ -1748,10 +1748,10 @@ async def test_a_bridge_message_that_is_not_a_relayed_one_reads_whole(served):
         ),
     ],
 )
-async def test_a_message_the_channel_posted_into_the_inbox_counts_as_another_relay(served, text, sender, starter):
-    # The channel posts relayed messages into the session's inbox, so Claude Code marks them as from
-    # another session, like a session's own SendMessage; only a post by one of the session's own
-    # processes, as the channel is, has no sender Claude Code can name (ADR-CV-110).
+async def test_a_message_the_bridge_posted_into_the_inbox_counts_as_another_relay(served, text, sender, starter):
+    # The bridge posts relayed messages into the session's inbox, so Claude Code marks them as from
+    # another session, like a session's own SendMessage; only a post by a process that is no session,
+    # as the bridge is, has no sender Claude Code can name (seen 2026-12-14, ADR-CV-111).
     url, desk = served
     note = "[Sent through the claude-voice bridge by the relay, ...]"
     http, client = conversation(url)

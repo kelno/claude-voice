@@ -56,7 +56,7 @@ def test_the_manual_states_its_central_rules():
         "start_active_session",  # new work
         "attach_conversation",  # resumed work
         "on remote control",  # sessions the bridge starts can be taken over on the phone or at the PC
-        "so never ask one to",  # a session the owner opened in the desktop app or a terminal takes no message
+        "every running session takes your messages",  # whoever started it (ADR-CV-111)
         "a session the bridge started can",  # it starts new work itself
         "the owner's to answer",  # permission prompts
         "settings → connectors",  # where a missing new tool gets refreshed

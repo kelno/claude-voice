@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session whose record names no inbox yet is read again"
+file = "src/claude_voice/inbox.py"
+find = 'where = await asyncio\.to_thread\(self\._where, sid\) or where$'
+replace = 'pass'

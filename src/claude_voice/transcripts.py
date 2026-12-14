@@ -38,7 +38,7 @@ from claude_agent_sdk import (
     project_key_for_directory,
 )
 
-from . import channel_hub, held_folder, lineage, procs, window_settings
+from . import held_folder, lineage, procs, window_settings
 from .claude_binary import claude_cli
 
 MESSAGING_TOOLS = frozenset({"ListAgents", "SendMessage", "ToolSearch"})
@@ -1129,19 +1129,6 @@ SESSION_ID = re.compile(r"[0-9a-fA-F-]{8,64}")
 # otherwise. The owner wants the bridge's sessions to edit their project directly, as a
 # session at the PC does; other background sessions keep Claude Code's default.
 BRIDGE_SETTINGS: dict[str, Any] = {"worktree": {"bgIsolation": "none"}}
-# The relay channel (docs/channel.md): a plugin enabled for the bridge's own sessions only, whose
-# channel carries the relay's messages in. Claude Code lists the plugins installed for the user here.
-CHANNEL_PLUGIN = channel_hub.CHANNEL_PLUGIN
-INSTALLED_PLUGINS = Path("~/.claude/plugins/installed_plugins.json")
-
-
-def channel_installed(record: Path = INSTALLED_PLUGINS) -> bool:
-    """Whether the owner has set up the relay channel's plugin on this computer."""
-    try:
-        plugins = json.loads(record.expanduser().read_text(encoding="utf-8")).get("plugins") or {}
-    except (OSError, ValueError, AttributeError):
-        return False
-    return bool(plugins.get(CHANNEL_PLUGIN))
 
 
 def background_command(
@@ -1157,7 +1144,6 @@ def background_command(
     resume: str | None = None,
     permission_mode: str | None = None,
     add_dirs: Iterable[str] = (),
-    channel: bool = False,
     fork_session: bool = False,
     chrome: bool = False,
 ) -> list[str]:
@@ -1169,18 +1155,14 @@ def background_command(
 
     A conversation that has been a background session before is continued in place by
     jobs.wake_command instead: given these flags, Claude Code would start a copy of it.
-    With `channel`, the session runs the relay channel, in a window as in the background, since
-    the channel is the only way a message reaches it (owner, 2026-11-21); Claude Code keeps both
-    flags in a background session's job record, so a woken session keeps it. With `fork_session`,
+    Nothing is added for the bridge's messages, which it posts into any session's inbox
+    (ADR-CV-111). With `fork_session`,
     `resume` starts a copy under a new id (the fork: app_sync.py). With `chrome`, the session gets
     the Claude in Chrome tools, which Claude Code otherwise loads only when its own Chrome setting
     is on: agents start browser jobs, such as logging in to sites, without the owner at a terminal.
     """
     # RULE: a window runs Claude Code through the owners login shell
     through = [shell, "-lic", 'exec "$@"', "claude-voice"] if terminal and shell else []
-    # RULE: a session in a window runs the relay channel too
-    relay = channel
-    plugins = {"enabledPlugins": {CHANNEL_PLUGIN: True}} if relay else {}
     return [
         *(terminal or []),
         *through,
@@ -1196,10 +1178,8 @@ def background_command(
         *(["--chrome"] if chrome else []),
         *(["--permission-mode", permission_mode] if permission_mode else []),
         *(arg for d in add_dirs for arg in ("--add-dir", d)),
-        # --channels takes a list: --settings after it ends the list before the first message.
-        *(["--channels", f"plugin:{CHANNEL_PLUGIN}"] if relay else []),
         "--settings",
-        json.dumps({**BRIDGE_SETTINGS, **plugins, **(json.loads(settings) if settings else {})}),
+        json.dumps({**BRIDGE_SETTINGS, **(json.loads(settings) if settings else {})}),
         *(["--", prompt] if prompt else []),
     ]
 
@@ -1241,7 +1221,6 @@ async def start_background(
         resume,
         permission_mode,
         add_dirs,
-        channel_installed(),
         fork_session,
         chrome,
     )

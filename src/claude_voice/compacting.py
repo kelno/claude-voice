@@ -10,8 +10,8 @@ session isn't listed at all.
 So the bridge keeps the sessions it stopped to compact, from the stop until it has woken them and
 Claude Code lists them as background sessions again, and says so: a message to one is refused
 with when to send it again, and the session list shows it as compacting. The rest follows from
-the same mark (the two reviews of 2026-12-05): it isn't stopped, nor restarted for a channel a
-message waited for, nor checked for missing connectors; a wait on it, even one begun before its
+the same mark (the two reviews of 2026-12-05): it isn't stopped, nor restarted in place, nor
+checked for missing connectors; a wait on it, even one begun before its
 stop, waits until it runs again; the news line keeps following it; and any other call made while
 Claude Code doesn't list it is told it is being compacted.
 
