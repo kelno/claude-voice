@@ -111,7 +111,7 @@ GIT_COMMANDS = frozenset(
 LEFT_OUT = frozenset(
     """
     push send-pack for-each-repo submodule--helper http-push subtree filter-branch
-    archimport credential-libsecret cvsexportcommit cvsimport cvsserver daemon gui--askpass
+    archimport credential-libsecret credential-netrc cvsexportcommit cvsimport cvsserver daemon gui--askpass
     gui--askyesno http-backend http-fetch imap-send merge-octopus merge-one-file merge-resolve p4
     quiltimport remote-ftp remote-ftps remote-http remote-https shell sh-i18n--envsubst svn
     web--browse
