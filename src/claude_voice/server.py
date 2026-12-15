@@ -632,8 +632,9 @@ Sessions
   task.
 - A session gone from the list keeps its conversation, which
   attach_conversation resumes in place, with its history, so resume it rather
-  than start afresh. A message you send one through the bridge resumes it by
-  itself. A message the owner types to it in the Claude
+  than start afresh. A message you send through the bridge resumes one by
+  itself only when Claude Code closed it on its own, or when it was parked
+  and a PC shutdown closed it. A message the owner types to it in the Claude
   app doesn't resume it, so that message waits unseen, with the session shown
   offline in the app, until the session is resumed (list_active_sessions,
   offline_in_app). A session that compacts itself (compact_after_turn) shows
