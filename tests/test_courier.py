@@ -417,6 +417,26 @@ def test_a_session_claude_code_closed_while_idle_is_read_from_its_log(tmp_path):
     assert closed_by_claude_code(tmp_path / "missing.log") == {}
 
 
+def test_a_session_stopped_on_purpose_is_read_from_its_log(tmp_path):
+    # `claude stop`, which stop_active_session uses, leaves "(killed)"; Claude Code's own close
+    # leaves a retire line, then "(done)".
+    from claude_voice.jobs import stopped
+
+    log = tmp_path / "daemon.log"
+    log.write_text(
+        "[2026-12-15T10:11:04.398Z] [bg] bg settled aaaa1111 (killed)\n"
+        "[2026-12-15T10:11:05.000Z] [bg] bg settled bbbb2222 (killed)\n"
+        "[2026-12-15T10:11:06.000Z] [bg] bg retire cccc3333: settled, idle 8h\n"
+        "[2026-12-15T10:11:06.100Z] [bg] bg settled cccc3333 (done)\n"
+        "[2026-12-15T10:11:09.916Z] [bg] bg spawned bbbb2222 (fleet)\n",
+        encoding="utf-8",
+    )
+    found = stopped(log)
+    assert set(found) == {"aaaa1111"}  # bbbb2222 runs again, and Claude Code closed cccc3333
+    assert found["aaaa1111"].how == "stopped" and found["aaaa1111"].at == "2026-12-15T10:11:04.398Z"
+    assert stopped(tmp_path / "missing.log") == {}
+
+
 def replied(sender, body):
     """The end of a turn a reply from another session started, as the SDK reports it."""
     return ResultMessage(

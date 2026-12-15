@@ -365,13 +365,21 @@ def still_starting(
     return at is not None and at >= max(recent, since_boot) and not settled_since(short, at, log)
 
 
+_KILLED = re.compile(r"^\[(\S+?)\] \[bg\] bg settled (\S+) \(killed\)")
+
+
 @dataclass(frozen=True)
 class Closed:
-    """A closed background session: why, as told to the relay, when, and by whom, if anyone."""
+    """A closed background session: why, as told to the relay, when, by whom, if anyone, and how."""
 
-    why: str  # "for low memory" or "while idle"
+    why: str  # "for low memory" or "while idle", empty for one stopped on purpose
     at: str  # the log line's time stamp, UTC
-    by: str = "Claude Code"  # empty for one nobody closed on purpose (parking.left_down)
+    by: str = "Claude Code"  # empty for one stopped on purpose
+    how: str = "closed"  # "stopped" for one stopped on purpose (stopped)
+
+    def told(self) -> str:
+        """How the relay is told it went: "closed by Claude Code for low memory", "stopped"."""
+        return " ".join(part for part in (self.how, f"by {self.by}" if self.by else "", self.why) if part)
 
 
 def closed_by_claude_code(log: Path = DAEMON_LOG) -> dict[str, Closed]:
@@ -391,6 +399,24 @@ def closed_by_claude_code(log: Path = DAEMON_LOG) -> dict[str, Closed]:
         elif m := _SPAWN.search(line):
             closed.pop(m.group(1), None)
     return closed
+
+
+def stopped(log: Path = DAEMON_LOG) -> dict[str, Closed]:
+    """The background sessions stopped on purpose, with `claude stop` (as stop_active_session does),
+    that haven't run since, by short id. Claude Code's daemon settles such a session as "killed",
+    and one it closed itself as "done", after a retire line. Their conversations are kept."""
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    found: dict[str, Closed] = {}
+    for line in lines:
+        if m := _KILLED.search(line):
+            # RULE: a session stopped on purpose is read from its log
+            found[m.group(2)] = Closed("", m.group(1), by="", how="stopped")
+        elif m := _SPAWN.search(line):
+            found.pop(m.group(1), None)
+    return found
 
 
 async def background_jobs() -> list[dict[str, Any]]:

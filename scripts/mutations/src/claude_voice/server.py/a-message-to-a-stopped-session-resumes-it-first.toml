@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message to a stopped session resumes it first"
+file = "src/claude_voice/server.py"
+find = 'return \{\*\*jobs\.stopped\(daemon_log\), \*\*closed_now\(\)\}'
+replace = 'return closed_now()'

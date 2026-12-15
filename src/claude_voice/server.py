@@ -633,8 +633,8 @@ Sessions
 - A session gone from the list keeps its conversation, which
   attach_conversation resumes in place, with its history, so resume it rather
   than start afresh. A message you send through the bridge resumes one by
-  itself only when Claude Code closed it on its own, or when it was parked
-  and a PC shutdown closed it. A message the owner types to it in the Claude
+  itself when it was stopped, when Claude Code closed it on its own, or when
+  it was parked and a PC shutdown closed it. A message the owner types to it in the Claude
   app doesn't resume it, so that message waits unseen, with the session shown
   offline in the app, until the session is resumed (list_active_sessions,
   offline_in_app). A session that compacts itself (compact_after_turn) shows
@@ -2400,12 +2400,18 @@ def build_server(
         closed = {short: jobs.Closed(parking.DOWN_WHY, at, by="") for short, at in down.items()}
         return {**closed, **jobs.closed_by_claude_code(daemon_log)}
 
+    def gone_now() -> dict[str, jobs.Closed]:
+        """The sessions a message through the bridge resumes, by short id: those closed (closed_now),
+        and those stopped on purpose and not run since (jobs.stopped), since a stop loses nothing."""
+        # RULE: a message to a stopped session resumes it first
+        return {**jobs.stopped(daemon_log), **closed_now()}
+
     def why_gone(sid: str) -> str:
-        """Why a session is no longer running, when Claude Code says or the bridge left it down: empty
-        otherwise."""
+        """Why a session is no longer running, when Claude Code says, the bridge left it down or it was
+        stopped: empty otherwise."""
         # RULE: a session Claude Code closed for low memory says why and how to resume it
-        closed = closed_now().get(sid[:8])
-        return f"closed {f'by {closed.by} ' if closed.by else ''}{closed.why}" if closed else ""
+        closed = gone_now().get(sid[:8])
+        return closed.told() if closed else ""
 
     def followed_entry(sid: str, mark: dict[str, Any], d: dict[str, Any] | None) -> list[str]:
         """A followed session's entry in the news line, or none once its finished turn is read
@@ -4319,8 +4325,8 @@ def build_server(
         )
 
     async def find_live_or_wake(session: str) -> tuple[dict[str, Any], str | None]:
-        """The running session `session` names; one Claude Code closed on its own, or a parked one a
-        PC shutdown closed, is resumed first, and the second value says so."""
+        """The running session `session` names; one that was stopped, that Claude Code closed on its own,
+        or a parked one a PC shutdown closed, is resumed first, and the second value says so."""
         try:
             found = find_live(session)
         except ToolError:
@@ -5445,8 +5451,8 @@ def build_server(
         """Send to a session and return at once, for wait_for_session to get the reply.
         Returns once delivered, in a few seconds, so use it when your next step doesn't depend on the
         answer, then wait_for_session(after=next_after), or read_session_output(after=next_after)
-        later. A session Claude Code closed on its own, or a parked one a PC shutdown closed, is resumed
-        first, and resumed says so."""
+        later. A session that was stopped, that Claude Code closed on its own, or a parked one a PC shutdown
+        closed, is resumed first, and resumed says so."""
         target, resumed = await find_live_or_wake(session)
         woke = {"resumed": resumed} if resumed else {}
         moved = moved_to(target)
@@ -5811,8 +5817,8 @@ def build_server(
         meanwhile), "not_received" (the message never reached its conversation), "moved" (the conversation now
         lives in moved_to, and nothing was sent), or "needs_choice" (it waits for its user to pick one of
         question.options).
-        A session Claude Code closed on its own, or a parked one a PC shutdown closed, is resumed first, and
-        resumed says so.
+        A session that was stopped, that Claude Code closed on its own, or a parked one a PC shutdown closed, is
+        resumed first, and resumed says so.
         Its turns may start with messages it wrote before your question that you hadn't read (before_question
         counts them), which aren't its reply. When your question doesn't show in its conversation, its reply is only
         its final words, and what it wrote before them since you asked comes first in the same way."""

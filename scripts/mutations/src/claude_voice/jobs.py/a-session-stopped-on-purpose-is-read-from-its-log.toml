@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session stopped on purpose is read from its log"
+file = "src/claude_voice/jobs.py"
+find = 'found\[m\.group\(2\)\] = Closed\("", m\.group\(1\), by="", how="stopped"\)'
+replace = 'pass'

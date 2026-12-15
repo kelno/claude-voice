@@ -275,6 +275,34 @@ async def test_a_message_to_a_session_claude_code_closed_while_idle_resumes_it_t
     assert "closed by Claude Code while idle" in out["resumed"]
 
 
+async def test_a_message_to_a_stopped_session_resumes_it_first(tmp_path, world):
+    # Seen 2026-12-15 (ledger F426): stopped with stop_active_session, a session messaged through the
+    # bridge got "not running", and only attach_conversation brought it back. A stop loses nothing
+    # now that the bridge no longer parks (owner, 2026-12-15).
+    async def known():
+        return {OLD}
+
+    delivered = []
+
+    async def deliver(name, text):
+        delivered.append(name)
+        return {"delivered": True, "detail": ""}
+
+    root, live = world
+    log = tmp_path / "daemon.log"
+    log.write_text(f"[2026-12-15T10:11:04.398Z] [bg] bg settled {OLD[:8]} (killed)\n")
+    starter = Starter(live)
+    server = resuming(tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log)
+    Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
+    async with Client(server) as c:
+        out = (
+            await c.call_tool("message_active_session", {"session": "Prompt test", "message": "Hi"})
+        ).structured_content
+    assert [sid for _, sid in starter.woken] == [OLD] and starter.options == []
+    assert delivered == ["Prompt test"] and out["delivered"] is True
+    assert "it was stopped, so the bridge resumed it" in out["resumed"]
+
+
 async def test_a_message_to_a_session_left_down_while_parked_resumes_it_too(tmp_path, world):
     # Seen 2026-11-21: after a restart the bridge leaves a parked session down; the Claude app still
     # lists it, and a message to it is a sign the owner wants it back (owner, 2026-11-21).
