@@ -2,6 +2,8 @@
 
 ## Status
 
+Superseded by ADR-CV-112 on 2026-12-15: the trial ended, and a stop stops at once. What follows is the record as it stood.
+
 Accepted as a trial by the owner of the kelno/claude-voice fork, 2026-11-17: parking stays while it proves itself in use, and sessions waiting on a permission prompt or a question are stopped at once, as built. Checked live on 2026-11-17 and 18 ("The live check", below): a parked session stays listed once Claude Code closes it, but a message from the app doesn't wake it. Proposed 2026-11-14 by an agent working for the owner, and reviewed the same day by a second agent.
 
 ## Context

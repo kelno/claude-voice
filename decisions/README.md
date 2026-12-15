@@ -60,11 +60,12 @@ decision nobody writes down.
 | [ADR-CV-104](ADR-CV-104-the-side-session-works-on-past-the-callers-time-budget.md) | The side session works on past the caller's time budget | Accepted |
 | [ADR-CV-105](ADR-CV-105-the-owner-confirms-on-the-apps-card-in-voice.md) | The owner confirms a session's request on the app's card, in a voice chat | Accepted, amended by ADR-CV-106 |
 | [ADR-CV-106](ADR-CV-106-the-owner-confirms-with-a-passkey-on-the-bridges-page.md) | The owner confirms with a passkey on the bridge's own page | Accepted |
-| [ADR-CV-107](ADR-CV-107-an-idle-session-is-parked-rather-than-stopped.md) | An idle session with Remote Control is parked for Claude Code to close, so it stays in the app's list | Accepted, as a trial |
+| [ADR-CV-107](ADR-CV-107-an-idle-session-is-parked-rather-than-stopped.md) | An idle session with Remote Control is parked for Claude Code to close, so it stays in the app's list | Superseded by ADR-CV-112 |
 | [ADR-CV-108](ADR-CV-108-the-bridge-handles-every-session-not-only-those-it-started.md) | The bridge handles every session, not only those it started | Accepted |
 | [ADR-CV-109](ADR-CV-109-a-call-not-yet-in-its-transcript-gets-a-receipt.md) | A call not yet in its session's transcript gets a receipt, and its retry is told apart by it | Accepted |
 | [ADR-CV-110](ADR-CV-110-the-channel-posts-each-message-into-the-sessions-inbox.md) | The channel posts each message into its session's inbox, with no fallback, and a break is said on every send | Accepted, the channel replaced by ADR-CV-111 |
 | [ADR-CV-111](ADR-CV-111-the-bridge-posts-into-any-sessions-inbox.md) | The bridge posts each message into any session's inbox itself, whoever started it | Accepted |
+| [ADR-CV-112](ADR-CV-112-a-stop-stops-and-a-message-resumes-a-stopped-session.md) | A stop stops at once, and a message through the bridge resumes a stopped session | Accepted |
 
 What is deliberately left undone, and what would make each worth doing, is
 [`deferred.md`](deferred.md). A thing left undone with no trigger is a thing

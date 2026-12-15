@@ -3,7 +3,6 @@
 import json
 import os
 import time
-from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -301,33 +300,6 @@ async def test_a_message_to_a_stopped_session_resumes_it_first(tmp_path, world):
     assert [sid for _, sid in starter.woken] == [OLD] and starter.options == []
     assert delivered == ["Prompt test"] and out["delivered"] is True
     assert "it was stopped, so the bridge resumed it" in out["resumed"]
-
-
-async def test_a_message_to_a_session_left_down_while_parked_resumes_it_too(tmp_path, world):
-    # Seen 2026-11-21: after a restart the bridge leaves a parked session down; the Claude app still
-    # lists it, and a message to it is a sign the owner wants it back (owner, 2026-11-21).
-    from claude_voice import parking
-
-    async def known():
-        return {OLD}
-
-    async def deliver(name, text):
-        return {"delivered": True, "detail": ""}
-
-    root, live = world
-    store = Store(tmp_path / "b.db")
-    store.record_started(OLD, "Prompt test", str(root / "billing"))
-    parking.leave_down(store, OLD, "2026-11-21T08:00:00.000Z", {})
-    starter = Starter(live)
-    server = resuming(
-        tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=tmp_path / "none.log"
-    )
-    async with Client(server) as c:
-        out = (
-            await c.call_tool("message_active_session", {"session": "Prompt test", "message": "Hi"})
-        ).structured_content
-    assert [sid for _, sid in starter.woken] == [OLD]
-    assert "closed at the PC's shutdown, while parked" in out["resumed"]
 
 
 async def test_a_background_session_the_owner_started_is_known_from_its_job_record_too(tmp_path, world):
@@ -810,91 +782,16 @@ async def test_a_session_the_bridge_started_can_be_stopped_and_is_gone_after(tmp
 REMOTE = {"bridgeSessionId": "session_017invoices"}  # Claude Code's registry names the session's Remote Control link
 
 
-async def test_an_idle_background_session_with_remote_control_is_parked_not_stopped(tmp_path, world):
-    # Stopped, Claude Code would archive it in claude.ai and it would leave the owner's list in the app;
-    # closed by Claude Code itself once at rest, it stays there and can be woken (ADR-CV-107).
+async def test_an_idle_session_on_remote_control_is_stopped_at_once(tmp_path, world):
+    # Parked, it stayed running for up to 8 hours so the Claude app kept it listed; the owner gave
+    # that up, and a message through the bridge resumes it (ADR-CV-112).
     stopper = Stopper(world[1])
     async with Client(bridge_with_stop(tmp_path, world, Starter(world[1], entry=REMOTE), stopper)) as c:
         await c.call_tool("start_active_session", {"folder": "billing", "name": "invoices"})
         out = (await c.call_tool("stop_active_session", {"name": "invoices"})).structured_content
         listed = (await c.call_tool("list_active_sessions", {})).structured_content
-    assert out["status"] == "parked" and stopper.calls == []
-    # Said for the owner, who asked to stop it and will still see it in the app.
-    assert "about 8 hours after it last worked" in out["say"] and "now=true" in out["say"]
-    row = next(r for r in listed["sessions"] if r["claude_session_id"] == "sid-invoices")
-    assert row["parked"] is True and row["status"] == "idle"
-
-
-async def test_an_idle_session_whose_transcript_ends_on_a_tool_s_result_is_parked_too(tmp_path, world):
-    # Taken for still writing its last words (ledger F250), it would be archived by `claude stop`
-    # instead: a turn can end there, on a tool refused at the PC or a shutdown mid-tool.
-    stopper = Stopper(world[1])
-    result = SimpleNamespace(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "t1"}]})
-    server = bridge_with_stop(tmp_path, world, Starter(world[1], entry=REMOTE), stopper, transcript=[result])
-    async with Client(server) as c:
-        await c.call_tool("start_active_session", {"folder": "billing", "name": "invoices"})
-        out = (await c.call_tool("stop_active_session", {"name": "invoices"})).structured_content
-    assert out["status"] == "parked" and stopper.calls == []
-
-
-async def test_a_session_stopped_now_is_stopped_at_once_even_when_idle(tmp_path, world):
-    stopper = Stopper(world[1])
-    async with Client(bridge_with_stop(tmp_path, world, Starter(world[1], entry=REMOTE), stopper)) as c:
-        await c.call_tool("start_active_session", {"folder": "billing", "name": "invoices"})
-        parked = (await c.call_tool("stop_active_session", {"name": "invoices"})).structured_content
-        out = (await c.call_tool("stop_active_session", {"name": "invoices", "now": True})).structured_content
-        listed = (await c.call_tool("list_active_sessions", {})).structured_content
-    assert parked["status"] == "parked"
     assert out == {"name": "invoices", "status": "stopped"} and stopper.calls == ["sid-invoices"]
     assert "sid-invoices" not in {r["claude_session_id"] for r in listed["sessions"]}
-
-
-async def test_a_session_at_work_is_stopped_at_once_even_with_remote_control(tmp_path, world):
-    # Claude Code never closes a busy session, so parking one would leave it running.
-    stopper = Stopper(world[1])
-    busy = Starter(world[1], entry={**REMOTE, "status": "busy"})
-    async with Client(bridge_with_stop(tmp_path, world, busy, stopper)) as c:
-        await c.call_tool("start_active_session", {"folder": "billing", "name": "invoices"})
-        out = (await c.call_tool("stop_active_session", {"name": "invoices"})).structured_content
-    assert out == {"name": "invoices", "status": "stopped"} and stopper.calls == ["sid-invoices"]
-
-
-async def test_an_idle_session_with_a_background_task_still_running_is_stopped_at_once(tmp_path, world):
-    # Its turn ended, but the task it left running will start another: Claude Code holds back
-    # its close while the task runs, so parked, it would go on working.
-    stopper = Stopper(world[1])
-    task = SimpleNamespace(task="bcw", at=None)  # a task started in the background, not ended
-    bridge = bridge_with_stop(tmp_path, world, Starter(world[1], entry=REMOTE), stopper, transcript=[task])
-    async with Client(bridge) as c:
-        await c.call_tool("start_active_session", {"folder": "billing", "name": "invoices"})
-        out = (await c.call_tool("stop_active_session", {"name": "invoices"})).structured_content
-    assert out == {"name": "invoices", "status": "stopped"} and stopper.calls == ["sid-invoices"]
-
-
-async def test_a_parked_mark_goes_once_its_session_is_no_longer_running(tmp_path, world):
-    live = world[1]
-    async with Client(bridge_with_stop(tmp_path, world, Starter(live, entry=REMOTE), Stopper(live))) as c:
-        await c.call_tool("start_active_session", {"folder": "billing", "name": "invoices"})
-        await c.call_tool("stop_active_session", {"name": "invoices"})
-        parked = Store(tmp_path / "b.db").get_setting("parked")
-        (live / "invoices.json").unlink()  # Claude Code closed it
-        await c.call_tool("list_active_sessions", {})
-    assert set(parked) == {"sid-invoices"}
-    assert Store(tmp_path / "b.db").get_setting("parked") == {}
-
-
-async def test_a_session_shows_as_parked_only_until_it_works_again(tmp_path, world):
-    live = world[1]
-    async with Client(bridge_with_stop(tmp_path, world, Starter(live, entry=REMOTE), Stopper(live))) as c:
-        await c.call_tool("start_active_session", {"folder": "billing", "name": "invoices"})
-        await c.call_tool("stop_active_session", {"name": "invoices"})
-        entry = live / "invoices.json"
-        # The owner wrote to it from the app: it worked, and is at rest again.
-        worked = {**json.loads(entry.read_text(encoding="utf-8")), "statusUpdatedAt": 4_102_444_800_000}
-        entry.write_text(json.dumps(worked))
-        listed = (await c.call_tool("list_active_sessions", {})).structured_content
-    row = next(r for r in listed["sessions"] if r["claude_session_id"] == "sid-invoices")
-    assert "parked" not in row
 
 
 def owners_session(live, cwd, name, sid, **extra):

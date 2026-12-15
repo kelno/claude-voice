@@ -131,7 +131,6 @@ LAYERS = {
             "following",
             "offline",
             "every_session",
-            "parking",
             "routing",
             "calllog",
             "activity",

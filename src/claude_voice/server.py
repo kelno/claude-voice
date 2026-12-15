@@ -77,7 +77,6 @@ from . import (
     metrics,
     offline,
     org,
-    parking,
     passkeys,
     phone_hook,
     plugin_desk,
@@ -633,11 +632,11 @@ Sessions
 - A session gone from the list keeps its conversation, which
   attach_conversation resumes in place, with its history, so resume it rather
   than start afresh. A message you send through the bridge resumes one by
-  itself when it was stopped, when Claude Code closed it on its own, or when
-  it was parked and a PC shutdown closed it. A message the owner types to it in the Claude
-  app doesn't resume it, so that message waits unseen, with the session shown
-  offline in the app, until the session is resumed (list_active_sessions,
-  offline_in_app). A session that compacts itself (compact_after_turn) shows
+  itself, whether it was stopped or Claude Code closed it on its own. A
+  stopped one leaves the owner's list in the Claude app. One Claude Code
+  closed stays there, shown offline, and a message the owner types to it there
+  doesn't resume it, so it waits unseen until the session is resumed
+  (list_active_sessions, offline_in_app). A session that compacts itself (compact_after_turn) shows
   as compacting, usually for under two minutes, then carries on by itself,
   since the bridge tells it to, so don't resume it or nudge it. A "project" the owner names is
   a folder to the bridge, while claude.ai Projects, the chat workspaces, are
@@ -1258,8 +1257,6 @@ async def wake_interrupted(
     retry: float = 5.0,
     patience: float = 300.0,
     skip: Collection[str] = (),
-    still_parked: Callable[[str, str], bool] = lambda sid, cwd: False,
-    spawned: Callable[[], Mapping[str, str]] = dict,
     starting: Callable[[str], bool] = lambda sid: False,
 ) -> list[str]:
     """Wake the background sessions the last shutdown interrupted, the owner's own too.
@@ -1278,11 +1275,7 @@ async def wake_interrupted(
     there is one to wake, `ready` is asked every `retry` seconds until claude.ai answers, for up
     to `patience` seconds; past that they are woken anyway. The ids in `skip` were just resumed
     another way (wake_at_start.py) and are left out, and so are those `starting` says Claude Code
-    is still bringing up from a start just made (jobs.still_starting). So is a session stop_active_session had
-    parked (`still_parked`, by id and folder): parking only keeps it in the Claude app's list, and the
-    owner asked for it to stop (owner, 2026-11-21). It is marked left down (parking.leave_down, with
-    when Claude Code last started each session, from `spawned`), so it counts as closed until it
-    runs again.
+    is still bringing up from a start just made (jobs.still_starting).
     """
     todo = []
     for job in await background_jobs():
@@ -1301,12 +1294,6 @@ async def wake_interrupted(
         # and may show no pid yet (the review of 2026-12-05).
         # RULE: a session still starting is not woken again at start
         if starting(sid):
-            continue
-        # RULE: a session parked when the bridge last ran is not woken at start
-        if still_parked(sid, cwd):
-            log.info("left %s (%s) down: it was parked when the bridge last ran", job.get("name") or sid, sid)
-            # RULE: a parked session left down at start is marked as left down
-            parking.leave_down(store, sid, jobs.stamp(), spawned())
             continue
         todo.append((sid, cwd, str(job.get("name") or sid)))
     if todo and ready is not None:
@@ -1862,7 +1849,7 @@ def build_server(
         finally:
             looking.release()
 
-    async def wake_at_logon(was_live: set[str], was_parked: dict[str, float]) -> None:
+    async def wake_at_logon(was_live: set[str]) -> None:
         """First the sessions config.toml names to wake at every start, whether the bridge saw them
         running or not (wake_at_start.py); then the others the last shutdown interrupted."""
         resumed = await wake_at_start.wake(
@@ -1881,17 +1868,8 @@ def build_server(
             wake_background,
             connectors_reachable,
             skip=[*resumed, *compacting],
-            still_parked=lambda sid, cwd: parking.left_parked(was_parked, sid, last_write_ms(sid, cwd)),
-            spawned=lambda: jobs.spawned(daemon_log),
             starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
         )
-
-    def last_write_ms(sid: str, cwd: str) -> float | None:
-        """When a session's conversation was last written, in milliseconds; None without one."""
-        try:
-            return (projects_dir / project_key_for_directory(cwd) / f"{sid}.jsonl").stat().st_mtime * 1000
-        except OSError:
-            return None
 
     def runs_now(session: str) -> bool:
         """Whether a running session answers to this name or id; when several do, one runs."""
@@ -1983,14 +1961,12 @@ def build_server(
             )
             # What ran at the last look, read before the watcher's first look replaces it.
             was_live = watcher.last_seen_live()
-            # And which were parked, read before a listing drops the marks of sessions not running.
-            was_parked = parking.marks(store)
             task = asyncio.create_task(watch())
             # The service keeps the side-question reader ready, so the first answer is quick too.
             warming = asyncio.create_task(transcripts.shared_reader().warm())
             warming.add_done_callback(log_failure("warming the side-question reader"))
             # The served bridge starts at logon: bring back what the last shutdown stopped.
-            waking = asyncio.create_task(wake_at_logon(was_live, was_parked))
+            waking = asyncio.create_task(wake_at_logon(was_live))
             waking.add_done_callback(log_failure("the wake-up of interrupted sessions"))
         # The software report is built on a thread of its own, so the bridge listens at once.
         stop_software = software_report.start() if watch_interval else None
@@ -2393,22 +2369,19 @@ def build_server(
         return following.unread_reply(all_turns(str(d.get("sessionId")), str(d.get("cwd"))), mark)
 
     def closed_now() -> dict[str, jobs.Closed]:
-        """The sessions closed and not run since, by short id: by Claude Code on its own, or by a
-        shutdown while parked, the bridge then leaving them down at its start (parking.left_down)."""
-        down = parking.left_down(store, jobs.spawned(daemon_log))
-        # RULE: a session the bridge left down while parked counts as closed
-        closed = {short: jobs.Closed(parking.DOWN_WHY, at, by="") for short, at in down.items()}
-        return {**closed, **jobs.closed_by_claude_code(daemon_log)}
+        """The sessions Claude Code closed on its own and not run since, by short id."""
+        return jobs.closed_by_claude_code(daemon_log)
 
     def gone_now() -> dict[str, jobs.Closed]:
-        """The sessions a message through the bridge resumes, by short id: those closed (closed_now),
-        and those stopped on purpose and not run since (jobs.stopped), since a stop loses nothing."""
+        """The sessions a message through the bridge resumes, by short id: those Claude Code closed
+        (closed_now), and those stopped on purpose and not run since (jobs.stopped), since a stop
+        loses nothing (ADR-CV-112)."""
         # RULE: a message to a stopped session resumes it first
         return {**jobs.stopped(daemon_log), **closed_now()}
 
     def why_gone(sid: str) -> str:
-        """Why a session is no longer running, when Claude Code says, the bridge left it down or it was
-        stopped: empty otherwise."""
+        """Why a session is no longer running, when Claude Code closed it or it was stopped: empty
+        otherwise."""
         # RULE: a session Claude Code closed for low memory says why and how to resume it
         closed = gone_now().get(sid[:8])
         return closed.told() if closed else ""
@@ -3189,7 +3162,7 @@ def build_server(
             "minutes_since_update": row["minutes_since_update"],
             "sending": list(sending.get(str(row["claude_session_id"]), [])),
         }
-        for key in ("waiting_for", "question", "moved_to", "side_chat", "parked"):
+        for key in ("waiting_for", "question", "moved_to", "side_chat"):
             if key in row:
                 item[key] = row[key]
         if copy := desktop_copies().get(str(row["claude_session_id"])):
@@ -3205,8 +3178,7 @@ def build_server(
     ) -> dict[str, Any]:
         """Every running session with its status and one line on what it is doing.
         Answers "what are my sessions up to?" without reading each one.
-        kind is "desktop", "terminal" or "background" (no window), side_chat marks a desktop aside, and parked
-        marks one that stop_active_session parked.
+        kind is "desktop", "terminal" or "background" (no window), side_chat marks a desktop aside.
         copied_to, on a desktop session, names the copy the bridge made of it (the owner archives the original).
         With beads true, beads holds the beads store's open issues (labels and metadata included), those closed
         in the last day and when the store was last written, or only an error to tell the owner."""
@@ -3763,13 +3735,6 @@ def build_server(
         even_unread: Annotated[
             bool, Field(description="True stops it even though a relay hasn't read its reply yet.")
         ] = False,
-        now: Annotated[
-            bool,
-            Field(
-                description="True stops it at once even when idle, which takes it off the owner's session list in"
-                " the Claude app."
-            ),
-        ] = False,
     ) -> dict[str, Any]:
         """Stop a running session, whether the bridge started it or the owner opened it.
         It stops one with no window or in a terminal, in a folder open to the bridge, and any other gets status
@@ -3777,9 +3742,8 @@ def build_server(
         One whose reply a relay hasn't read yet gets status reply_unread, with read_from, so read it first, or
         pass even_unread to stop it anyway.
         A reply to a Claude Code session never holds it, because that session gets it by direct message.
-        An idle session on Remote Control, with no window, is parked rather than stopped (status parked, with
-        say for the owner), which means it stays at rest until Claude Code closes it itself, about 8 hours after
-        it last worked or sooner when memory runs low.
+        A stopped session leaves the owner's session list in the Claude app, and a message through the bridge
+        resumes it.
         One the bridge is compacting gets status compacting, since the bridge starts it again itself within
         two minutes, so stop it after that."""
         # Listed under the compaction's own process, it would be stopped by ending that process, and
@@ -3799,17 +3763,6 @@ def build_server(
         if waiting and not even_unread:
             unread_from = min(read_from(sid, m, target) for m in waiting.values())
             return {"name": name, "status": "reply_unread", "unread_by": list(waiting), "read_from": unread_from}
-        # Claude Code's own close of a session at rest keeps its claude.ai session; `claude stop`
-        # archives it, so the app no longer lists it (ADR-CV-107).
-        remote = target.get("kind") == "bg" and bool(target.get("bridgeSessionId"))
-        # Claude Code's own listing: a session taken for still writing its last words (still_writing)
-        # may have ended there, and parking one about to rest loses nothing.
-        # RULE: an idle background session with Remote Control is parked, not stopped
-        if remote and following.session_state(target, background_running) == "idle":
-            # RULE: a session stopped now is stopped at once, even when idle
-            if not now:
-                parking.park(store, sid, manager.clock() * 1000)
-                return {"name": name, "status": "parked", "say": parking.SAY.format(name=name)}
         stopped_by_owner(sid)
         try:
             if target.get("kind") == "bg":
@@ -3926,7 +3879,7 @@ def build_server(
         status is busy, idle, waiting (prompt says what it asks) or compacting (the bridge is compacting it and
         starts it again, usually within two minutes, so send it a message after that), and kind is "desktop",
         "terminal" or "background" (no window).
-        side_chat marks a desktop aside, and parked marks one that stop_active_session parked.
+        side_chat marks a desktop aside.
         number is the short number any tool taking a session also takes.
         app_url, on a session on Remote Control (offline_in_app ones too), is the link that opens it in the
         Claude app.
@@ -3935,8 +3888,7 @@ def build_server(
         with access "folder_not_open" (open_folder opens it once the owner confirms) or "folder_closed" (inside
         or holding a secret or system folder, so never opened).
         offline_in_app, when there are any, lists the sessions closed in the last 3 days that the Claude app
-        still lists, shown offline, which Claude Code closed on its own, or a PC shutdown closed while parked
-        (the bridge then leaves them down).
+        still lists, shown offline, which Claude Code closed on its own.
         A message the owner types to one there waits unseen until it runs again, so when the owner says they
         wrote to one, resume it with attach_conversation (claude_session_id, which also works for one closed
         earlier and not listed here), and check with read_session_output that their message arrived before
@@ -3984,7 +3936,6 @@ def build_server(
         now_ms = manager.clock() * 1000
         sessions = []
         live = live_sessions()
-        parking.prune(store, (str(d.get("sessionId")) for d in live))
         for d in live:
             if is_courier(d):
                 continue
@@ -4015,8 +3966,6 @@ def build_server(
             }
             if str(d.get("name") or "").startswith(SIDE_CHAT_PREFIX):
                 row["side_chat"] = True
-            if parking.parked(store, d):
-                row["parked"] = True
             proposal = name_proposal(d)
             if proposal:
                 row["name_proposal"] = {"name": proposal["name"], "why": proposal["why"]}
@@ -4209,16 +4158,15 @@ def build_server(
 
     async def stop_archived(d: dict[str, Any]) -> None:
         """Stop a background session the owner archived in the Claude app (app_sync.py), as
-        stop_active_session with now does: its parked mark goes too."""
+        stop_active_session does."""
         sid = str(d.get("sessionId"))
         stopped_by_owner(sid)
         await stop_background(sid)
 
     def stopped_by_owner(sid: str) -> None:
-        """Forget what would bring back a session the owner stops: its parked mark, and the mark a stop
-        of the bridge's own left on a compaction waiting on it, which would then wake it (the review of
-        2026-12-08). The compaction then takes the session for ended, as before ledger F367."""
-        parking.park(store, sid, None)
+        """Forget what would bring back a session the owner stops: the mark a stop of the bridge's own
+        left on a compaction waiting on it, which would then wake it (the review of 2026-12-08). The
+        compaction then takes the session for ended, as before ledger F367."""
         # RULE: a session the owner stops loses the mark the bridge's own stop left on its compaction
         mark_left_stopped(sid, "")
 
@@ -4325,8 +4273,8 @@ def build_server(
         )
 
     async def find_live_or_wake(session: str) -> tuple[dict[str, Any], str | None]:
-        """The running session `session` names; one that was stopped, that Claude Code closed on its own,
-        or a parked one a PC shutdown closed, is resumed first, and the second value says so."""
+        """The running session `session` names; one that was stopped, or that Claude Code closed on its
+        own, is resumed first, and the second value says so."""
         try:
             found = find_live(session)
         except ToolError:
@@ -5451,8 +5399,8 @@ def build_server(
         """Send to a session and return at once, for wait_for_session to get the reply.
         Returns once delivered, in a few seconds, so use it when your next step doesn't depend on the
         answer, then wait_for_session(after=next_after), or read_session_output(after=next_after)
-        later. A session that was stopped, that Claude Code closed on its own, or a parked one a PC shutdown
-        closed, is resumed first, and resumed says so."""
+        later. A session that was stopped, or that Claude Code closed on its own, is resumed first, and
+        resumed says so."""
         target, resumed = await find_live_or_wake(session)
         woke = {"resumed": resumed} if resumed else {}
         moved = moved_to(target)
@@ -5817,8 +5765,8 @@ def build_server(
         meanwhile), "not_received" (the message never reached its conversation), "moved" (the conversation now
         lives in moved_to, and nothing was sent), or "needs_choice" (it waits for its user to pick one of
         question.options).
-        A session that was stopped, that Claude Code closed on its own, or a parked one a PC shutdown closed, is
-        resumed first, and resumed says so.
+        A session that was stopped, or that Claude Code closed on its own, is resumed first, and resumed says
+        so.
         Its turns may start with messages it wrote before your question that you hadn't read (before_question
         counts them), which aren't its reply. When your question doesn't show in its conversation, its reply is only
         its final words, and what it wrote before them since you asked comes first in the same way."""

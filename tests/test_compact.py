@@ -489,7 +489,7 @@ async def test_a_session_being_compacted_is_not_stopped(bridge, listed):
         if listed:
             compaction_process(bridge)
         async with Client(bridge["server"]) as c:
-            stopped = await c.call_tool("stop_active_session", {"name": "desk", "now": True})
+            stopped = await c.call_tool("stop_active_session", {"name": "desk"})
         bridge["held"].set()
     assert stopped.structured_content["status"] == "compacting"
     assert [step[0] for step in bridge["done"] if step[0] in ("stop", "window")] == ["stop"]
@@ -636,8 +636,8 @@ async def test_a_session_s_name_is_looked_up_among_running_and_compacting_sessio
     async with reached(bridge["server"]) as app:
         await compaction_running(bridge, app)
         async with Client(bridge["server"]) as c:
-            either = await c.call_tool("stop_active_session", {"name": "DESK", "now": True})
-            by_old_name = await c.call_tool("stop_active_session", {"name": "old-desk", "now": True})
+            either = await c.call_tool("stop_active_session", {"name": "DESK"})
+            by_old_name = await c.call_tool("stop_active_session", {"name": "old-desk"})
         bridge["held"].set()
     assert either.is_error and "Desk" in either.content[0].text
     assert by_old_name.structured_content["status"] == "compacting"
@@ -1516,7 +1516,7 @@ async def test_a_session_the_owner_stops_loses_the_mark_the_bridge_s_own_stop_le
     left_stopped_by_the_bridge(bridge)
     restarted = bridge["build"]()
     async with reached(restarted), Client(restarted) as c:
-        await c.call_tool("stop_active_session", {"name": "desk", "now": True})
+        await c.call_tool("stop_active_session", {"name": "desk"})
         await until(lambda: False, tries=10)  # room for a wrong compaction and wake
     assert steps(bridge) == ["stop"]
     assert compactions.kept(bridge["store"]) == {}
