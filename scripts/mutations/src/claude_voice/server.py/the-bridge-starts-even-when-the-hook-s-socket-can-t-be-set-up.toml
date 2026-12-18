@@ -1,0 +1,5 @@
+[[rule]]
+name = "the bridge starts even when the hook's socket can't be set up"
+file = "src/claude_voice/server.py"
+find = '^\s*except OSError as missing:$'
+replace = 'except ZeroDivisionError as missing:'

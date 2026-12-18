@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -43,6 +44,10 @@ APPROVER_TOOLS = r"mcp__.+__approver_[a-z_]+"
 #: Where the bridge hears reports of approver calls. A Unix socket, so the kernel tells the
 #: bridge which process sent each one; a token would say only that the env file was read.
 REPORT_SOCKET = Path("~/.local/state/claude-voice/approver/report.sock")
+#: The fork's: where the bridge serves the hook its prompts API, in a folder only the owner can
+#: open. The hook sends the bridge's token and takes the answer back, an allow included, so it
+#: talks only to what the owner put there, never to whatever holds a port on 127.0.0.1.
+PROMPTS_SOCKET = Path("~/.local/state/claude-voice/hook/bridge.sock")
 
 
 class Bridge(Protocol):
@@ -173,12 +178,15 @@ def _approval_answer(answer: dict[str, Any]) -> dict[str, Any]:
 class HttpBridge:
     """The bridge's prompts API on this computer."""
 
-    def __init__(self, base: str, token: str) -> None:
+    def __init__(self, base: str, token: str, socket_path: Path | None = None) -> None:
         self.base, self.token = base.rstrip("/"), token
+        self.socket_path = socket_path  # the fork's: the bridge's owner-only socket, when given
 
     def _call(self, method: str, path: str, body: dict[str, Any] | None, timeout: float) -> tuple[int, Any]:
         """The status and body of one request; a refusal is a status, a broken connection raises."""
         data = json.dumps(body).encode() if body is not None else None
+        if self.socket_path is not None:
+            return self._over_socket(method, path, data, timeout)
         request = urllib.request.Request(  # noqa: S310 - always this computer's bridge
             self.base + path,
             data=data,
@@ -191,6 +199,20 @@ class HttpBridge:
                 return response.status, json.loads(raw) if raw else None
         except urllib.error.HTTPError as refused:
             return refused.code, None
+
+    def _over_socket(self, method: str, path: str, data: bytes | None, timeout: float) -> tuple[int, Any]:
+        """One request over the bridge's Unix socket, answered as `_call` answers."""
+        conn = _UnixConnection(str(self.socket_path), timeout)
+        try:
+            headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+            conn.request(method, path, body=data, headers=headers)
+            response = conn.getresponse()
+            raw = response.read()
+        finally:
+            conn.close()
+        if response.status >= 400:  # as urllib's HTTPError, a refusal is a status alone
+            return response.status, None
+        return response.status, json.loads(raw) if raw else None
 
     def open(self, body: dict[str, Any]) -> dict[str, Any]:
         status, opened = self._call("POST", "/api/v1/prompts", body, 5)
@@ -222,6 +244,19 @@ class HttpBridge:
 
     def report(self, body: dict[str, Any]) -> None:
         send_report(body)
+
+
+class _UnixConnection(http.client.HTTPConnection):
+    """HTTP over a Unix socket, for the bridge's owner-only prompts socket."""
+
+    def __init__(self, path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self.socket_path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.socket_path)
 
 
 def send_report(body: dict[str, Any], path: Path = REPORT_SOCKET) -> None:
@@ -325,7 +360,13 @@ def main() -> int:
     if not token:
         return 0
     port = os.environ.get("CLAUDE_VOICE_PORT", "8811")
-    out = handle(hook_input, HttpBridge(f"http://127.0.0.1:{port}", token), spoken_to=spoken_to())
+    if sys.platform == "win32":
+        bridge = HttpBridge(f"http://127.0.0.1:{port}", token)
+    else:
+        # The fork's: nothing else can hold the bridge's owner-only socket, as anything can a port.
+        # RULE: the hook reaches the bridge only over its owner-only socket
+        bridge = HttpBridge("http://localhost", token, socket_path=PROMPTS_SOCKET.expanduser())
+    out = handle(hook_input, bridge, spoken_to=spoken_to())
     if out:
         sys.stdout.write(json.dumps(out))
     return 0

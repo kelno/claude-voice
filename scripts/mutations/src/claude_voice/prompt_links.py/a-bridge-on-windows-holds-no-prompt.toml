@@ -1,0 +1,5 @@
+[[rule]]
+name = "a bridge on windows holds no prompt"
+file = "src/claude_voice/prompt_links.py"
+find = '^\s*if sys\.platform == "win32":$'
+replace = 'if False:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "the bridge serves the hook on a socket only the owner can open"
+file = "src/claude_voice/server.py"
+find = '^\s*safefile\.private_folder\(path\.parent\)$'
+replace = 'path.parent.mkdir(parents=True, exist_ok=True)'

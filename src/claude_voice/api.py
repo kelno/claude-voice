@@ -18,6 +18,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -48,6 +49,9 @@ SESSION_TOOLS = TALK_TOOLS | LOOK_TOOLS
 
 TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 PRIVATE_PATHS = ("/api/", "/ui")
+# What the permission hook asks the bridge over its socket (phone_hook.HttpBridge): open a prompt,
+# wait on it, close it.
+HOOK_ROUTES = re.compile(r"POST /api/v1/prompts|GET /api/v1/prompts/[^/]+/wait|POST /api/v1/prompts/[^/]+/close")
 
 
 def caller_address(scope: Scope) -> str:
@@ -56,6 +60,10 @@ def caller_address(scope: Scope) -> str:
     caller wrote there itself comes before that, so only the last entry counts. A request
     from another machine is that machine's: whatever reaches the bridge directly could write
     X-Forwarded-For itself, and pass for this computer or the tailnet."""
+    # The fork's: only this computer can reach a Unix socket, the hook's way in (ADR-CV-113).
+    # RULE: a request over a unix socket comes from this computer
+    if over_unix_socket(scope):
+        return "127.0.0.1"
     peer = str((scope.get("client") or ("", 0))[0])
     # RULE: another machine cannot claim to be here or on the tailnet
     if not _loopback(peer):
@@ -66,6 +74,15 @@ def caller_address(scope: Scope) -> str:
             if last:
                 return last
     return peer
+
+
+def over_unix_socket(scope: Scope) -> bool:
+    """Whether a request came over a Unix socket, which has no peer address and no port."""
+    return (
+        scope.get("type") in ("http", "websocket")
+        and scope.get("client") is None
+        and (scope.get("server") or ("", 0))[1] is None
+    )
 
 
 def from_tailnet_or_here(address: str) -> bool:
@@ -88,13 +105,25 @@ def from_private_network(address: str) -> bool:
 
 class TailnetOnly:
     """Refuses the event API and the companion app's files to anyone but this computer and
-    the tailnet, so they cannot be reached through Funnel; everything else passes."""
+    the tailnet, so they cannot be reached through Funnel; everything else passes. The fork's:
+    over the permission hook's socket, only the hook's own routes pass."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = str(scope.get("path", ""))
+        # A request over the hook's socket counts as this computer's, so it opens no more than the
+        # hook needs (the review of 2026-12-18).
+        # RULE: the hook's socket reaches only the hook's routes
+        if over_unix_socket(scope) and not HOOK_ROUTES.fullmatch(f"{scope.get('method')} {path}"):
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close"})
+                return
+            await JSONResponse({"error": "only the permission hook's routes are served here"}, 404)(
+                scope, receive, send
+            )
+            return
         # RULE: the event API answers only this computer and the tailnet
         if scope.get("type") == "http" and path.startswith(PRIVATE_PATHS):
             if not from_tailnet_or_here(caller_address(scope)):

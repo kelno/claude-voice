@@ -13,6 +13,8 @@ import math
 import os
 import re
 import secrets
+import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -91,6 +93,7 @@ from . import (
     roles,
     roster,
     routing,
+    safefile,
     session_modes,
     sign_in,
     software,
@@ -3590,14 +3593,14 @@ def build_server(
             sid, cwd = str(d.get("sessionId")), str(d.get("cwd"))
             path = projects_dir / project_key_for_directory(cwd) / f"{sid}.jsonl"
             try:
-                stat = path.stat()
+                written = path.stat()
             except OSError:
                 continue
-            size = stat.st_size
+            size = written.st_size
             seen = transcript_sizes.get(sid)
             transcript_sizes[sid] = size
             # RULE: a quiet session costs one look at its size even on the first look
-            if seen is None and stat.st_mtime < built_at:
+            if seen is None and written.st_mtime < built_at:
                 continue  # last written before the bridge started; the page has read it all
             # A session seen for the first time is announced too: after a restart the page reads
             # the open session as soon as the stream is back, while this first look takes seconds,
@@ -6671,7 +6674,8 @@ def serve_forever(cfg: Config) -> None:
     except Exception:  # the log must never keep the bridge from starting
         log.exception("the call log could not start; calls are not logged")
     try:
-        web_server(app, cfg.host, cfg.port).run()
+        hook_socket = None if sys.platform == "win32" else phone_hook.PROMPTS_SOCKET.expanduser()
+        web_server(app, cfg.host, cfg.port, hook_socket=hook_socket).run()
     finally:
         if CALLS:
             with contextlib.suppress(Exception):
@@ -6683,19 +6687,70 @@ RESTART_FIELDS = ("at", "reason", "by", "changes", "from", "to", "note")
 SHUTDOWN_SECONDS = 5  # how long a stop waits for open requests; event streams never end
 
 
-def web_server(app: Any, host: str, port: int) -> Any:
+def web_server(app: Any, host: str, port: int, hook_socket: Path | None = None) -> Any:
     """The HTTP server, which stops within seconds of being asked: it waits that long for
-    open requests, then closes the rest, so a restart never hangs on a stream."""
+    open requests, then closes the rest, so a restart never hangs on a stream. With
+    `hook_socket`, it serves the same app on that Unix socket too, for the permission hook."""
     import uvicorn
 
-    # No log config of its own, so uvicorn's lines, the request log included, reach the file.
-    config = uvicorn.Config(
-        app,
-        host=host,
-        port=port,
-        log_level="info",
-        log_config=None,
-        # RULE: the bridge stops within seconds even with a stream open
-        timeout_graceful_shutdown=SHUTDOWN_SECONDS,
-    )
-    return uvicorn.Server(config)
+    def config(**where: Any) -> Any:
+        # No log config of its own, so uvicorn's lines, the request log included, reach the file.
+        return uvicorn.Config(
+            app,
+            **where,
+            log_level="info",
+            log_config=None,
+            # RULE: the bridge stops within seconds even with a stream open
+            timeout_graceful_shutdown=SHUTDOWN_SECONDS,
+        )
+
+    class Served(uvicorn.Server):
+        def run(self, sockets: list[Any] | None = None) -> None:
+            if sockets is None and hook_socket is not None:
+                # The bridge's own port first: a second bridge on it stops there, before the hook's socket.
+                sockets = [config(host=host, port=port).bind_socket()]
+                hook = _hook_listener(hook_socket)
+                sockets += [hook] if hook is not None else []
+            super().run(sockets=sockets)
+
+    return Served(config(host=host, port=port))
+
+
+def _hook_listener(path: Path) -> socket.socket | None:
+    """The bound Unix socket the permission hook reaches the bridge on, in a folder only the owner
+    can open (ADR-CV-113). None when it can't be had, which is logged: the hook then can't reach the
+    bridge, and Claude Code shows its own box."""
+    try:
+        # RULE: the bridge serves the hook on a socket only the owner can open
+        safefile.private_folder(path.parent)
+        if path.exists() or path.is_symlink():
+            # A second bridge, a test run or a dev one, would take every hook from the live bridge,
+            # and leave them a dead socket once stopped (the review of 2026-12-18).
+            # RULE: a bridge leaves a hook socket another bridge serves alone
+            if not _left_by_a_stopped_bridge(path):
+                raise FileExistsError(f"{path} is served by another bridge, or isn't a socket")
+            path.unlink()
+        bound = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            bound.bind(str(path))
+            path.chmod(0o600)
+        except OSError:
+            bound.close()
+            raise
+        return bound
+    # RULE: the bridge starts even when the hook's socket can't be set up
+    except OSError as missing:
+        log.error("no socket for the permission hook, so no prompt is held for the passkey: %s", missing)
+        return None
+
+
+def _left_by_a_stopped_bridge(path: Path) -> bool:
+    """Whether `path` is a socket nothing listens on any more."""
+    if not stat.S_ISSOCK(path.lstat().st_mode):
+        return False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        try:
+            probe.connect(str(path))
+        except ConnectionRefusedError:
+            return True
+    return False

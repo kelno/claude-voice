@@ -32,6 +32,12 @@ COMMAND = 'rm -rf "D:/work/old-prototype"'
 ASKING = {"status": "waiting", "waitingFor": "permission prompt", "statusUpdatedAt": 1000}
 
 
+@pytest.fixture(autouse=True)
+def off_windows(monkeypatch):
+    """The bridge as it runs on Linux and macOS, where it holds prompts, on Windows' test run too."""
+    monkeypatch.setattr(prompt_links, "sys", types.SimpleNamespace(platform="linux"))
+
+
 def removal(command=COMMAND):
     """The phone hook's body for Claude Code's permission prompt on a shell command in session sid-7."""
     return {
@@ -537,3 +543,12 @@ def test_only_a_session_claude_code_lists_in_the_background_has_its_prompt_held(
     assert prompt_links.in_the_background(rows, "sid-7")
     assert not prompt_links.in_the_background(rows, "sid-9")
     assert not prompt_links.in_the_background(rows, str(missing))
+
+
+async def test_a_bridge_on_windows_holds_no_prompt(tmp_path, monkeypatch):
+    # There the hook reaches the bridge over 127.0.0.1, so whatever held the port while the bridge
+    # wasn't on it could answer the hook itself, and a passkey would guard nothing (the review of
+    # 2026-12-18).
+    monkeypatch.setattr(prompt_links, "sys", types.SimpleNamespace(platform="win32"))
+    links, book = hold_with(tmp_path, lambda: [{"sessionId": "sid-7", "kind": "bg", **ASKING}])
+    assert await links.hold(opened(book)) == 0

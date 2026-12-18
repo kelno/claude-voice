@@ -1,18 +1,19 @@
 """A background session's permission prompt, held for the owner's passkey (fork feature, ADR-CV-113).
 
-A background session has no screen. When Claude Code would ask the owner
-for permission there, no surface shows the prompt, and Claude Code refuses the call once nothing
-answers it: Claude Code's built-in check on removing a working folder ends that way, and allow
-rules can't pass it (ledger Q97, F339). A `PermissionRequest` hook's answer does pass it (Q195).
+A background session has no screen. When Claude Code would ask the owner for permission there, no
+surface shows the prompt, and Claude Code refuses the call once nothing answers it: Claude Code's
+built-in check on removing a working folder ends that way, and allow rules can't pass it (ledger
+Q97, F339). A `PermissionRequest` hook's answer does pass it (Q195).
 
 The owner's own Claude Code settings run upstream's phone hook for `PermissionRequest`, in every
-session. The hook hands each prompt to the bridge's prompts
-API. For a session Claude Code lists in the background, the bridge holds the prompt: it makes a
-passkey confirmation whose summary is the exact call, taken from the tool's input only, and tells
-the hook to wait as long as that confirmation lasts. The relays see its link wherever they see the
-prompt waiting. The owner's confirmation answers the prompt yes; a decline answers it no; with
-neither, the hook steps aside and Claude Code refuses the call, as it did before (behind its own box,
-which nobody sees there, about 90 seconds later).
+session. The hook hands each prompt to the bridge's prompts API, over a Unix socket only the owner
+can open; Windows has none, so a bridge there holds nothing. For a session Claude Code lists in the
+background, the bridge holds the prompt: it makes a passkey confirmation whose summary is the exact
+call, taken from the tool's input only, and tells the hook to wait as long as that confirmation
+lasts. The relays see its link wherever they see the prompt waiting. The owner's confirmation
+answers the prompt yes; a decline answers it no; with neither, the hook steps aside and Claude Code
+refuses the call, as it did before (behind its own box, which nobody sees there, about 90 seconds
+later).
 
 The fork's own; upstream's api.py and phone_hook.py only hook it in.
 """
@@ -23,6 +24,7 @@ import asyncio
 import itertools
 import json
 import logging
+import sys
 import unicodedata
 from collections.abc import Callable
 from typing import Any
@@ -157,6 +159,17 @@ class Links:
         if prompt.get("kind") != "approval":
             return None
         session = str(prompt.get("session") or "")
+        # There the hook reaches the bridge over 127.0.0.1, so whatever held the port while the bridge
+        # wasn't on it could answer the hook itself, and a passkey would guard nothing (the review of
+        # 2026-12-18).
+        # RULE: a bridge on windows holds no prompt
+        if sys.platform == "win32":
+            log.info(
+                "prompt %s for %s not held: the hook has no owner-only way to the bridge here",
+                prompt.get("id"),
+                session,
+            )
+            return 0
         # The hook gives up on the bridge after 5 s, and a held prompt it gave up on would leave a
         # dead link in the news (the review of 2026-12-07).
         # RULE: a held prompt's session is looked up off the event loop

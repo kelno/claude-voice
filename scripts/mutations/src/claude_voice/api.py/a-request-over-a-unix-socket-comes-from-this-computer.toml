@@ -1,0 +1,5 @@
+[[rule]]
+name = "a request over a unix socket comes from this computer"
+file = "src/claude_voice/api.py"
+find = '^\s*if over_unix_socket\(scope\):$'
+replace = 'if False:'

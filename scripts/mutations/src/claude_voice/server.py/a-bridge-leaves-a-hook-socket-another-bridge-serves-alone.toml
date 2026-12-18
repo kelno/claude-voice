@@ -1,0 +1,5 @@
+[[rule]]
+name = "a bridge leaves a hook socket another bridge serves alone"
+file = "src/claude_voice/server.py"
+find = '^\s*if not _left_by_a_stopped_bridge\(path\):$'
+replace = 'if False:'

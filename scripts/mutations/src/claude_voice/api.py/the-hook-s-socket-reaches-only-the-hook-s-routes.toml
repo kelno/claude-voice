@@ -1,0 +1,5 @@
+[[rule]]
+name = "the hook's socket reaches only the hook's routes"
+file = "src/claude_voice/api.py"
+find = '^\s*if over_unix_socket\(scope\) and not HOOK_ROUTES\.fullmatch\(f"\{scope\.get\(.method.\)\} \{path\}"\):$'
+replace = 'if False:'

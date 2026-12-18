@@ -1,0 +1,5 @@
+[[rule]]
+name = "the hook reaches the bridge only over its owner-only socket"
+file = "src/claude_voice/phone_hook.py"
+find = '^\s*bridge = HttpBridge\("http://localhost", token, socket_path=PROMPTS_SOCKET\.expanduser\(\)\)$'
+replace = 'bridge = HttpBridge(f"http://127.0.0.1:{port}", token)'
