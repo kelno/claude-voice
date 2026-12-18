@@ -552,3 +552,34 @@ async def test_a_bridge_on_windows_holds_no_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr(prompt_links, "sys", types.SimpleNamespace(platform="win32"))
     links, book = hold_with(tmp_path, lambda: [{"sessionId": "sid-7", "kind": "bg", **ASKING}])
     assert await links.hold(opened(book)) == 0
+
+
+class SilentBridge(HoldingBridge):
+    """A bridge holding the prompt, where no answer comes in time, or the wait breaks off."""
+
+    def __init__(self, opened, fails=False):
+        super().__init__(opened)
+        self.fails, self.closed = fails, []
+
+    def wait_for(self, prompt_id, seconds):
+        if self.fails:
+            raise LookupError("the bridge no longer knows it")
+        return None
+
+    def close(self, prompt_id, how):
+        self.closed.append(how)
+
+
+def test_a_held_prompt_nobody_answers_is_refused():
+    # Stepping aside leaves Claude Code's own box, which nothing shows in a background session,
+    # and on Linux it was seen waiting on it with no end (Claude Code 2.1.346, 2026-12-18).
+    hook_input = {"hook_event_name": "PermissionRequest", "session_id": "sid-7", "tool_name": "Bash"}
+    hook_input["tool_input"] = {"command": COMMAND}
+    for silent in (
+        SilentBridge({"id": "p1", "wait": True, "seconds": 600}),
+        SilentBridge({"id": "p1", "wait": True, "seconds": 600}, fails=True),
+    ):
+        decision = phone_hook.handle(hook_input, silent)["hookSpecificOutput"]["decision"]
+        assert decision["behavior"] == "deny" and "10 minutes" in decision["message"]
+    plain = SilentBridge({"id": "p2", "wait": True})
+    assert phone_hook.handle(hook_input, plain) == {} and plain.closed == ["timeout"]  # the box shows, as before

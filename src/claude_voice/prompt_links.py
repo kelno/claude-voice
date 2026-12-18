@@ -11,9 +11,9 @@ can open; Windows has none, so a bridge there holds nothing. For a session Claud
 background, the bridge holds the prompt: it makes a passkey confirmation whose summary is the exact
 call, taken from the tool's input only, and tells the hook to wait as long as that confirmation
 lasts. The relays see its link wherever they see the prompt waiting. The owner's confirmation
-answers the prompt yes; a decline answers it no; with neither, the hook steps aside and Claude Code
-refuses the call, as it did before (behind its own box, which nobody sees there, about 90 seconds
-later).
+answers the prompt yes; a decline answers it no; with neither, the hook refuses the call itself,
+rather than leave Claude Code's own box, which nobody sees there and which Claude Code doesn't
+always end.
 
 The fork's own; upstream's api.py and phone_hook.py only hook it in.
 """
