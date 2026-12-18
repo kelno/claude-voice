@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed, 2026-12-05, by the session building ledger F339. The owner said yes to the idea through the messenger the same day, after hearing its catch, that the passkey would then approve what Claude Code's built-in deletion check guards ("You like giving catches that aren't catches, like, that's the point. So yes, let's go.", translated by the messenger). That was a relayed yes, so the hook is switched on only after a review and the owner's own confirmation through `confirm_ask`. This record is Accepted then. The hook first ran from the relay channel's plugin; when ADR-CV-111 removed the plugin (2026-12-14), the session bringing this up to date moved it to the owner's own settings (2026-12-18), the day the owner said to bring it up to date and turn it on ("Ben oui, let's go.", relayed by the messenger).
+Accepted, 2026-12-18, by the owner, with their passkey through `confirm_ask`, after two reviews, and live-tested the same day on Linux. Proposed 2026-12-05 by the session building ledger F339. The owner said yes to the idea through the messenger the same day, after hearing its catch, that the passkey would then approve what Claude Code's built-in deletion check guards ("You like giving catches that aren't catches, like, that's the point. So yes, let's go.", translated by the messenger). The hook first ran from the relay channel's plugin. When ADR-CV-111 removed the plugin (2026-12-14), it moved to the owner's own settings (2026-12-18), the day the owner said to bring it up to date and turn it on ("Ben oui, let's go.", relayed by the messenger).
 
 ## Context
 
