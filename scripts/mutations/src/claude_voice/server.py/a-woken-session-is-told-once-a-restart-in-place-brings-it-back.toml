@@ -1,0 +1,6 @@
+[[rule]]
+name = "a woken session is told once a restart in place brings it back"
+file = "src/claude_voice/server.py"
+find = 'if sid in restarting:$'
+occurrence = 1
+replace = 'if False:'

@@ -4800,6 +4800,32 @@ def build_server(
                 resumed.append(sid)
         return resumed
 
+    async def told_once_idle(sid: str, text: str, what: str) -> str | None:
+        """Send `text` into session `sid` once Claude Code lists it idle after a wake, since it wakes a
+        session with no turn to take, and the session sits idle until told. A failed send is tried
+        again, CARRY_ON_TRIES times in all. None once sent; otherwise why not, when it wasn't seen
+        running within RESUMED_SECONDS or the last send failed. `what` names it in the log."""
+        why, tries = "it wasn't seen running after the wake", 0
+        deadline = time.monotonic() + RESUMED_SECONDS
+        while time.monotonic() < deadline and tries < CARRY_ON_TRIES:
+            # A restart in place, as the connectors check makes, takes it off the list for a while.
+            # RULE: a woken session is told once a restart in place brings it back
+            if sid in restarting:
+                deadline = time.monotonic() + RESUMED_SECONDS  # it is coming back
+            now = next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None)
+            if now is not None and session_state(now) == "idle" and sid not in restarting:
+                sent = await send_into(now, text)
+                if sent.get("delivered"):
+                    return None
+                # RULE: a woken session is told again when a send fails
+                why, tries = str(sent.get("detail")), tries + 1
+                log.info("%s %d not sent: %s", what, tries, why)
+                if tries < CARRY_ON_TRIES:
+                    await asyncio.sleep(CARRY_ON_RETRY_SECONDS)
+                deadline = time.monotonic() + RESUMED_SECONDS
+            await asyncio.sleep(0.2)
+        return why
+
     async def compaction(
         sid: str, name: str, cwd: str, instructions: str | None, remote: bool, kept: dict[str, Any]
     ) -> None:
@@ -4937,28 +4963,12 @@ def build_server(
 
         async def told_to_carry_on(outcome: str) -> None:
             """Tell the woken session to carry on, once it is running again. Untold, it sits idle for
-            good (ledger F119), so a failed send is tried again, and one never sent is recorded."""
+            good (ledger F119), so one never sent is recorded."""
             text = CARRY_ON if outcome == "compacted" else CARRY_ON_UNCOMPACTED
-            why, tries = "it wasn't seen running after the wake", 0
-            deadline = time.monotonic() + RESUMED_SECONDS
-            while time.monotonic() < deadline and tries < CARRY_ON_TRIES:
-                # A restart in place, as the connectors check makes, takes it off the list for a while.
-                # RULE: a session woken from its compaction is told to carry on after a restart in place
-                if sid in restarting:
-                    deadline = time.monotonic() + RESUMED_SECONDS  # it is coming back
-                now = listed()
-                if now is not None and session_state(now) == "idle" and sid not in restarting:
-                    # RULE: a session woken from its compaction is told to carry on
-                    sent = await send_into(now, text)
-                    if sent.get("delivered"):
-                        return
-                    # RULE: a session woken from its compaction is told again when a send fails
-                    why, tries = str(sent.get("detail")), tries + 1
-                    log.info("compact_after_turn %s (%s): carry-on %d not sent: %s", name, sid, tries, why)
-                    if tries < CARRY_ON_TRIES:
-                        await asyncio.sleep(CARRY_ON_RETRY_SECONDS)
-                    deadline = time.monotonic() + RESUMED_SECONDS
-                await asyncio.sleep(0.2)
+            # RULE: a session woken from its compaction is told to carry on
+            why = await told_once_idle(sid, text, f"compact_after_turn {name} ({sid}): carry-on")
+            if why is None:
+                return
             log.warning("compact_after_turn %s (%s): not told to carry on: %s", name, sid, why)
             # RULE: a session its compaction couldn't tell to carry on is recorded for the owner
             watcher.record(

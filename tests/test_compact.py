@@ -1054,7 +1054,7 @@ async def test_a_session_woken_from_its_compaction_can_be_restarted_in_place(tmp
     assert [step for step in steps(bridge) if step != "told"][:5] == ["stop", "compact", "wake", "stop", "wake"]
 
 
-async def test_a_session_woken_from_its_compaction_is_told_again_when_a_send_fails(tmp_path, monkeypatch):
+async def test_a_woken_session_is_told_again_when_a_send_fails(tmp_path, monkeypatch):
     # Its inbox not up a moment after its wake, the first carry-on fails (ledger F119).
     monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.1)
     box = Refusing()
@@ -1078,7 +1078,7 @@ async def test_a_session_its_compaction_couldn_t_tell_to_carry_on_is_recorded_fo
     assert session == "desk" and "couldn't confirm it told it to carry on" in text
 
 
-async def test_a_session_woken_from_its_compaction_is_told_to_carry_on_after_a_restart_in_place(tmp_path, monkeypatch):
+async def test_a_woken_session_is_told_once_a_restart_in_place_brings_it_back(tmp_path, monkeypatch):
     # The connectors check may restart it while it sits idle waiting to be told, and the restart can
     # take longer than the look for it running again (the review of 2026-12-08).
     go = asyncio.Event()
