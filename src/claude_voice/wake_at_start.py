@@ -7,8 +7,9 @@ update restart, and the owner couldn't reach it from the phone). Some sessions m
 so config.toml names them: a top-level `wake_at_start`, a list of session names or ids. At each
 start, after a boot or a restart of the bridge alone, the bridge resumes each one that isn't
 running, in place with its whole history and its saved options (Remote Control included), the way
-attach_conversation does; one already running is left alone. A name finds the newest session that
-had it, so it still works when the conversation behind the name changes; an id never changes.
+attach_conversation does; one already running is left alone. A name finds the session last active
+that had it (most_recent.py), so it still works when the conversation behind the name changes; an id
+never changes.
 """
 
 from __future__ import annotations
