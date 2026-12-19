@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session woken at the bridge's start is told to run its start-up steps"
+file = "src/claude_voice/server.py"
+find = 'telling = \[asyncio\.create_task\(told_at_start\(sid\)\) for sid in resumed\]'
+replace = 'telling = []'

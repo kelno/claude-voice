@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session woken at start that couldn't be told is recorded for the owner"
+file = "src/claude_voice/server.py"
+find = '"start_not_told",$'
+replace = '"something_else",'

@@ -326,3 +326,91 @@ async def test_a_compaction_not_begun_whose_session_no_longer_runs_at_start_is_d
     assert compactions.kept(store) == {}
     said = [r.message for r in caplog.records if "compact_after_turn" in r.message]
     assert len(said) == 1 and "dropped" in said[0]
+
+
+# Claude Code wakes a session with no turn to take, so a session that has steps to run at each start
+# (the chief's timers, ledger F451) sat idle until someone wrote to it (owner, 2026-12-19).
+
+OTHER = "7a1b2c3d-0000-4000-8000-000000000001"
+
+
+def told(sent):
+    """The messages the bridge sent, by the name it sent them to."""
+    return [(name, text) for name, text in sent if text == wake_at_start.TOLD]
+
+
+async def until(check, seconds=5.0):
+    for _ in range(int(seconds / 0.02)):
+        if check():
+            return
+        await asyncio.sleep(0.02)
+
+
+async def test_a_session_woken_at_the_bridge_s_start_is_told_to_run_its_start_up_steps(tmp_path, monkeypatch):
+    sent = []
+
+    async def deliver(name, text):
+        sent.append((name, text))
+        return {"delivered": True, "detail": ""}
+
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, work, _ = served(tmp_path, monkeypatch, ended, starter, deliver=deliver)
+    async with Client(srv) as c:
+        await settle(starter)
+        await until(lambda: told(sent))
+        await asyncio.sleep(0.2)  # room for a second, wrong message
+        await c.list_tools()
+    assert starter.woken == [(str(work), COORDINATOR)]
+    assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
+
+
+async def test_a_session_resumed_at_start_for_another_reason_is_not_told(tmp_path, monkeypatch):
+    # The wake of what a shutdown interrupted brings back a session the owner had at work; it carries
+    # on as it was, and has no start-up steps to run because the bridge started.
+    sent = []
+
+    async def deliver(name, text):
+        sent.append((name, text))
+        return {"delivered": True, "detail": ""}
+
+    def both(work):
+        return [*ended(work), {"sessionId": OTHER, "cwd": str(work), "state": "done", "name": "Other"}]
+
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, work, live = served(tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver)
+    entry = {"pid": PID, "sessionId": COORDINATOR, "cwd": str(work), "name": "Coordinator", "kind": "bg"}
+    (live / "coordinator.json").write_text(json.dumps({**entry, "status": "idle"}), encoding="utf-8")
+    async with Client(srv) as c:
+        await until(lambda: starter.woken)
+        await asyncio.sleep(0.5)  # room for a wrong message
+        await c.list_tools()
+    assert starter.woken == [(str(work), OTHER)] and told(sent) == []
+
+
+async def test_a_session_woken_at_start_that_couldn_t_be_told_is_recorded_for_the_owner(tmp_path, monkeypatch):
+    # Untold, it sits idle with its start-up steps not run, so the owner hears of it.
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.05)
+    tries = []
+
+    async def deliver(name, text):
+        tries.append(name)
+        return {"delivered": False, "detail": "its inbox isn't up"}
+
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(tmp_path, monkeypatch, ended, starter, deliver=deliver)
+    store = Store(tmp_path / "b.db")
+
+    def fed():
+        return store.db.execute("SELECT session, text FROM feed WHERE kind = 'start_not_told'").fetchall()
+
+    async with Client(srv) as c:
+        await until(fed)
+        await c.list_tools()
+    [(session, text)] = fed()
+    assert session == "Prompt test" and "couldn't confirm it told it to run its start-up steps" in text
+    assert len(tries) == server.CARRY_ON_TRIES

@@ -1892,6 +1892,8 @@ def build_server(
             resume_known,
             connectors_reachable,
         )
+        # RULE: a session woken at the bridge's start is told to run its start-up steps
+        telling = [asyncio.create_task(told_at_start(sid)) for sid in resumed]
         await wake_interrupted(
             manager.store,
             background_jobs,
@@ -1900,6 +1902,24 @@ def build_server(
             connectors_reachable,
             skip=[*resumed, *compacting],
             starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
+        )
+        await asyncio.gather(*telling)
+
+    async def told_at_start(sid: str) -> None:
+        """Tell a session resumed because config.toml names it to run its start-up steps, and record for
+        the owner one the bridge couldn't tell, since it then sits idle with its steps not run."""
+        why = await told_once_idle(sid, wake_at_start.TOLD, f"{wake_at_start.KEY} {sid}: start-up message")
+        if why is None:
+            log.info("told %s, woken at start, to run its start-up steps", sid)
+            return
+        log.warning("%s %s: not told to run its start-up steps: %s", wake_at_start.KEY, sid, why)
+        name = next((str(d.get("name")) for d in live_sessions() if str(d.get("sessionId")) == sid), sid)
+        # RULE: a session woken at start that couldn't be told is recorded for the owner
+        watcher.record(
+            name,
+            "start_not_told",
+            f"{name} was resumed as the bridge started, but the bridge couldn't confirm it told it to run its"
+            f" start-up steps, so it may sit idle until someone does: {why}",
         )
 
     def runs_now(session: str) -> bool:
