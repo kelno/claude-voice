@@ -3395,7 +3395,7 @@ def build_server(
             given = {k: v for k, v in options.items() if v is not None}
             printed = await start_background(str(path), wanted, **given, **how) or ""
         except Exception as exc:
-            raise ToolError(f"Claude Code could not start a session: {exc}") from None
+            raise ToolError(folder_access.could_not_start(exc, path)) from None
         return await once_listed(path, named, wanted, printed, before, started_in, where_note)
 
     async def wake_listed(path: Path, session_id: str) -> dict[str, Any]:
@@ -3441,7 +3441,7 @@ def build_server(
         try:
             printed = await wake_background(str(path), session_id) or ""
         except Exception as exc:
-            raise ToolError(f"Claude Code could not start a session: {exc}") from None
+            raise ToolError(folder_access.could_not_start(exc, path)) from None
         other = jobs.woken_as(printed)
         # RULE: a resume that starts a new session instead is stopped and said
         if other and other != session_id[:8]:
@@ -3565,7 +3565,7 @@ def build_server(
                 **how,
             )
         except Exception as exc:
-            raise ToolError(f"Claude Code could not start a session: {exc}") from None
+            raise ToolError(folder_access.could_not_start(exc, folder)) from None
         found = await appeared(name, folder)
         pid = int(found.get("pid") or 0)
         # The approver's process is fixed here, once; a session file written later cannot move it.

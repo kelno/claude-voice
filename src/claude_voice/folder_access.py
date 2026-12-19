@@ -191,6 +191,25 @@ def trust_in_claude_code(folder: str | Path, config: Path | None = None) -> str:
     return _mark_trusted(trust_root(Path(folder).resolve()).as_posix(), config or claude_config())
 
 
+# Claude Code's own words when it refuses a folder it was never trusted in.
+UNTRUSTED = "Workspace not trusted"
+
+
+def could_not_start(exc: BaseException, folder: str | Path) -> str:
+    """What a refused start or wake answers: Claude Code's reason, and for an untrusted folder the
+    next step a session can take itself, since Claude Code's own advice (accept its prompt at a
+    terminal) is out of a background session's reach (ledger F465)."""
+    said = f"Claude Code could not start a session: {exc}"
+    # RULE: a start refused for an untrusted folder names open_folder on that folder
+    if UNTRUSTED not in str(exc):
+        return said
+    return (
+        f'{said} A session can\'t answer that prompt, so call open_folder with folder "{folder}" instead and'
+        " send the owner its link: once they confirm with their passkey, Claude Code trusts the folder,"
+        " and the start can be tried again."
+    )
+
+
 def trust_new_folder(folder: str | Path, config: Path | None = None) -> str:
     """Mark a folder the bridge has just made trusted in Claude Code: that folder alone, even inside
     a repository, since the owner approved trust only for it. Returns the key set; raises OSError or

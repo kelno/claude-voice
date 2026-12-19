@@ -1117,3 +1117,18 @@ async def test_a_start_claude_code_refuses_is_reported_with_its_reason(tmp_path,
     async with Client(bridge(tmp_path, world, refuses)) as c:
         bad = await c.call_tool("start_active_session", {"folder": "billing", "name": "x"})
     assert bad.is_error and bad.content[0].text.endswith(": Claude Code could not start a session: claude not found")
+
+
+async def test_a_start_refused_for_an_untrusted_folder_names_open_folder_on_that_folder(tmp_path, world):
+    root, _ = world
+
+    async def refuses(cwd, name, **how):
+        raise RuntimeError(
+            f"Workspace not trusted. Run `claude` in {cwd} once and accept the trust prompt, then retry."
+        )
+
+    async with Client(bridge(tmp_path, world, refuses)) as c:
+        bad = await c.call_tool("start_active_session", {"folder": "billing", "name": "x"})
+    text = bad.content[0].text
+    assert bad.is_error and "Workspace not trusted" in text
+    assert f'call open_folder with folder "{root / "billing"}"' in text

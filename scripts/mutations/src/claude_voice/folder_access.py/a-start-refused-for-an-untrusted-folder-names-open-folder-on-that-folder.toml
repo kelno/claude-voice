@@ -1,0 +1,5 @@
+[[rule]]
+name = "a start refused for an untrusted folder names open_folder on that folder"
+file = "src/claude_voice/folder_access.py"
+find = 'if UNTRUSTED not in str\(exc\):'
+replace = 'if True:'
