@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from .store import Store
@@ -49,31 +50,34 @@ def refusal(d: dict[str, Any], folder_open: bool) -> dict[str, Any] | None:
     return None
 
 
-def known(store: Store, session: str, jobs_dir: Path) -> dict[str, Any] | None:
+def known(
+    store: Store, session: str, jobs_dir: Path, last_active: Callable[[dict[str, Any]], float] | None = None
+) -> dict[str, Any] | None:
     """A session that isn't running, by its id, or by its name as a relay says it (in other capitals,
-    without the asterisk or a status), the owner's first, as its asterisk shows, then the newest
-    that had it, so a name used again finds the conversation
-    behind it now, not an older one that once had it exactly; only then by a name it had before,
-    so another session's old name never beats a session's own, as for a running one. From the
-    bridge's own record of what it started and from Claude Code's job records, which every
-    background session has. Same shape as Store.started_session."""
+    without the asterisk or a status), the one last active when several had it (`last_active`, else
+    their records' times); only then by a name it had before, so another session's old name never
+    beats a session's own, as for a running one. Same shape as Store.started_session."""
     from . import renames  # a part beside this one: imported when needed, not when loaded
 
+    found = renames.find(rows(store, jobs_dir), session, last_active)
+    return {k: found[k] for k in ("claude_session_id", "name", "cwd")} if found else None
+
+
+def rows(store: Store, jobs_dir: Path) -> list[dict[str, Any]]:
+    """Every session the bridge knows of that may not run now, one row per conversation, shaped as
+    Claude Code lists a running one, with the names it had: from the bridge's own record of what it
+    started and from Claude Code's job records, which every background session has."""
     old = store.old_names()
+    by_id: dict[str, dict[str, Any]] = {}
     # RULE: a background session the owner started is known from its job record too
-    sessions = [*_started(store), *_job_records(jobs_dir)]
-    # RULE: a session not running is found by the newest that had its name
-    newest_first = sorted(sessions, key=lambda pair: pair[0], reverse=True)
-    # RULE: a session not running is found by the owner's name before an unmarked one
-    newest_first.sort(key=lambda pair: renames.is_marked(pair[1]["name"]), reverse=True)
-    # RULE: a session not running is found by its own name before another's old name
-    for old_names in (False, True):
-        for _, found in newest_first:
-            sid = found["claude_session_id"]
-            row = {"sessionId": sid, "name": found["name"], "aliases": old.get(sid, [])}
-            if renames.called(row, session, old_names=old_names, any_case=True):
-                return found
-    return None
+    # RULE: a session not running is known by its job record before the bridge's record of its start
+    for when, found in [*_started(store), *_job_records(jobs_dir)]:
+        sid = found["claude_session_id"]
+        # Claude Code's record keeps the name it has now, the bridge's the name it started under.
+        name = found["name"] or by_id.get(sid, {}).get("name") or sid
+        row = {**found, "name": name, "sessionId": sid, "aliases": old.get(sid, []), "updatedAt": when * 1000}
+        by_id[sid] = row
+    return list(by_id.values())
 
 
 def _started(store: Store) -> list[tuple[float, dict[str, Any]]]:
@@ -91,7 +95,8 @@ def _when(stamp: Any) -> float:
 
 
 def _job_records(jobs_dir: Path) -> list[tuple[float, dict[str, Any]]]:
-    """Every background session with a job record, with when the record last changed."""
+    """Every background session with a job record, with when the record last changed; its name is
+    None when the record holds none."""
     out = []
     for path in jobs_dir.glob("*/state.json"):
         try:
@@ -100,7 +105,7 @@ def _job_records(jobs_dir: Path) -> list[tuple[float, dict[str, Any]]]:
             continue
         sid, name, cwd = record.get("sessionId"), record.get("name"), record.get("cwd")
         if sid and cwd:
-            found = {"claude_session_id": str(sid), "name": str(name or sid), "cwd": str(cwd)}
+            found = {"claude_session_id": str(sid), "name": str(name) if name else None, "cwd": str(cwd)}
             out.append((_when(record.get("updatedAt")), found))
     return out
 
@@ -108,4 +113,5 @@ def _job_records(jobs_dir: Path) -> list[tuple[float, dict[str, Any]]]:
 def job_records(jobs_dir: Path) -> list[dict[str, Any]]:
     """The background sessions Claude Code has a job record for, oldest first, as
     Store.started_session gives one."""
-    return [k for _, k in sorted(_job_records(jobs_dir), key=lambda pair: pair[0])]
+    newest_last = sorted(_job_records(jobs_dir), key=lambda pair: pair[0])
+    return [{**k, "name": k["name"] or k["claude_session_id"]} for _, k in newest_last]

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a name several sessions answer to reaches the one last active"
+file = "src/claude_voice/renames.py"
+find = 'return max\(found, key=last_active or most_recent\.recorded\)'
+replace = 'return found[0]'

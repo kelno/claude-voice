@@ -1,0 +1,5 @@
+[[rule]]
+name = "without a transcript a session was last active when its record last changed"
+file = "src/claude_voice/most_recent.py"
+find = 'for key in \("updatedAt", "startedAt"\):'
+replace = 'for key in ():'

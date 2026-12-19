@@ -168,6 +168,7 @@ LAYERS = {
             "settings_edit",
             "idle",
             "prompt_links",
+            "most_recent",
         ),
         2,
     ),

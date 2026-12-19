@@ -130,32 +130,22 @@ def called(d: dict[str, Any], session: str, old_names: bool = False, any_case: b
     return old_names and (any(same(n) for n in d.get("aliases", [])) or same(d.get("deliver_to")))
 
 
-class Ambiguous(LookupError):
-    """A name that, its capitals and asterisk aside, names more than one running session."""
-
-    def __init__(self, session: str, names: list[str]) -> None:
-        listed = ", ".join(repr(n) for n in names)
-        super().__init__(f"{session!r} could be any of {listed}, which differ only by capitals or an asterisk")
-        self.names = names
-
-
-def find(rows: list[dict[str, Any]], session: str) -> dict[str, Any] | None:
-    """The running session `session` names: by its own name, exactly, then whatever the capitals and
-    the asterisk, as a name said aloud comes back with the capitals the transcription chose and no
+def find(
+    rows: list[dict[str, Any]], session: str, last_active: Callable[[dict[str, Any]], float] | None = None
+) -> dict[str, Any] | None:
+    """The session `session` names: by its id or its own name, whatever the capitals, the asterisk
+    and a status, as a name said aloud comes back with the capitals the transcription chose and no
     asterisk; only then by a name it had, the same way, so another session's old name never beats a
-    session's own ("Chief" finds "Chief*" before the session once called "Chief").
-    Raises Ambiguous when, capitals and asterisk aside, it names more than one session and none exactly."""
+    session's own ("Chief" finds "Chief*" before the session once called "Chief"). When several
+    answer to it, the one last active (most_recent.py), by `last_active` or else by their records."""
+    from . import most_recent  # the fork's own part, imported where it hooks in
+
+    # RULE: a session's own name is found before another's old name
     for old_names in (False, True):
-        # RULE: a session's own name is found before another's old name
-        exact = next((d for d in rows if called(d, session, old_names)), None)
-        if exact is not None:
-            return exact
         found = [d for d in rows if called(d, session, old_names, any_case=True)]
-        # RULE: names that differ only by capitals are all refused unless one is exact
-        if len(found) > 1:
-            raise Ambiguous(session, [str(d.get("name")) for d in found])
         if found:
-            return found[0]
+            # RULE: a name several sessions answer to reaches the one last active
+            return max(found, key=last_active or most_recent.recorded)
     return None
 
 

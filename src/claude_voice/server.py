@@ -77,6 +77,7 @@ from . import (
     machines,
     mailbox,
     metrics,
+    most_recent,
     offline,
     org,
     passkeys,
@@ -1887,7 +1888,7 @@ def build_server(
             # A compaction taken up again wakes its session itself, once its own process has ended.
             # RULE: a session whose compaction is taken up again is not woken at start
             lambda session: runs_now(session) or session in compacting,
-            lambda session: every_session.known(store, session, jobs_dir),
+            lambda session: every_session.known(store, session, jobs_dir, last_active),
             resume_known,
             connectors_reachable,
         )
@@ -1902,10 +1903,11 @@ def build_server(
         )
 
     def runs_now(session: str) -> bool:
-        """Whether a running session answers to this name or id; when several do, one runs."""
+        """Whether a running session answers to this name or id, so a wake at start never starts a
+        second one under a name already running; when several addresses fit, one runs."""
         try:
-            return named(live_sessions(), session) is not None
-        except (renames.Ambiguous, org.Ambiguous):
+            return named(live_sessions(), session, closed_too=False) is not None
+        except org.Ambiguous:
             return True
 
     async def resume_known(found: dict[str, Any]) -> None:
@@ -2183,15 +2185,13 @@ def build_server(
     def followed(session: str, quiet: bool = False) -> str | None:
         """The id of a session the relay follows, by name or id, or None; with `quiet`, one it
         follows quietly too."""
+        live = {str(d.get("sessionId")): d for d in live_sessions()}
         rows = [
-            {"sessionId": k, "name": m.get("name")}
+            {**live.get(k, {}), "sessionId": k, "name": m.get("name")}
             for k, m in mine().items()
             if following.stance(m) == "followed" or (quiet and following.stance(m) == "quiet")
         ]
-        try:
-            found = renames.find(rows, session)
-        except renames.Ambiguous as exc:
-            raise ToolError(f"{exc}, so give one exactly") from exc
+        found = renames.find(rows, session, last_active)
         return str(found["sessionId"]) if found else None
 
     def owner_typed_since_read(d: dict[str, Any]) -> int | None:
@@ -2351,10 +2351,10 @@ def build_server(
         """Move the read mark on the session a call started, resumed, messaged, asked or read, and
         follow it after a message or a question still unanswered."""
         target = None
-        named = args.get("session") or (structured.get("session") if tool == "wait_for_session" else None)
-        if tool in READ_MARKING_TOOLS and named:
-            with contextlib.suppress(renames.Ambiguous):  # the call itself was refused
-                target = renames.find(list(live.values()), str(named))
+        said = args.get("session") or (structured.get("session") if tool == "wait_for_session" else None)
+        if tool in READ_MARKING_TOOLS and said:
+            with contextlib.suppress(org.Ambiguous):  # the call itself was refused
+                target = named(list(live.values()), str(said))
         elif tool in STARTING_TOOLS and structured.get("claude_session_id"):
             target = live.get(str(structured["claude_session_id"]))
         reached = structured.get("next_after")
@@ -4345,7 +4345,7 @@ def build_server(
         try:
             found = find_live(session)
         except ToolError:
-            known = every_session.known(store, session, jobs_dir)
+            known = every_session.known(store, session, jobs_dir, last_active)
             # RULE: a message to a session stopped for its compaction says it is coming back
             if known and str(known["claude_session_id"]) in compacting:
                 raise ToolError(compactions.NOT_SENT.format(name=known["name"])) from None
@@ -4389,18 +4389,29 @@ def build_server(
         """The running sessions, leaving out the bridge's own messengers; find_live checks the folder."""
         return [d for d in live_sessions() if not is_courier(d)]
 
-    def named(rows: list[dict[str, Any]], session: str) -> dict[str, Any] | None:
-        """The running session `session` names: by its name, id or a name it had, and
-        otherwise by its address in the org chart. Words that fit several raise
-        renames.Ambiguous or org.Ambiguous."""
-        found = renames.find(rows, session)
-        return found if found is not None else org.find(rows, session, org_now().placer())
+    def last_active(d: dict[str, Any]) -> float:
+        """When session `d` last did anything, which picks among sessions that share a name."""
+        return most_recent.last_active(d, projects_dir)
+
+    def named(rows: list[dict[str, Any]], session: str, closed_too: bool = True) -> dict[str, Any] | None:
+        """The session among `rows` that `session` names: by its name, id or a name it had, the one
+        last active when several answer to it, and otherwise by its address in the org chart. With
+        `closed_too`, sessions not running count as well, and a name that means one of them gives None,
+        as a name means the conversation last worked with, running or not (most_recent.py).
+        Words that fit several addresses raise org.Ambiguous."""
+        pool = rows
+        if closed_too:
+            here = {str(d.get("sessionId")) for d in [*rows, *live_sessions()]}
+            # RULE: a name reaches a session not running when it was active after every running one
+            pool = [*rows, *(r for r in every_session.rows(store, jobs_dir) if r["sessionId"] not in here)]
+        found = renames.find(pool, session, last_active)
+        if found is None:
+            return org.find(rows, session, org_now().placer())
+        return found if any(found is d for d in rows) else None
 
     def named_for_voice(rows: list[dict[str, Any]], session: str) -> dict[str, Any] | None:
         try:
             return named(rows, by_number(session))
-        except renames.Ambiguous as exc:
-            raise ToolError(f"{exc}, so give one exactly, as list_active_sessions names them") from exc
         except org.Ambiguous as exc:
             raise ToolError(str(exc)) from None
 
@@ -4416,7 +4427,7 @@ def build_server(
         # RULE: a call to a session being compacted while claude code doesn't list it says it is being compacted
         if compaction is not None:
             return compactions.AWAY.format(name=compaction["name"])
-        known = every_session.known(store, session, jobs_dir)
+        known = every_session.known(store, session, jobs_dir, last_active)
         if known is None:
             return (
                 f"No session called {session!r} is running, and list_active_sessions lists those that are. A"
@@ -4425,10 +4436,18 @@ def build_server(
             )
         sid = str(known["claude_session_id"])
         why = why_gone(sid)
-        return (
+        out = (
             f"{session!r} is not running" + (f", since it was {why}" if why else "") + ". Its conversation is kept,"
             f" and attach_conversation with claude_session_id {sid} resumes it."
         )
+        older = renames.find(reachable(), session, last_active)
+        # RULE: a name that means a session not running names the older one still running
+        if older is not None and str(older.get("sessionId")) != sid:
+            out += (
+                f" {older['name']!r} runs too, under that name, but was last active before it; its"
+                f" claude_session_id, {older['sessionId']}, reaches it."
+            )
+        return out
 
     def find_live(session: str) -> dict[str, Any]:
         d = find_any_live(session)
@@ -6366,7 +6385,10 @@ def build_server(
         """A running session or one of the bridge's own, by name or id, as the page shows it."""
         session = by_number(session)
         rows = fleet_recap()["sessions"]
-        found = renames.find([{**row, "sessionId": row["id"]} for row in rows], session)  # Ambiguous is a LookupError
+        live = {str(d.get("sessionId")): d for d in live_sessions()}
+        found = renames.find(
+            [{**live.get(row["id"], {}), **row, "sessionId": row["id"]} for row in rows], session, last_active
+        )
         if found is not None:
             return {"id": found["id"], "number": found.get("number"), "name": found["name"], "kind": found["kind"]}
         by_address = org.find(reachable(), session, org_now().placer())

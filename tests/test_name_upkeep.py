@@ -327,17 +327,6 @@ def stopped(tmp_path, sid, name, when):
     record.write_text(json.dumps({"sessionId": sid, "name": name, "cwd": str(tmp_path), "updatedAt": when}))
 
 
-def test_a_session_not_running_is_found_by_the_owner_s_name_before_an_unmarked_one(tmp_path):
-    # Older sessions were named exactly "Arborist"; the one the owner marked may carry a status, and an
-    # old one resumed a moment to read it may be newer.
-    stopped(tmp_path, "owners", "Arborist* (waiting)", "2026-11-26T10:00:00Z")
-    stopped(tmp_path, "older", "Arborist", "2026-11-26T11:00:00Z")
-    store = Store(tmp_path / "b.db")
-    for said in ("Arborist", "Arborist*", "arborist"):
-        assert every_session.known(store, said, tmp_path / "jobs")["claude_session_id"] == "owners"
-    assert every_session.known(store, "older", tmp_path / "jobs")["name"] == "Arborist"
-
-
 async def test_a_resume_without_a_label_keeps_the_name_it_had(world):
     # Given a folder, a resume would otherwise run under a name made from it, and the owner's name,
     # kept in the bridge only for a session in a window, would no longer show.

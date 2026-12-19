@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session was last active when its transcript last changed"
+file = "src/claude_voice/most_recent.py"
+find = 'return transcript_path\(str\(sid\), str\(cwd\), projects_dir\)\.stat\(\)\.st_mtime'
+replace = 'raise OSError'

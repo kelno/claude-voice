@@ -9,6 +9,7 @@ showed it compacted). The owner's wish (2026-11-13, ledger F32): the session pic
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import time
@@ -629,9 +630,14 @@ def test_the_connectors_check_leaves_a_session_being_compacted_alone():
 async def test_a_session_s_name_is_looked_up_among_running_and_compacting_sessions_together(bridge):
     # The second review of 2026-12-05 (ledger F340): looked up among the sessions being compacted
     # alone, a name that fits a running session too found the one being compacted, and a name the
-    # session had before was not found at all.
+    # session had before was not found at all. The running one here was active since, so the name is
+    # its own (ledger F447); it runs in the desktop app, so a stop of it is refused, not made.
     other = {**bridge["entry"], "pid": 9, "sessionId": "sid-9", "name": "Desk", "status": "idle"}
+    other = {**other, "kind": "interactive", "entrypoint": "claude-desktop"}
     (bridge["live"] / "9.json").write_text(json.dumps(other), encoding="utf-8")
+    later = transcripts.transcript_path("sid-9", other["cwd"], bridge["projects"])
+    later.write_text("{}\n", encoding="utf-8")
+    os.utime(later, (time.time() + 3600, time.time() + 3600))
     bridge["store"].rename("sid-7", "desk", "desk", ["old-desk"])
     async with reached(bridge["server"]) as app:
         await compaction_running(bridge, app)
@@ -639,7 +645,7 @@ async def test_a_session_s_name_is_looked_up_among_running_and_compacting_sessio
             either = await c.call_tool("stop_active_session", {"name": "DESK"})
             by_old_name = await c.call_tool("stop_active_session", {"name": "old-desk"})
         bridge["held"].set()
-    assert either.is_error and "Desk" in either.content[0].text
+    assert either.structured_content["status"] == "not_stoppable"
     assert by_old_name.structured_content["status"] == "compacting"
     assert [step for step in bridge["done"] if step[0] == "stop"] == [("stop", "sid-7")]  # the compaction's own
 

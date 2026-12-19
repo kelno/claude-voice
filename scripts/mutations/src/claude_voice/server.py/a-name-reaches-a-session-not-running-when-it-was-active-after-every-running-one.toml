@@ -1,0 +1,5 @@
+[[rule]]
+name = "a name reaches a session not running when it was active after every running one"
+file = "src/claude_voice/server.py"
+find = 'pool = \[\*rows, \*\(r for r in every_session\.rows\(store, jobs_dir\) if r\["sessionId"\] not in here\)\]'
+replace = 'pool = rows'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session not running is known by its job record before the bridge's record of its start"
+file = "src/claude_voice/every_session.py"
+find = 'for when, found in \[\*_started\(store\), \*_job_records\(jobs_dir\)\]:'
+replace = 'for when, found in [*_job_records(jobs_dir), *_started(store)]:'

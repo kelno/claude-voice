@@ -332,11 +332,3 @@ def test_a_session_name_is_found_whatever_its_capitals():
     assert renames.find(rows, "Test Engine Session")["sessionId"] == "a"
     renamed = {"name": "x", "sessionId": "b", "aliases": ["Old Name"]}
     assert renames.find([*rows, renamed], "old name")["sessionId"] == "b"
-
-
-def test_names_that_differ_only_by_capitals_are_all_refused_unless_one_is_exact():
-    rows = [{"name": "Billing", "sessionId": "a"}, {"name": "billing", "sessionId": "b"}]
-    with pytest.raises(renames.Ambiguous) as refused:
-        renames.find(rows, "BILLING")
-    assert refused.value.names == ["Billing", "billing"]
-    assert renames.find(rows, "billing")["sessionId"] == "b"
