@@ -188,6 +188,21 @@ def no_writes_to_the_owners_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def not_the_owners_sessions(tmp_path_factory, monkeypatch):
+    """A bridge a test builds reads Claude Code's job records and transcripts from empty folders of its
+    own, unless the test names others. build_server's defaults are this PC's own, fixed at import, so a
+    name a test looked up could find one of the owner's real sessions: a real record named "Prompt test"
+    once made a test's name ambiguous, and a name reaches the session last active, real or not."""
+    from claude_voice import server
+
+    function = server.build_server
+    code, defaults = function.__code__, function.__defaults__ or ()
+    named = code.co_varnames[code.co_argcount - len(defaults) : code.co_argcount]
+    own = {"jobs_dir": tmp_path_factory.mktemp("jobs"), "projects_dir": tmp_path_factory.mktemp("projects")}
+    monkeypatch.setattr(function, "__defaults__", tuple(own.get(n, d) for n, d in zip(named, defaults, strict=True)))
+
+
+@pytest.fixture(autouse=True)
 def not_the_bridges_own_service(tmp_path_factory, monkeypatch):
     """A session can run under systemd, as the bridge does, so a test could take itself for the
     service starting and write the bridge's restart record. The suite is never the service, and
