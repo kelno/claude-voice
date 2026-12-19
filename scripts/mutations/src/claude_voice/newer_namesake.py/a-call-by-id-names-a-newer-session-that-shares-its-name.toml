@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call by id names a newer session that shares its name"
+file = "src/claude_voice/newer_namesake.py"
+find = 'if reached is None or reached is given:'
+replace = 'if True:'

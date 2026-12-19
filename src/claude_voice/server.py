@@ -78,6 +78,7 @@ from . import (
     mailbox,
     metrics,
     most_recent,
+    newer_namesake,
     offline,
     org,
     passkeys,
@@ -2705,6 +2706,7 @@ def build_server(
                 lambda: relay_notes.text(relay_note_files),
             ),
             fleet.middleware(across),
+            newer_namesake.middleware(lambda: with_closed(reachable()), lambda d: last_active(d)),
         ],
         lifespan=lifespan,
     )
@@ -4413,17 +4415,20 @@ def build_server(
         """When session `d` last did anything, which picks among sessions that share a name."""
         return most_recent.last_active(d, projects_dir)
 
+    def with_closed(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`rows`, and every session the bridge knows of that doesn't run now, among which a name
+        is looked for (most_recent.py)."""
+        here = {str(d.get("sessionId")) for d in [*rows, *live_sessions()]}
+        # RULE: a name reaches a session not running when it was active after every running one
+        return [*rows, *(r for r in every_session.rows(store, jobs_dir) if r["sessionId"] not in here)]
+
     def named(rows: list[dict[str, Any]], session: str, closed_too: bool = True) -> dict[str, Any] | None:
         """The session among `rows` that `session` names: by its name, id or a name it had, the one
         last active when several answer to it, and otherwise by its address in the org chart. With
         `closed_too`, sessions not running count as well, and a name that means one of them gives None,
         as a name means the conversation last worked with, running or not (most_recent.py).
         Words that fit several addresses raise org.Ambiguous."""
-        pool = rows
-        if closed_too:
-            here = {str(d.get("sessionId")) for d in [*rows, *live_sessions()]}
-            # RULE: a name reaches a session not running when it was active after every running one
-            pool = [*rows, *(r for r in every_session.rows(store, jobs_dir) if r["sessionId"] not in here)]
+        pool = with_closed(rows) if closed_too else rows
         found = renames.find(pool, session, last_active)
         if found is None:
             return org.find(rows, session, org_now().placer())

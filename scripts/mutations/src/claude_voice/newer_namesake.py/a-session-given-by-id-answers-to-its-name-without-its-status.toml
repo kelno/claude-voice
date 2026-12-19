@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session given by id answers to its name without its status"
+file = "src/claude_voice/newer_namesake.py"
+find = 'name = renames\.STATUS\.sub\("", str\(given\["name"\]\)\)'
+replace = 'name = str(given["name"])'

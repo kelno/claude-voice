@@ -169,6 +169,7 @@ LAYERS = {
             "idle",
             "prompt_links",
             "most_recent",
+            "newer_namesake",
         ),
         2,
     ),
