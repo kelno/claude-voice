@@ -418,6 +418,15 @@ NEXT_WAITING = (
 NEXT_UNREAD = (
     "{name} has finished its turn, so read it, with the after= the news gives, before you tell the owner what it said."
 )
+# Said once, after every other sentence, when a followed session's reply waits unread: the relay
+# told the owner several replies in one spoken turn, though its own rules say one subject at a
+# time (ledger F474), so it is said where replies land.
+NEXT_ONE_SUBJECT = (
+    "Tell the owner one subject per turn, because they take one at a time: while the one you're on with them "
+    "isn't done, such as a question of yours they haven't answered or a step they're doing, say at most, in one "
+    "line, that replies are waiting and whether one needs them, and bring each as its own turn once that subject "
+    "is done or they ask."
+)
 NEXT_WORKING = (
     "{name} has been on your message{since}{last}, so call wait_for_session again now, or once you have "
     "answered the owner if they just spoke. When the app then asks you to say it's taking a while, don't, "
@@ -2290,7 +2299,7 @@ def build_server(
         was a wait on every followed session, which ends a follow too when there was none;
         `unshown`: this call's result left out or cut messages the relay hadn't read, so it doesn't
         say every reply is read."""
-        sentences, paused = [], []
+        sentences, paused, unread = [], [], False
         marks = mine()
         for sid, mark in marks.items():
             if following.stance(mark) != "followed":
@@ -2307,6 +2316,7 @@ def build_server(
                     link = f", and send them its passkey link as text in the chat: {held['link']}" if held else ""
                     sentences.append(NEXT_WAITING.format(name=name, prompt=f": {prompt}" if prompt else "", link=link))
             elif state == "unread":
+                unread = True
                 sentences.append(NEXT_UNREAD.format(name=name))
             elif state in ("working", "background"):
                 last = f' (latest: "{transcripts.clip(mark["last"], 100)}")' if mark.get("last") else ""
@@ -2330,6 +2340,9 @@ def build_server(
             # RULE: unread messages a question leaves out are in its next step
             elif not unshown:
                 sentences.append(NEXT_DONE.format(left=left))
+        if unread:
+            # RULE: unread replies end the next step with one subject per turn once
+            sentences.append(NEXT_ONE_SUBJECT)
         return " ".join(sentences) or None
 
     def mark_after_call(

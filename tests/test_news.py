@@ -604,6 +604,28 @@ async def test_a_finished_turn_not_yet_read_says_to_read_it(served):
     assert out["next_step"].startswith("billing-ab has finished its turn, so read it")
 
 
+async def test_unread_replies_end_the_next_step_with_one_subject_per_turn_once(tmp_path, world):
+    # The relay told the owner several replies in one spoken turn (ledger F474): when replies
+    # wait, the next step says once, at its end, to bring them one subject at a time.
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    other = Desk(live, str(root / "billing"), name="ledger", sid="sid-2", pid=os.getppid())  # its own process
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), other) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+            await call(c, "message_active_session", session="ledger", message="Close the month.")
+            working = await call(c, "list_active_sessions")
+            desk.transcript.append(turn("assistant", "Export done."))
+            other.transcript.append(turn("assistant", "Month closed."))
+            out = await call(c, "list_active_sessions")
+    step = out["next_step"]
+    assert "billing-ab has finished its turn" in step and "ledger has finished its turn" in step
+    assert step.count("Tell the owner one subject per turn") == 1
+    assert step.endswith("bring each as its own turn once that subject is done or they ask.")
+    assert "one subject per turn" not in working.get("next_step", "")  # nothing unread yet
+
+
 async def test_a_session_paused_on_the_owner_is_told_once_not_waited_on(served):
     url, desk = served
     http, client = conversation(url)
