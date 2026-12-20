@@ -52,6 +52,12 @@ BLANK = frozenset(map(chr, (0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800)))
 MAX_LINES = 12  # a call laid out longer could push part of it below the page's fold
 MAX_FOLDER = 260  # Windows' own limit on a path, so a real folder always fits
 OPENING = 10.0  # seconds a prompt counts as held before its hook's first wait arrives
+SETTLING = 5.0  # seconds Claude Code gets to take the passkey's yes before its prompt counts as left standing
+#: What the news says of a prompt left standing, after "waiting on a permission prompt".
+LEFT_STANDING = (
+    "which Claude Code still shows after the owner's passkey said yes, because it takes this call only from the"
+    " owner in the session itself, so they answer it there, in the Claude app or at the PC"
+)
 SHELLS = {"Bash", "PowerShell"}  # tools whose input is a command and the model's description of it
 
 
@@ -151,6 +157,9 @@ class Links:
         self.confirmations, self.live, self.link_to = confirmations, live, link_to
         self.book, self.settle = book, settle  # prompts.Book: the open prompts; answers.settle, bound
         self.handed: dict[str, float] = {}  # per session, asked_at of the last prompt of Claude Code's handed over
+        # Per session, the last prompt of Claude Code's the owner's passkey answered yes: its asked_at, when,
+        # and its call as the relays were shown it.
+        self.passed: dict[str, tuple[float, float, str]] = {}
 
     async def hold(self, prompt: dict[str, Any]) -> int | None:
         """Hold an approval from a background session for the owner's passkey: how many seconds the
@@ -185,7 +194,7 @@ class Links:
         req = self.confirmations.ask_prompt(session, name, text, payload, HOLD_SECONDS)
         link = self.link_to(self.confirmations.by_link(req["link"]) or req)
         # RULE: a background session's permission prompt is held for the owner's passkey
-        prompt["held"] = {"code": req["code"], "link": link, "call": text, "cwd": cwd}
+        prompt["held"] = {"code": req["code"], "link": link, "call": text, "cwd": cwd, "since": asked_at(rows, session)}
         log.info("prompt %s for %s held for the owner's passkey as %s", prompt["id"], name, req["code"])
         return HOLD_SECONDS
 
@@ -249,4 +258,24 @@ class Links:
         # RULE: the owner's passkey answers the held prompt yes
         # RULE: the owner declining answers the held prompt no
         body = {"decision": "allow"} if confirmed else {"decision": "deny", "reason": DECLINED}
-        return self.settle(prompt, body)
+        settled = self.settle(prompt, body)
+        # RULE: a prompt the owner declined is not left standing
+        if settled and confirmed:
+            held = prompt["held"]
+            self.passed[str(prompt["session"])] = (held["since"], self.book.clock(), shown(held))
+        return settled
+
+    def left_standing(self, row: dict[str, Any] | None) -> str | None:
+        """The call, as `shown`, of the prompt the owner's passkey answered yes, when Claude Code still
+        shows that prompt in the session of its live record `row`; else None. The prompt has left the
+        book by then, so a relay that never saw its link learns here which call the box is about.
+        Claude Code takes no hook's answer for some calls and keeps its
+        own box, with no word to the hook: deleting a claude.ai artifact stayed on its No/Yes box, its
+        record unchanged (seen 2026-12-20, Claude Code 2.1.346). Only the owner answers such a box, in
+        the session itself."""
+        session = str((row or {}).get("sessionId"))
+        since, answered, call = self.passed.get(session, (0.0, 0.0, ""))
+        # A prompt that was answered leaves the record at once, and any later one writes a new time.
+        # RULE: a prompt claude code still shows after the passkey's yes was left standing
+        same = row is not None and asking([row], session) and asked_at([row], session) == since
+        return call if same and since > 0 and self.book.clock() - answered >= SETTLING else None

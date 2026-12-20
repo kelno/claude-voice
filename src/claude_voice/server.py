@@ -699,7 +699,10 @@ Confirmations
   in the chat, and say aloud what the call does and that the link works for
   10 minutes. Their passkey answers it yes, so the session runs that exact
   call once. Declining, or nothing within the 10 minutes, refuses it, and the
-  session gets the refusal as the call's result and carries on.
+  session gets the refusal as the call's result and carries on. A few calls
+  Claude Code takes only from the owner in the session itself, and the news
+  then says the prompt still shows after the passkey's yes, so tell the owner
+  to answer it in the session, and give its app_url.
 
 Missing tools
 - The app caches this connector's tool list. If a tool named here isn't in
@@ -2267,7 +2270,7 @@ def build_server(
         for sid, d in live.items():
             unfollowed = following.stance(marks.get(sid, {})) != "followed"
             if unfollowed and session_state(d) == following.PERMISSION_PROMPT:
-                items.append(f"{d.get('name') or sid}: {', '.join([following.PERMISSION_PROMPT, *held_news(sid)])}")
+                items.append(f"{d.get('name') or sid}: {', '.join([following.PERMISSION_PROMPT, *held_news(sid, d)])}")
         if handle:
             items.extend(proposals_news(handle, live))
         today = datetime.now(UTC).date().isoformat()
@@ -2460,9 +2463,14 @@ def build_server(
             else prompt_links.shown(held)
         )
 
-    def held_news(sid: str) -> list[str]:
+    def held_news(sid: str, d: dict[str, Any] | None) -> list[str]:
         """What a news entry adds for a permission prompt held for the owner's passkey: the exact call
-        it asks to run, and its link."""
+        it asks to run, and its link; or, once the passkey's yes left Claude Code's prompt standing,
+        where the owner answers it."""
+        # RULE: a prompt left standing is told as one the passkey did not settle
+        standing = held_prompts.left_standing(d)
+        if standing:
+            return [f"to run {standing}", prompt_links.LEFT_STANDING]
         held = held_prompts.held(sid)
         if held is None:
             return []
@@ -2513,7 +2521,7 @@ def build_server(
         else:
             mark.update(state="background" if state == following.BACKGROUND else "working", told=False, last=last)
         if state == following.PERMISSION_PROMPT:
-            return [f"{name}: {', '.join([state, *held_news(sid), *news])}"]
+            return [f"{name}: {', '.join([state, *held_news(sid, d), *news])}"]
         return [f"{name} ({state}): {', '.join(news) or 'nothing new'}"]
 
     def quiet_new_turn(sid: str, mark: dict[str, Any], d: dict[str, Any]) -> str | None:

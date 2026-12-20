@@ -181,6 +181,38 @@ async def test_a_held_prompt_whose_hook_has_gone_holds_nothing_for_its_session(t
     assert links.held("sid-7") is None  # no hook ever waited on it
 
 
+async def test_a_prompt_claude_code_still_shows_after_the_passkey_s_yes_was_left_standing(tmp_path):
+    # Claude Code takes no hook's answer for some calls and keeps its own box, with no word to the
+    # hook: deleting a claude.ai artifact stayed on its No/Yes box after the passkey's yes, the
+    # session's live record unchanged (seen 2026-12-20, Claude Code 2.1.346).
+    now = [100.0]
+    row = {"sessionId": "sid-7", "kind": "bg", **ASKING}
+    links, book = hold_with(tmp_path, lambda: [row], clock=lambda: now[0])
+    prompt = opened(book)
+    await links.hold(prompt)
+    assert not links.left_standing(row)  # nobody has answered it
+    with book.waiting(prompt):
+        assert links.answer({"payload": {"prompt": "p1"}}, confirmed=True)
+    assert not links.left_standing(row)  # Claude Code gets a moment to take the yes
+    now[0] += prompt_links.SETTLING
+    assert links.left_standing(row) == '"ls" in "D:/work/app"'
+    assert not links.left_standing({**row, "statusUpdatedAt": 2000})  # the session's next prompt
+    assert not links.left_standing({**row, "status": "busy", "waitingFor": None})  # the call ran
+    assert not links.left_standing(None)  # the session ended
+
+
+async def test_a_prompt_the_owner_declined_is_not_left_standing(tmp_path):
+    now = [100.0]
+    row = {"sessionId": "sid-7", "kind": "bg", **ASKING}
+    links, book = hold_with(tmp_path, lambda: [row], clock=lambda: now[0])
+    prompt = opened(book)
+    await links.hold(prompt)
+    with book.waiting(prompt):
+        assert links.answer({"payload": {"prompt": "p1"}}, confirmed=False)
+    now[0] += prompt_links.SETTLING
+    assert not links.left_standing(row)
+
+
 def test_a_held_prompt_is_settled_only_by_the_owner_s_passkey():
     # The token route refuses already; this holds for every other way an answer could come.
     told = []
@@ -438,6 +470,23 @@ async def test_a_held_prompt_s_link_shows_in_the_news_line(bridge):  # noqa: F81
         and link in news
         and f'to run {json.dumps(COMMAND)} in "D:/work/app"' in news
     )
+
+
+async def test_a_prompt_left_standing_is_told_as_one_the_passkey_did_not_settle(bridge, monkeypatch):  # noqa: F811
+    # The relay saw only "waiting on a permission prompt" after the owner had confirmed, and nothing
+    # said where the owner could still answer it (2026-12-20).
+    monkeypatch.setattr(prompt_links, "SETTLING", 0)
+    listed(bridge, kind="bg")
+    async with reached(bridge["server"]) as app:
+        key = await owner_registers(app, bridge["store"])
+        followed = outcome(await call(app, "follow_session", {"session": "desk"}))
+        _, link, waiting = await held_prompt(app)
+        await owner_confirms(app, link, key)
+        await waiting
+        news = outcome(await call(app, "list_active_sessions", {"handle": followed["handle"]}))["news"]
+    # The prompt has left the book, so the line still names the call, for a relay that never saw its link.
+    asks = f'to run {json.dumps(COMMAND)} in "D:/work/app"'
+    assert f"desk: waiting on a permission prompt, {asks}, {prompt_links.LEFT_STANDING}" in news and link not in news
 
 
 @pytest.fixture

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a prompt claude code still shows after the passkey's yes was left standing"
+file = "src/claude_voice/prompt_links.py"
+find = 'same = row is not None and asking\(\[row\], session\) and asked_at\(\[row\], session\) == since$'
+replace = 'same = row is not None and asking([row], session)'
