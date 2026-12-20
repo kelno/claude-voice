@@ -3278,9 +3278,9 @@ def build_server(
             return {"sessions": sessions, "beads": {"error": beads_store.NOT_SET}}
         return {"sessions": sessions, "beads": beads_store.board(beads_dir)}
 
-    # The owner's devices on their VPN read the board without a key (board.py).
+    # What the board serves (board.py), routed by build_app, which knows the bridge's host names.
     # RULE: the bridge serves the board with the beads store
-    board_page.route(mcp, lambda: fleet_recap(beads=True), lambda request: board_page.private_reader(request.scope))
+    mcp.board_recap = lambda: fleet_recap(beads=True)  # type: ignore[attr-defined]
 
     def checked_model_and_effort(model: str | None, effort: str | None) -> None:
         """Refuse a model or an effort Claude Code should never be handed."""
@@ -6663,6 +6663,8 @@ def build_app(
         return PlainTextResponse("ok")
 
     hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*", *(public_hosts or [])]
+    # The board takes no key, so it answers only under the names the MCP endpoint answers to (ADR-CV-114).
+    board_page.route(server, server.board_recap, hosts)  # type: ignore[attr-defined]
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=hosts,

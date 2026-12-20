@@ -1,0 +1,5 @@
+[[rule]]
+name = "the board answers only for the bridge's own host names"
+file = "src/claude_voice/board.py"
+find = 'if not \(private_reader\(request\.scope\) and host_allowed\(request\.headers\.get\("host", ""\), hosts\)\):'
+replace = 'if not private_reader(request.scope):'
