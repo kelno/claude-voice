@@ -652,8 +652,8 @@ Sessions
   itself, whether it was stopped or Claude Code closed it on its own. A
   stopped one leaves the owner's list in the Claude app. One Claude Code
   closed stays there, shown offline, and a message the owner types to it there
-  doesn't resume it, so it waits unseen until the session is resumed
-  (list_active_sessions, offline_in_app). A session that compacts itself (compact_after_turn) shows
+  doesn't resume it: the app refuses to send it, or holds it unseen until the
+  session is resumed (list_active_sessions, offline_in_app). A session that compacts itself (compact_after_turn) shows
   as compacting, usually for under two minutes, then carries on by itself,
   since the bridge tells it to, so don't resume it or nudge it. A "project" the owner names is
   a folder to the bridge, while claude.ai Projects, the chat workspaces, are
@@ -3991,10 +3991,10 @@ def build_server(
         or holding a secret or system folder, so never opened).
         offline_in_app, when there are any, lists the sessions closed in the last 3 days that the Claude app
         still lists, shown offline, which Claude Code closed on its own.
-        A message the owner types to one there waits unseen until it runs again, so when the owner says they
-        wrote to one, resume it with attach_conversation (claude_session_id, which also works for one closed
-        earlier and not listed here), and check with read_session_output that their message arrived before
-        telling them."""
+        A message the owner types to one there doesn't reach it: the app refuses to send it, or holds it unseen
+        until it runs again. So when the owner says they wrote to one or tried to, resume it with
+        attach_conversation (claude_session_id, which also works for one closed earlier and not listed here),
+        check with read_session_output whether their message arrived, and if it didn't, pass it on yourself."""
         listed = {str(d.get("sessionId")): d for d in live_sessions()}
         # While it is compacted, Claude Code lists a session as the compaction's own process, a
         # terminal session with no link to the app, or not at all, between its stop, that process
