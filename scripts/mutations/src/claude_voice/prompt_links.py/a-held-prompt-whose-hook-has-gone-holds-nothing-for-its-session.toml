@@ -1,5 +1,0 @@
-[[rule]]
-name = "a held prompt whose hook has gone holds nothing for its session"
-file = "src/claude_voice/prompt_links.py"
-find = 'return bool\(self\.book\.hook_waits\(prompt\)\) or just_opened$'
-replace = 'return True'

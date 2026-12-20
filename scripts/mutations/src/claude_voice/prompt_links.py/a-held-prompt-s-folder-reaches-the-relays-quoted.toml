@@ -1,5 +1,0 @@
-[[rule]]
-name = "a held prompt's folder reaches the relays quoted"
-file = "src/claude_voice/prompt_links.py"
-find = 'return f"\{call\} in \{json\.dumps\(held\[.cwd.\], ensure_ascii=False\)\}" if held\.get\("cwd"\) else call$'
-replace = 'return call + " in " + held["cwd"] if held.get("cwd") else call'

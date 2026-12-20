@@ -1,0 +1,5 @@
+[[rule]]
+name = 'only a session claude code lists in the background has its prompt answered'
+file = "src/claude_voice/blocked_calls.py"
+find = 'if not in_the_background\(rows, session\):$'
+replace = 'if False:'

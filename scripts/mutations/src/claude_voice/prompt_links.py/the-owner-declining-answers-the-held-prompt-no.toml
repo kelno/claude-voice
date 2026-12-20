@@ -1,5 +1,0 @@
-[[rule]]
-name = 'the owner declining answers the held prompt no'
-file = "src/claude_voice/prompt_links.py"
-find = 'body = \{"decision": "allow"\} if confirmed else'
-replace = 'body = {"decision": "allow"}'

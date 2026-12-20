@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a call whose request still waits is told to wait for it'
+file = "src/claude_voice/blocked_calls.py"
+find = 'if req and state == "pending":$'
+replace = 'if False:'

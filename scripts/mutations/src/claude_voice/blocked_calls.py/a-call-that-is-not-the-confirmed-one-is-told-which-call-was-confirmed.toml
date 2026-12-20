@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call that is not the confirmed one is told which call was confirmed"
+file = "src/claude_voice/blocked_calls.py"
+find = '^        if other:$'
+replace = '        if False:'

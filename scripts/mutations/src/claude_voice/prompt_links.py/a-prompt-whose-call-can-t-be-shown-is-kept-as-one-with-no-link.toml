@@ -1,5 +1,0 @@
-[[rule]]
-name = "a prompt whose call can't be shown is kept as one with no link"
-file = "src/claude_voice/prompt_links.py"
-find = 'asked_at\(\[row\], session\) == self\.unshown\.get\(session\)$'
-replace = 'asked_at([row], session) > 0'

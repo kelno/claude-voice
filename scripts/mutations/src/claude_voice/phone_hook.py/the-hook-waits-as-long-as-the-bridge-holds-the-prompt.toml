@@ -1,5 +1,0 @@
-[[rule]]
-name = 'the hook waits as long as the bridge holds the prompt'
-file = "src/claude_voice/phone_hook.py"
-find = 'answer = bridge\.wait_for\(prompt_id, float\(opened\.get\("seconds"\) or timeout\)\)'
-replace = 'answer = bridge.wait_for(prompt_id, timeout)'

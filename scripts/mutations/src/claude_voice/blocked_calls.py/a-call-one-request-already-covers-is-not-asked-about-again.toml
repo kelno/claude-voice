@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call one request already covers is not asked about again"
+file = "src/claude_voice/blocked_calls.py"
+find = 'if req and \(state == "pending" or passable\):$'
+replace = 'if False:'

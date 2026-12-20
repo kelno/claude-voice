@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a confirmed call passes once'
+file = "src/claude_voice/blocked_calls.py"
+find = 'if req and state == "confirmed" and self\.confirmations\.pass_call\(req, confirm\.PASS_SECONDS\):$'
+replace = 'if req and state == "confirmed":'

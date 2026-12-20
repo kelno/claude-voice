@@ -1,0 +1,5 @@
+[[rule]]
+name = "a prompt the bridge has just answered does not read as a session waiting"
+file = "src/claude_voice/blocked_calls.py"
+find = 'if fresh or \(answered == since and self\.clock\(\) - at < SETTLING\):$'
+replace = 'if False:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a character that could hide what a call does is shown as its code"
+file = "src/claude_voice/blocked_calls.py"
+find = 'return "".join\(as_code\(c\) if hides else c for c, hides in zip\(text, hiding\(text\), strict=True\)\)$'
+replace = 'return text'

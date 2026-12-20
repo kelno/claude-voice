@@ -1,5 +1,0 @@
-[[rule]]
-name = 'a prompt the owner declined is not left standing'
-file = "src/claude_voice/prompt_links.py"
-find = 'if settled and confirmed:$'
-replace = 'if settled:'

@@ -1,5 +1,0 @@
-[[rule]]
-name = "a held prompt's link shows in the news line"
-file = "src/claude_voice/server.py"
-find = 'return \[f"to run \{prompt_links\.shown\(held\)\}", f"which the owner answers with the passkey link \{held\[.link.\]\}"\]$'
-replace = 'return []'

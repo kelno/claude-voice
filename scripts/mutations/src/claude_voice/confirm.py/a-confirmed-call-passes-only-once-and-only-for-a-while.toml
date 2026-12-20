@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a confirmed call passes only once and only for a while'
+file = "src/claude_voice/confirm.py"
+find = 'if req\["confirmed_at"\] is None or payload\.get\("passed_at"\) is not None or late:$'
+replace = 'if req["confirmed_at"] is None or late:'

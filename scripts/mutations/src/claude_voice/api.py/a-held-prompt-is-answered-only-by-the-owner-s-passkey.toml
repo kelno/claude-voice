@@ -1,5 +1,0 @@
-[[rule]]
-name = "a held prompt is answered only by the owner's passkey"
-file = "src/claude_voice/api.py"
-find = 'if prompt\.get\("held"\):$'
-replace = 'if False:'

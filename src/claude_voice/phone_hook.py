@@ -7,8 +7,8 @@ bridge says to wait, and the hook waits for the phone's answer and gives it back
 to Claude Code, so the box never shows. When the app is not open, when no answer
 comes in time, or when anything goes wrong, the hook steps aside and the box
 shows in the terminal exactly as before. It never stops a session. The fork's: a
-prompt the bridge holds for the owner's passkey, in a background session with no
-box to show, is refused instead (prompt_links.py).
+permission prompt in a background session, which has no box to show, the bridge
+answers at once, and the hook hands that answer over (blocked_calls.py).
 
 It also steps aside, without asking the bridge, for a call with several
 questions (the phone shows one), and for the session the voice is talking to,
@@ -36,15 +36,6 @@ from pathlib import Path
 from typing import Any, Protocol
 
 TIMEOUT = 300  # seconds the hook waits for the phone before the box shows at the screen
-#: The fork's: how long Claude Code lets the permission hook run, past the 10 minutes the bridge
-#: holds a background session's prompt for the owner's passkey (prompt_links.HOLD_SECONDS), so the
-#: hook is never killed while the owner can still answer.
-PERMISSION_TIMEOUT = 660
-#: The fork's: what a background session is told of a prompt held for the passkey that nobody answered.
-UNANSWERED = (
-    "Nobody confirmed this on its passkey link within {minutes} minutes, so it wasn't run. "
-    "Ask again if it's still needed."
-)
 ENV_FILE = Path("~/.config/claude-voice/env")
 #: The approver's own tools, whichever connector name Claude Code gives the bridge.
 APPROVER_TOOLS = r"mcp__.+__approver_[a-z_]+"
@@ -142,28 +133,18 @@ def _ask_phone(body: dict[str, Any], bridge: Bridge, timeout: float) -> dict[str
         opened = bridge.open(body)
     except Exception:
         return None  # a bridge that is down or broken never stops a session
+    # The fork's: the bridge's own answer to a background session's prompt, given with the opening,
+    # so there is nothing to wait on or to close (blocked_calls.py).
+    # RULE: the hook hands over an answer the bridge gives at once
+    if isinstance(opened.get("answer"), dict):
+        return dict(opened["answer"])
     prompt_id = str(opened.get("id"))
-    held = float(opened.get("seconds") or 0)
-    answer = _answer(opened, prompt_id, bridge, timeout)
-    if answer is None and held:
-        # The fork's: stepping aside would leave Claude Code's own box, which nothing shows in a
-        # background session, and on Linux it was seen waiting on it with no end (Claude Code
-        # 2.1.346, 2026-12-18).
-        # RULE: a held prompt nobody answers is refused
-        return {"decision": "deny", "reason": UNANSWERED.format(minutes=round(held / 60))}
-    return answer
-
-
-def _answer(opened: dict[str, Any], prompt_id: str, bridge: Bridge, timeout: float) -> dict[str, Any] | None:
-    """The answer to an opened prompt, or None when nobody is looking, none came in time, or the bridge failed."""
     try:
         if not opened.get("wait"):
             # RULE: the hook closes a prompt it steps aside from
             bridge.close(prompt_id, "screen")
             return None  # nobody is looking at the phone: the box shows as before
-        # The fork's: a prompt held for the owner's passkey waits as long as its confirmation lasts.
-        # RULE: the hook waits as long as the bridge holds the prompt
-        answer = bridge.wait_for(prompt_id, float(opened.get("seconds") or timeout))
+        answer = bridge.wait_for(prompt_id, timeout)
         if answer is None:
             bridge.close(prompt_id, "timeout")
         return answer
@@ -328,7 +309,7 @@ def settings_entries(python: str = "python3") -> dict[str, list[dict[str, Any]]]
             # RULE: the hook runs before every approver tool
             {"matcher": APPROVER_TOOLS, "hooks": [dict(hook)]},
         ],
-        "PermissionRequest": [{"matcher": "*", "hooks": [{**hook, "timeout": PERMISSION_TIMEOUT}]}],
+        "PermissionRequest": [{"matcher": "*", "hooks": [dict(hook)]}],
     }
 
 

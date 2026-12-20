@@ -167,7 +167,7 @@ LAYERS = {
             "shipped",
             "settings_edit",
             "idle",
-            "prompt_links",
+            "blocked_calls",
             "most_recent",
             "newer_namesake",
             "board",

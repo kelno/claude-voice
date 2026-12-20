@@ -1,0 +1,5 @@
+[[rule]]
+name = "a prompt left to claude code's box is told with where the owner answers it"
+file = "src/claude_voice/server.py"
+find = 'return \[blocked_calls\.OWN_BOX\] if refused_calls\.left_to_its_box\(d\) else \[\]$'
+replace = 'return []'

@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a blocked call is asked about only by the session that made it'
+file = "src/claude_voice/blocked_calls.py"
+find = 'if offer is None or offer\.session != session or self\.clock\(\) - offer\.at > OFFER_SECONDS:$'
+replace = 'if offer is None or self.clock() - offer.at > OFFER_SECONDS:'

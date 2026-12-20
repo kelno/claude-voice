@@ -1,5 +1,0 @@
-[[rule]]
-name = "a prompt whose call doesn't fit a confirmation is not held"
-file = "src/claude_voice/prompt_links.py"
-find = 'if text is None or not folder_ok\(cwd\):$'
-replace = 'if text is None:'

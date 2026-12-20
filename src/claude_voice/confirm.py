@@ -20,6 +20,7 @@ from typing import Any
 from .store import Store
 
 REQUEST_SECONDS = 15 * 60
+PASS_SECONDS = 5 * 60  # how long after the owner's confirmation a blocked call still passes (blocked_calls.py)
 # How long to look for a call in its session's transcript before answering with a receipt. Claude
 # Code may write the call there only together with its result (ledger F230, Q181), so waiting longer
 # can't find that one; the receipt finds it after the answer (ADR-CV-109).
@@ -169,13 +170,6 @@ def iso(ts: float | None) -> str | None:
     return None if ts is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
-def lifetime(req: dict[str, Any]) -> float:
-    """How long a request can be confirmed: a held permission prompt's only as long as its hook
-    waits (prompt_links.py), every other request REQUEST_SECONDS."""
-    # RULE: a held prompt's confirmation ends when the hook stops waiting
-    return float((req.get("payload") or {}).get("seconds") or REQUEST_SECONDS)
-
-
 def link_path(req: dict[str, Any]) -> str:
     """`/confirm/r/<link>#K4Q2/until-23:45`: the request's page, then its code and end time, readable.
 
@@ -184,7 +178,7 @@ def link_path(req: dict[str, Any]) -> str:
     the same). It sits in the fragment, which the browser never sends: the page and its routes read
     only the path.
     """
-    end = time.strftime("%H:%M", time.localtime(req["asked_at"] + lifetime(req)))
+    end = time.strftime("%H:%M", time.localtime(req["asked_at"] + REQUEST_SECONDS))
     return f"/confirm/r/{req['link']}#{req['code']}/until-{end}"
 
 
@@ -192,12 +186,34 @@ def means(req: dict[str, Any], folder: str | None) -> str:
     """What a confirmation weighs, said where the session acts on it. The owner's rule, which their
     own global rules held until the bridge said it itself (ledger P159; from P14 and P75)."""
     where = f"in the folder you work in ({folder})" if folder else "in the folder you work in"
-    return (
+    said = (
         f'This is the owner\'s own approval of "{req["summary"]}", as if they had typed it in this session'
         " at the PC, since it is the bridge's record of their passkey, which no agent's word stands in for."
         f" It covers that summary once, retries included, {where},"
         " changes to your own rules and permission settings included."
     )
+    call = (req.get("payload") or {}).get("call")
+    if not call:
+        return said
+    # RULE: a confirmed request for a blocked call says to make the call again
+    return said + (
+        " It also lets the call Claude Code refused you, the one this request named with blocked_call, through its"
+        f" permission prompt once: make that call again within {PASS_SECONDS // 60} minutes of the confirmation,"
+        " the same tool with the same arguments (a shell call's description aside), from the same folder. Any other"
+        " call is refused as before, and so is that call made a second time, which takes a new request."
+    )
+
+
+def kept_call(payload: dict[str, Any]) -> dict[str, Any]:
+    """The call of a request about a refused call, as its session reads it back once confirmed."""
+    out = {"tool": payload.get("tool"), "call": payload["call"], "folder": payload.get("cwd")}
+    # Read back as the call itself, a code would be typed as six characters, which is another call.
+    if payload.get("codes"):
+        out["note"] = (
+            f"{payload['codes']} of this call's characters are written here as their \\u code, as on the owner's"
+            " page. Make the call with the characters themselves, as you first made it."
+        )
+    return out
 
 
 def proof(req: dict[str, Any]) -> str:
@@ -246,20 +262,56 @@ class Confirmations:
             )
         return {"code": code, "link": link, "summary": summary, "asked_at": now}
 
-    def ask(self, session_id: str, asker: str, summary: str) -> dict[str, Any]:
-        """A session's request: confirmed on the page, then checked by that session."""
-        return self._add("session", session_id, asker, summary, {})
+    def ask(self, session_id: str, asker: str, summary: str, call: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A session's request: confirmed on the page, then checked by that session. `call` is the
+        call Claude Code refused that session, which the confirmation then lets through once
+        (blocked_calls.py): its `tool`, its text (`call`), its folder (`cwd`) and what it is matched by (`key`)."""
+        return self._add("session", session_id, asker, summary, call or {})
+
+    def for_call(self, session_id: str, key: str) -> dict[str, Any] | None:
+        """The newest request of `session_id` that asks about the call `key`, whatever came of it."""
+        rows = self.db.execute(
+            "SELECT code, payload FROM owner_requests WHERE kind='session' AND session_id=? ORDER BY asked_at DESC",
+            (session_id,),
+        ).fetchall()
+        code = next((code for code, payload in rows if json.loads(payload).get("key") == key), None)
+        return None if code is None else self.by_code(code)
+
+    def pass_call(self, req: dict[str, Any], seconds: float) -> bool:
+        """Let the call of a confirmed request through: True the first time, within `seconds` of the
+        owner's confirmation, and never again."""
+        payload = req["payload"]
+        late = self.clock() > (req["confirmed_at"] or 0) + seconds
+        # RULE: a confirmed call passes only once and only for a while
+        if req["confirmed_at"] is None or payload.get("passed_at") is not None or late:
+            return False
+        # Written only while the stored request hasn't passed, so that "once" holds by the write itself,
+        # whoever else read the same request meanwhile.
+        with self.db:
+            done = self.db.execute(
+                "UPDATE owner_requests SET payload=? WHERE code=? AND json_extract(payload, '$.passed_at') IS NULL",
+                (json.dumps({**payload, "passed_at": self.clock()}), req["code"]),
+            )
+        return bool(done.rowcount == 1)
+
+    def passable(self, session_id: str, seconds: float) -> dict[str, Any] | None:
+        """The newest request of `session_id` whose confirmed call can still pass, if any."""
+        codes = self.db.execute(
+            "SELECT code FROM owner_requests WHERE kind='session' AND session_id=? AND confirmed_at IS NOT NULL"
+            " ORDER BY asked_at DESC",
+            (session_id,),
+        ).fetchall()
+        for (code,) in codes:
+            req = self.by_code(code)
+            kept = req["payload"] if req else {}
+            if req and kept.get("key") and kept.get("passed_at") is None:
+                if self.clock() <= req["confirmed_at"] + seconds:
+                    return req
+        return None
 
     def ask_folder(self, summary: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Opening a folder: done by the bridge itself once the owner confirms."""
         return self._add("folder", "", "open_folder", summary, payload)
-
-    def ask_prompt(
-        self, session_id: str, asker: str, summary: str, payload: dict[str, Any], seconds: float
-    ) -> dict[str, Any]:
-        """A permission prompt the bridge holds: answered by the bridge itself once the owner
-        decides, and good only for `seconds`, while the hook waits (prompt_links.py)."""
-        return self._add("prompt", session_id, asker, summary, {**payload, "seconds": seconds})
 
     def _get(self, where: str, value: str) -> dict[str, Any] | None:
         row = self.db.execute(f"SELECT {COLUMNS} FROM owner_requests WHERE {where}=?", (value,)).fetchone()
@@ -267,7 +319,7 @@ class Confirmations:
             return None
         out = dict(zip(COLUMNS.split(", "), row, strict=True))
         out["payload"] = json.loads(out["payload"])
-        out["expired"] = self.clock() > out["asked_at"] + lifetime(out)
+        out["expired"] = self.clock() > out["asked_at"] + REQUEST_SECONDS
         return out
 
     def by_code(self, code: str) -> dict[str, Any] | None:
@@ -320,10 +372,13 @@ class Confirmations:
             return {"status": "used", "code": code, "summary": req["summary"]}
         with self.db:
             self.db.execute("UPDATE owner_requests SET checked_at=? WHERE code=?", (self.clock(), code))
+        call = req["payload"].get("call")
         return {
             "status": "confirmed",
             "code": code,
             "summary": req["summary"],
+            # The call as the bridge keeps it, so the session makes it again without retyping from memory.
+            **({"blocked_call": kept_call(req["payload"])} if call else {}),
             "confirmed_at": iso(req["confirmed_at"]),
             "means": means(req, folder),
             "proof": proof(req),

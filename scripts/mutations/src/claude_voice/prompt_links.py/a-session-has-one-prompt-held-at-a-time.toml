@@ -1,5 +1,0 @@
-[[rule]]
-name = "a session has one prompt held at a time"
-file = "src/claude_voice/prompt_links.py"
-find = 'if self\.held\(session\) is not None:$'
-replace = 'if False:'

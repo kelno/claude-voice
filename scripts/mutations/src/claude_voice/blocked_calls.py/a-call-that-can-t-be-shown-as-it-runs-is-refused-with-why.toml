@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call that can't be shown as it runs is refused with why"
+file = "src/claude_voice/blocked_calls.py"
+find = 'if len\(text\) > MAX_CALL or not folder_ok\(cwd\):$'
+replace = 'if False:'

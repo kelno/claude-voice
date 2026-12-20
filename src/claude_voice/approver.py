@@ -314,11 +314,6 @@ def place_of(prompt: dict[str, Any]) -> routing.Place | None:
 
 def judge(prompt: dict[str, Any]) -> str | None:
     """None when the approver may answer this box; otherwise why it is the owner's."""
-    # The fork's: answers.settle refuses it anyway, and the approver says so rather than report it
-    # answered (prompt_links.py, the review of 2026-12-07).
-    # RULE: the approver never answers a prompt held for the owner's passkey
-    if prompt.get("held"):
-        return "it is held for the owner's passkey"
     place = place_of(prompt)
     if place is None:
         return "no folder to judge it in"
@@ -421,7 +416,7 @@ def answer(
     prompt_id: str,
     decision: str,
     reason: str,
-    settle: Callable[[dict[str, Any], dict[str, Any]], object],
+    settle: Callable[[dict[str, Any], dict[str, Any]], None],
     digest: str,
 ) -> dict[str, Any]:
     """Answer one box as the approver, once, or say why not. `settle` gives the box its

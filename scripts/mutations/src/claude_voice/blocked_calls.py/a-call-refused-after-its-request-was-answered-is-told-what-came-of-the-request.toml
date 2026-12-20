@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call refused after its request was answered is told what came of the request"
+file = "src/claude_voice/blocked_calls.py"
+find = '^        if req:$'
+replace = '        if False:'

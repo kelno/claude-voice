@@ -1,5 +1,0 @@
-[[rule]]
-name = "a prompt of claude code's is handed to the owner at most once"
-file = "src/claude_voice/prompt_links.py"
-find = 'if session in self\.handed and since <= self\.handed\[session\]:$'
-replace = 'if False:'

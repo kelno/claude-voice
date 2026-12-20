@@ -1,0 +1,5 @@
+[[rule]]
+name = "a blocked call's page marks every character outside plain ascii"
+file = "src/claude_voice/confirm_page.py"
+find = 'marked = "".join\(html\.escape\(c\) if c\.isascii\(\) else f"<mark>\{html\.escape\(c\)\}</mark>" for c in call\)$'
+replace = 'marked = html.escape(call)'

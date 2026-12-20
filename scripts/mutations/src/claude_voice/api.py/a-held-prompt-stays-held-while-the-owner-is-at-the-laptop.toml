@@ -1,5 +1,0 @@
-[[rule]]
-name = 'a held prompt stays held while the owner is at the laptop'
-file = "src/claude_voice/api.py"
-find = 'held = bool\(prompt\.get\("held"\)\)'
-replace = 'held = False'

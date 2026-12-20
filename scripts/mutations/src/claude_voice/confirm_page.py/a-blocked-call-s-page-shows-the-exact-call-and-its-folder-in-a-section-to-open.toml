@@ -1,0 +1,5 @@
+[[rule]]
+name = "a blocked call's page shows the exact call and its folder in a section to open"
+file = "src/claude_voice/confirm_page.py"
+find = 'if req\["kind"\] != "session" or not payload\.get\("call"\):$'
+replace = 'if True:'

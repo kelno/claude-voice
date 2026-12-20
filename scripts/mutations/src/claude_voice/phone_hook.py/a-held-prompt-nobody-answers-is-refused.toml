@@ -1,5 +1,0 @@
-[[rule]]
-name = "a held prompt nobody answers is refused"
-file = "src/claude_voice/phone_hook.py"
-find = '^\s*if answer is None and held:$'
-replace = 'if False:'

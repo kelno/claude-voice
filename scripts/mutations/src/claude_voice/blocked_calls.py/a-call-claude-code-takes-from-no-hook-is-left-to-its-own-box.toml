@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call claude code takes from no hook is left to its own box"
+file = "src/claude_voice/blocked_calls.py"
+find = 'if tool in PERSON_ONLY:$'
+replace = 'if False:'

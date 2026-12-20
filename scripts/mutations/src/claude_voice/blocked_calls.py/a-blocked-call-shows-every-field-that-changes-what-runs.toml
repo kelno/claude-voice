@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a blocked call shows every field that changes what runs'
+file = "src/claude_voice/blocked_calls.py"
+find = 'alone = tool in SHELLS and isinstance\(fields, dict\) and set\(fields\) == \{"command"\}$'
+replace = 'alone = tool in SHELLS and isinstance(fields, dict)'

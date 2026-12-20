@@ -1,5 +1,0 @@
-[[rule]]
-name = 'only a session claude code lists in the background has its prompt held'
-file = "src/claude_voice/prompt_links.py"
-find = 'return row is not None and row\.get\("kind"\) == "bg"'
-replace = 'return row is not None'

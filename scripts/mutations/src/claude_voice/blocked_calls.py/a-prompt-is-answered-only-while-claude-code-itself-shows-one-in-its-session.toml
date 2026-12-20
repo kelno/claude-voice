@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a prompt is answered only while claude code itself shows one in its session'
+file = "src/claude_voice/blocked_calls.py"
+find = 'if not asking\(rows, session\):$'
+replace = 'if False:'

@@ -1,5 +1,0 @@
-[[rule]]
-name = 'a prompt the bridge does not hold goes to the screen at once'
-file = "src/claude_voice/api.py"
-find = 'return \{"wait": self\.duty\.covers\(prompt\)\}$'
-replace = 'return {"wait": self.duty.covers(prompt) or await self._away()}'

@@ -1,0 +1,5 @@
+[[rule]]
+name = 'the hook hands over an answer the bridge gives at once'
+file = "src/claude_voice/phone_hook.py"
+find = 'if isinstance\(opened\.get\("answer"\), dict\):$'
+replace = 'if False:'

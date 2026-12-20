@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a prompt the bridge answers is never open to another answer'
+file = "src/claude_voice/api.py"
+find = '        if answer is not None:$'
+replace = '        if False:'

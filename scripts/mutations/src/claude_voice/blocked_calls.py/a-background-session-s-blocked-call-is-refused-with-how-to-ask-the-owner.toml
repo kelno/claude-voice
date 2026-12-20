@@ -1,0 +1,5 @@
+[[rule]]
+name = "a background session's blocked call is refused with how to ask the owner"
+file = "src/claude_voice/blocked_calls.py"
+find = 'return deny\(BLOCKED\.format\(.*\)\)$'
+replace = 'return None'

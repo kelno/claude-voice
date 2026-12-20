@@ -1,0 +1,5 @@
+[[rule]]
+name = "a reference given again lasts from then"
+file = "src/claude_voice/blocked_calls.py"
+find = 'self\.offers\[ref\] = replace\(offer, at=new\.at\)$'
+replace = 'pass'

@@ -1,5 +1,0 @@
-[[rule]]
-name = "a held prompt's link comes with a wait on its session"
-file = "src/claude_voice/server.py"
-find = 'link = \{"passkey_link": held\["link"\]\} if held else \{\}'
-replace = 'link = {}'

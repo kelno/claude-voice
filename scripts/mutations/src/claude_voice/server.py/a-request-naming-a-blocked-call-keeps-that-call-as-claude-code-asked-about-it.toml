@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a request naming a blocked call keeps that call as claude code asked about it'
+file = "src/claude_voice/server.py"
+find = 'call = refused_calls\.claim\(str\(d\["sessionId"\]\), blocked_call\) if blocked_call else None$'
+replace = 'call = None'

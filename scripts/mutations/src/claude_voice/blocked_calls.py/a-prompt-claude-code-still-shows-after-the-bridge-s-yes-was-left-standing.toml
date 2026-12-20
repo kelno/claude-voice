@@ -1,0 +1,5 @@
+[[rule]]
+name = "a prompt claude code still shows after the bridge's yes was left standing"
+file = "src/claude_voice/blocked_calls.py"
+find = 'if not \(same and since > 0 and self\.clock\(\) - answered >= SETTLING\) or since == self\.own_box\.get\(session\):$'
+replace = 'if not (since > 0 and self.clock() - answered >= SETTLING):'
