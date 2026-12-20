@@ -1,0 +1,5 @@
+[[rule]]
+name = "what bd printed goes only to the log"
+file = "src/claude_voice/beads.py"
+find = 'return \{"error": f"The beads store could not be read: \{exc\.said\}\. The bridge.s log says why\."\}'
+replace = 'return {"error": f"The beads store {store} could not be read: {exc.said}: {exc.detail}"}'

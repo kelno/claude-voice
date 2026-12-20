@@ -29,6 +29,12 @@ def stamp(hours_ago):
     return (NOW - timedelta(hours=hours_ago)).isoformat().replace("+00:00", "Z")
 
 
+@pytest.fixture(autouse=True)
+def nothing_logged_yet():
+    """Each test starts as a bridge just started, which has logged no unreadable store."""
+    beads._logged.clear()
+
+
 @pytest.fixture
 def held(monkeypatch):
     """A store holding the issues put in the returned list, as bd lists them."""
@@ -93,13 +99,40 @@ def test_the_bridge_reads_beads_only_through_bd_read_only(monkeypatch):
     assert how["env"]["BEADS_DIR"] == str(STORE) and how["timeout"]
 
 
-def test_bd_failing_is_said_with_what_it_printed(monkeypatch):
-    def run(command, **how):
-        return subprocess.CompletedProcess(command, 1, stdout="", stderr="no database here")
+def test_bd_is_given_only_what_it_needs_from_the_bridge_s_environment(monkeypatch):
+    # The bridge's service environment holds its login secret, which bd has no use for.
+    ran = []
+    monkeypatch.setenv("CLAUDE_VOICE_TOKEN", "the-bridge-s-secret")
+    monkeypatch.setattr(
+        subprocess, "run", lambda command, **how: ran.append(how) or subprocess.CompletedProcess(command, 0, "[]", "")
+    )
+    beads.listed(STORE)
+    assert set(ran[0]["env"]) <= {"PATH", "HOME", "XDG_CONFIG_HOME", "BEADS_DIR"} and "PATH" in ran[0]["env"]
 
-    monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(beads.Unreadable, match="no database here"):
-        beads.listed(STORE)
+
+def failing_with(monkeypatch, printed):
+    monkeypatch.setattr(
+        subprocess, "run", lambda command, **how: subprocess.CompletedProcess(command, 1, stdout="", stderr=printed)
+    )
+
+
+def test_what_bd_printed_goes_only_to_the_log(monkeypatch, caplog):
+    # A reader of the board is told the store couldn't be read, never where it is on the PC or what bd
+    # printed about it; the owner's log has both.
+    failing_with(monkeypatch, "no database at /home/someone/private")
+    error = beads.board(STORE, now=NOW)["error"]
+    assert "could not be read" in error and "/home/someone" not in error and str(STORE) not in error
+    assert "/home/someone/private" in caplog.text
+
+
+def test_an_unreadable_store_is_logged_once_until_the_reason_changes(monkeypatch, caplog):
+    # Each device's Dashboard reads the board every few seconds: one line per reason, not per read.
+    failing_with(monkeypatch, "locked")
+    for _ in range(3):
+        beads.board(STORE, now=NOW)
+    failing_with(monkeypatch, "gone")
+    beads.board(STORE, now=NOW)
+    assert [r.getMessage().count("locked") for r in caplog.records] == [1, 0]
 
 
 def test_open_issues_and_those_closed_in_the_last_day_are_listed(held):
@@ -134,10 +167,10 @@ def test_a_closing_time_without_an_offset_is_taken_as_utc(held):
 
 def test_a_store_bd_cannot_read_is_said(monkeypatch):
     def failing(store):
-        raise beads.Unreadable("bd list failed: no database here")
+        raise beads.Unreadable("bd list failed (exit 1)", "no database here")
 
     monkeypatch.setattr(beads, "listed", failing)
-    assert "no database here" in beads.board(STORE, now=NOW)["error"]
+    assert "bd list failed" in beads.board(STORE, now=NOW)["error"]
 
 
 def test_an_answer_that_is_not_a_list_of_issues_is_said(monkeypatch):

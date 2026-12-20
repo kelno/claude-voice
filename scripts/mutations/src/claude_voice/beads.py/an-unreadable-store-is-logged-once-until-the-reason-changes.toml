@@ -1,0 +1,5 @@
+[[rule]]
+name = "an unreadable store is logged once until the reason changes"
+file = "src/claude_voice/beads.py"
+find = 'if _logged != \[reason\]:'
+replace = 'if True:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "bd is given only what it needs from the bridge's environment"
+file = "src/claude_voice/beads.py"
+find = 'env = \{k: os\.environ\[k\] for k in BD_ENVIRONMENT if k in os\.environ\}'
+replace = 'env = dict(os.environ)'

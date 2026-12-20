@@ -39,8 +39,22 @@ LIST = ["bd", "list", "--json", "--all", "--brief", "--limit", "0", "--readonly"
 BD_SECONDS = 20
 
 
+# The environment bd runs in: what it needs to find itself, its settings and the store. The bridge's
+# own holds its login secret, which bd has no use for.
+BD_ENVIRONMENT = ("PATH", "HOME", "XDG_CONFIG_HOME")
+
+
 class Unreadable(ValueError):
-    """A store bd could not list, or an answer that isn't a list of issues."""
+    """A store bd could not list, or an answer that isn't a list of issues: `said` for whoever reads
+    the board, `detail` (what bd printed, the store's path) for the owner's log only."""
+
+    def __init__(self, said: str, detail: str = "") -> None:
+        super().__init__(said)
+        self.said = said
+        self.detail = detail
+
+
+_logged: list[str] = []  # the last reason an unreadable store was logged for
 
 
 def configured(file: Path | None) -> Path | None:
@@ -69,22 +83,23 @@ def listed(store: Path) -> str:
     (such as one about the store's git origin), so only its exit code says it failed.
 
     Raises:
-        Unreadable: when bd can't be run, takes too long or fails, with what it printed.
+        Unreadable: when bd can't be run, takes too long or fails, with what it printed as detail.
     """
+    # RULE: bd is given only what it needs from the bridge's environment
+    env = {k: os.environ[k] for k in BD_ENVIRONMENT if k in os.environ}
     try:
         done = subprocess.run(
             LIST,
-            env={**os.environ, "BEADS_DIR": str(store)},
+            env={**env, "BEADS_DIR": str(store)},
             capture_output=True,
             text=True,
             timeout=BD_SECONDS,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise Unreadable(f"bd list could not run: {exc}") from exc
+        raise Unreadable("bd list could not run", str(exc)) from exc
     if done.returncode != 0:
-        said = (done.stderr or done.stdout).strip()[-400:]
-        raise Unreadable(f"bd list failed ({done.returncode}): {said}")
+        raise Unreadable(f"bd list failed (exit {done.returncode})", (done.stderr or done.stdout).strip()[-400:])
     return done.stdout
 
 
@@ -92,9 +107,9 @@ def _issues(text: str) -> list[dict[str, Any]]:
     try:
         issues = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise Unreadable(f"bd's answer is not JSON: {exc}") from exc
+        raise Unreadable("bd's answer is not JSON", str(exc)) from exc
     if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
-        raise Unreadable(f"bd's answer is not a list of issues: {text[:80]}")
+        raise Unreadable("bd's answer is not a list of issues", text[:80])
     return issues
 
 
@@ -122,8 +137,14 @@ def board(store: Path, now: datetime | None = None) -> dict[str, Any]:
     try:
         issues = _issues(listed(store))
     except Unreadable as exc:
-        log.warning("beads store %s could not be read (%s)", store, exc)
-        return {"error": f"The beads store {store} could not be read: {exc}"}
+        reason = f"{store}: {exc.said}: {exc.detail}"
+        # RULE: an unreadable store is logged once until the reason changes
+        if _logged != [reason]:
+            log.warning("beads store %s could not be read: %s (%s)", store, exc.said, exc.detail)
+            _logged[:] = [reason]
+        # RULE: what bd printed goes only to the log
+        return {"error": f"The beads store could not be read: {exc.said}. The bridge's log says why."}
+    _logged.clear()
     open_issues: list[dict[str, Any]] = []
     closed: list[tuple[datetime, dict[str, Any]]] = []
     since = now - timedelta(hours=CLOSED_WITHIN_HOURS)
