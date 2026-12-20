@@ -1,0 +1,5 @@
+[[rule]]
+name = 'a prompt with no link is told with why and where the owner answers it'
+file = "src/claude_voice/server.py"
+find = 'if held_prompts\.unshowable\(d\):$'
+replace = 'if False:'

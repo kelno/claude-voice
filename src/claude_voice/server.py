@@ -699,10 +699,11 @@ Confirmations
   in the chat, and say aloud what the call does and that the link works for
   10 minutes. Their passkey answers it yes, so the session runs that exact
   call once. Declining, or nothing within the 10 minutes, refuses it, and the
-  session gets the refusal as the call's result and carries on. A few calls
-  Claude Code takes only from the owner in the session itself, and the news
-  then says the prompt still shows after the passkey's yes, so tell the owner
-  to answer it in the session, and give its app_url.
+  session gets the refusal as the call's result and carries on. A call the
+  page can't show whole, most often a long one, gets no link, and a few calls
+  Claude Code takes only from the owner in the session itself, even after the
+  passkey's yes. The news says which, so tell the owner to answer the prompt
+  in the session, and give its app_url.
 
 Missing tools
 - The app caches this connector's tool list. If a tool named here isn't in
@@ -2465,12 +2466,15 @@ def build_server(
 
     def held_news(sid: str, d: dict[str, Any] | None) -> list[str]:
         """What a news entry adds for a permission prompt held for the owner's passkey: the exact call
-        it asks to run, and its link; or, once the passkey's yes left Claude Code's prompt standing,
-        where the owner answers it."""
+        it asks to run, and its link; or, once the passkey's yes left Claude Code's prompt standing, or
+        when the bridge couldn't hold the prompt for the passkey, where the owner answers it."""
         # RULE: a prompt left standing is told as one the passkey did not settle
         standing = held_prompts.left_standing(d)
         if standing:
             return [f"to run {standing}", prompt_links.LEFT_STANDING]
+        # RULE: a prompt with no link is told with why and where the owner answers it
+        if held_prompts.unshowable(d):
+            return [prompt_links.NO_LINK]
         held = held_prompts.held(sid)
         if held is None:
             return []

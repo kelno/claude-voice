@@ -213,6 +213,21 @@ async def test_a_prompt_the_owner_declined_is_not_left_standing(tmp_path):
     assert not links.left_standing(row)
 
 
+async def test_a_prompt_whose_call_can_t_be_shown_is_kept_as_one_with_no_link(tmp_path):
+    # Left to Claude Code's own box, it reads to a relay like any waiting prompt, with nothing to say
+    # why no link came (seen 2026-12-20: a shell command of 831 characters).
+    row = {"sessionId": "sid-7", "kind": "bg", **ASKING}
+    links, book = hold_with(tmp_path, lambda: [row])
+    assert not links.unshowable(row)
+    long = opened(book)
+    long["raw_input"] = {"command": "x" * 400}
+    assert await links.hold(long) == 0
+    assert links.unshowable(row)
+    assert not links.unshowable({**row, "statusUpdatedAt": 2000})  # the session's next prompt
+    assert not links.unshowable({**row, "status": "busy", "waitingFor": None})  # it was answered
+    assert not links.unshowable(None)  # the session ended
+
+
 def test_a_held_prompt_is_settled_only_by_the_owner_s_passkey():
     # The token route refuses already; this holds for every other way an answer could come.
     told = []
@@ -487,6 +502,16 @@ async def test_a_prompt_left_standing_is_told_as_one_the_passkey_did_not_settle(
     # The prompt has left the book, so the line still names the call, for a relay that never saw its link.
     asks = f'to run {json.dumps(COMMAND)} in "D:/work/app"'
     assert f"desk: waiting on a permission prompt, {asks}, {prompt_links.LEFT_STANDING}" in news and link not in news
+
+
+async def test_a_prompt_with_no_link_is_told_with_why_and_where_the_owner_answers_it(bridge):  # noqa: F811
+    listed(bridge, kind="bg")
+    async with reached(bridge["server"]) as app:
+        followed = outcome(await call(app, "follow_session", {"session": "desk"}))
+        await app.post("/api/v1/prompts", json=removal("echo " + "x" * 400), headers=BEARER)
+        told = outcome(await call(app, "list_active_sessions", {"handle": followed["handle"]}))
+    assert f"desk: waiting on a permission prompt, {prompt_links.NO_LINK}" in told["news"]
+    assert "passkey_link" not in desk(told)
 
 
 @pytest.fixture

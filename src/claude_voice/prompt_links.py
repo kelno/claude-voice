@@ -53,6 +53,16 @@ MAX_LINES = 12  # a call laid out longer could push part of it below the page's 
 MAX_FOLDER = 260  # Windows' own limit on a path, so a real folder always fits
 OPENING = 10.0  # seconds a prompt counts as held before its hook's first wait arrives
 SETTLING = 5.0  # seconds Claude Code gets to take the passkey's yes before its prompt counts as left standing
+#: Why a prompt isn't held when its call or its folder doesn't fit a confirmation.
+UNSHOWABLE = "its call or its folder can't be shown whole and as it runs"
+#: What the news says of such a prompt, after "waiting on a permission prompt". One sentence for every
+#: check behind UNSHOWABLE (length, layout, a character that hides, the folder), so it names none as
+#: the reason: a relay told "too long" of a call that hides something would pass on a harmless reason.
+NO_LINK = (
+    "which got no passkey link, because the confirmation page can't show its call or its folder whole and exactly"
+    f" as it runs, most often a call over {confirm.MAX_SUMMARY} characters, so the owner reads and answers it in the"
+    " session itself, in the Claude app or at the PC"
+)
 #: What the news says of a prompt left standing, after "waiting on a permission prompt".
 LEFT_STANDING = (
     "which Claude Code still shows after the owner's passkey said yes, because it takes this call only from the"
@@ -160,6 +170,7 @@ class Links:
         # Per session, the last prompt of Claude Code's the owner's passkey answered yes: its asked_at, when,
         # and its call as the relays were shown it.
         self.passed: dict[str, tuple[float, float, str]] = {}
+        self.unshown: dict[str, float] = {}  # per session, asked_at of the last prompt not held as UNSHOWABLE
 
     async def hold(self, prompt: dict[str, Any]) -> int | None:
         """Hold an approval from a background session for the owner's passkey: how many seconds the
@@ -186,6 +197,8 @@ class Links:
         # Nothing awaits from here on, so two prompts of one session can't both pass the checks.
         text, cwd = summary(str(prompt.get("tool") or ""), prompt.get("raw_input")), str(prompt.get("cwd") or "")
         why = self._unheld(rows, session, text, cwd)
+        if why == UNSHOWABLE:
+            self.unshown[session] = asked_at(rows, session)
         if why or text is None:  # _unheld refuses a call with no summary; this tells the type checker
             log.info("prompt %s for %s not held: %s", prompt.get("id"), session, why)
             return 0
@@ -222,7 +235,7 @@ class Links:
             return "another prompt is held for that session"
         # RULE: a prompt whose call doesn't fit a confirmation is not held
         if text is None or not folder_ok(cwd):
-            return "its call or its folder can't be shown whole and as it runs"
+            return UNSHOWABLE
         return ""
 
     def held(self, session_id: str) -> dict[str, str] | None:
@@ -264,6 +277,13 @@ class Links:
             held = prompt["held"]
             self.passed[str(prompt["session"])] = (held["since"], self.book.clock(), shown(held))
         return settled
+
+    def unshowable(self, row: dict[str, Any] | None) -> bool:
+        """Whether the prompt Claude Code shows, in the session of its live record `row`, is one the
+        bridge left to Claude Code's own box as UNSHOWABLE, so a relay can be told why no link came."""
+        session = str((row or {}).get("sessionId"))
+        # RULE: a prompt whose call can't be shown is kept as one with no link
+        return row is not None and asking([row], session) and asked_at([row], session) == self.unshown.get(session)
 
     def left_standing(self, row: dict[str, Any] | None) -> str | None:
         """The call, as `shown`, of the prompt the owner's passkey answered yes, when Claude Code still
