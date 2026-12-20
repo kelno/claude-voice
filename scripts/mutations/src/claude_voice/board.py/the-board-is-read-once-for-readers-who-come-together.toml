@@ -1,5 +1,5 @@
 [[rule]]
 name = "the board is read once for readers who come together"
 file = "src/claude_voice/board.py"
-find = 'if kept\["at"\] is None or clock\(\) - kept\["at"\] >= FRESH_SECONDS:'
-replace = 'if True:'
+find = 'if kept\["at"\] is not None and clock\(\) - kept\["at"\] < FRESH_SECONDS:'
+replace = 'if False:'

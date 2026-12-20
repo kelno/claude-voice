@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -28,11 +29,15 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.types import Scope
 
+log = logging.getLogger("claude_voice")
+
 PATH = "/board"
 REFUSED = {"error": "not allowed to read the board"}
-# How long one read's answer serves every reader: a Dashboard on a few devices reads it no more
-# often than this, and a page refreshing faster sees the same answer.
-FRESH_SECONDS = 5.0
+UNREADABLE = {"error": "The board could not be read. The bridge's log says why."}
+# How long one read's answer serves every reader. Each read holds the beads store about 0.8 s, which
+# the sessions' own bd commands wait behind: at most one read in 15 s keeps that near 5% of the time,
+# however many devices poll, and the board is never more than 15 s behind.
+FRESH_SECONDS = 15.0
 
 
 def route(
@@ -40,17 +45,28 @@ def route(
 ) -> Callable[[Request], Any]:
     """Serve the board at PATH, GET only: `recap` is fleet_recap with the beads store, read by a
     reader on a private network that names the bridge by one of `hosts` (host_allowed)."""
-    reading = asyncio.Lock()
-    kept: dict[str, Any] = {"at": None, "answer": None}
+    # One read in flight, its answer kept FRESH_SECONDS. The read is a task of its own that readers
+    # wait on, shielded, so a reader who leaves mid-read doesn't let the next one start a second.
+    kept: dict[str, Any] = {"at": None, "answer": None, "reading": None}
 
-    async def answer() -> dict[str, Any]:
-        async with reading:
-            # RULE: the board is read once for readers who come together
-            if kept["at"] is None or clock() - kept["at"] >= FRESH_SECONDS:
-                # bd and the transcripts take about a second: off the event loop, as the tools run.
-                kept["answer"] = await asyncio.to_thread(recap)
-                kept["at"] = clock()
+    async def read() -> tuple[int, dict[str, Any]]:
+        try:
+            # bd and the transcripts take about a second: off the event loop, as the tools run.
+            answered = (200, await asyncio.to_thread(recap))
+        except Exception:
+            # A failure is kept too, so readers who come together don't each run it again.
+            log.exception("the board could not be read")
+            answered = (503, UNREADABLE)
+        kept.update(at=clock(), answer=answered, reading=None)
+        return answered
+
+    async def answer() -> tuple[int, dict[str, Any]]:
+        # RULE: the board is read once for readers who come together
+        if kept["at"] is not None and clock() - kept["at"] < FRESH_SECONDS:
             return kept["answer"]
+        if kept["reading"] is None:
+            kept["reading"] = asyncio.ensure_future(read())
+        return await asyncio.shield(kept["reading"])
 
     async def board(request: Request) -> JSONResponse:
         # Starlette answers HEAD on a GET route too, which would run the whole read.
@@ -60,8 +76,9 @@ def route(
         # RULE: the board answers only for the bridge's own host names
         if not (private_reader(request.scope) and host_allowed(request.headers.get("host", ""), hosts)):
             return JSONResponse(REFUSED, 403)
+        status, body = await answer()
         # RULE: the board's answer is never kept by a browser
-        return JSONResponse(await answer(), headers={"Cache-Control": "no-store"})
+        return JSONResponse(body, status, headers={"Cache-Control": "no-store"})
 
     mcp.custom_route(PATH, methods=["GET"])(board)
     return board

@@ -2,6 +2,7 @@
 owner's devices on their VPN (owner, 2026-12-20, ADR-CV-114)."""
 
 import asyncio
+import threading
 
 import httpx
 from starlette.applications import Starlette
@@ -11,7 +12,7 @@ from test_confirm import ANTHROPIC, bridge, reached  # noqa: F401
 from claude_voice import board
 
 RECAP = {"sessions": [{"id": "s1", "name": "Chief*", "app_url": "https://claude.ai/code/x"}], "beads": {"open": []}}
-HOSTS = ["pc.example.com", "127.0.0.1:*"]
+HOSTS = ["pc.example.com", "127.0.0.1:*", "localhost:*", "[::1]:*"]
 VPN_DEVICE = "10.0.0.7"
 
 
@@ -62,7 +63,14 @@ async def test_the_board_answers_only_a_read():
 async def test_the_board_answers_only_for_the_bridge_s_own_host_names():
     # A page whose name is pointed at the bridge's address (DNS rebinding) reads it as its own site,
     # from the browser's own private address: the name it uses is what tells it apart.
-    for host, expected in (("pc.example.com", 200), ("127.0.0.1:8811", 200), ("evil.example:8811", 403)):
+    for host, expected in (
+        ("pc.example.com", 200),
+        ("127.0.0.1:8811", 200),
+        ("[::1]:8811", 200),
+        ("localhost:8811", 200),
+        ("evil.example:8811", 403),
+        ("localhost.evil.example", 403),
+    ):
         c, _ = served(host=host)
         async with c:
             assert (await c.get(board.PATH)).status_code == expected
@@ -83,6 +91,51 @@ async def test_the_board_is_read_once_for_readers_who_come_together():
         clock.now += 2
         await c.get(board.PATH)
     assert len(asked) == 2
+
+
+def failing_served(clock=None):
+    mcp = Routes()
+    asked = []
+
+    def recap():
+        asked.append(True)
+        raise RuntimeError("the transcripts folder vanished")
+
+    board.route(mcp, recap, HOSTS, clock=clock or Clock())
+    transport = httpx.ASGITransport(app=Starlette(routes=mcp.routes), client=(VPN_DEVICE, 4321))
+    return httpx.AsyncClient(transport=transport, base_url="http://pc.example.com"), asked
+
+
+async def test_a_board_that_could_not_be_read_is_said_once_for_readers_who_come_together():
+    # A failure is an answer too: readers who come together don't each run the read again.
+    c, asked = failing_served()
+    async with c:
+        answers = await asyncio.gather(*(c.get(board.PATH) for _ in range(5)))
+    assert len(asked) == 1
+    assert all(a.status_code == 503 and "vanished" not in a.text for a in answers)
+
+
+async def test_a_reader_who_leaves_mid_read_starts_no_second_read():
+    started, release = threading.Event(), threading.Event()
+    mcp, asked = Routes(), []
+
+    def recap():
+        asked.append(True)
+        started.set()
+        release.wait(5)
+        return RECAP
+
+    board.route(mcp, recap, HOSTS, clock=Clock())
+    transport = httpx.ASGITransport(app=Starlette(routes=mcp.routes), client=(VPN_DEVICE, 4321))
+    async with httpx.AsyncClient(transport=transport, base_url="http://pc.example.com") as c:
+        first = asyncio.ensure_future(c.get(board.PATH))
+        await asyncio.to_thread(started.wait, 5)
+        first.cancel()
+        second = asyncio.ensure_future(c.get(board.PATH))
+        await asyncio.sleep(0.05)
+        release.set()
+        assert (await second).json() == RECAP
+    assert len(asked) == 1
 
 
 async def test_the_board_s_answer_is_never_kept_by_a_browser():

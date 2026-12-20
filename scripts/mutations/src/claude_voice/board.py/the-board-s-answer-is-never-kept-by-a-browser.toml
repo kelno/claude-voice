@@ -1,5 +1,5 @@
 [[rule]]
 name = "the board's answer is never kept by a browser"
 file = "src/claude_voice/board.py"
-find = 'return JSONResponse\(await answer\(\), headers=\{"Cache-Control": "no-store"\}\)'
-replace = 'return JSONResponse(await answer())'
+find = 'return JSONResponse\(body, status, headers=\{"Cache-Control": "no-store"\}\)'
+replace = 'return JSONResponse(body, status)'
