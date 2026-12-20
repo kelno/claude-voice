@@ -8,8 +8,9 @@ out, so a relay asking what the sessions are up to doesn't read the store's hist
 
 The bridge reads the store through bd, as the sessions do, never through its files: one way in
 for everyone, so a page and the sessions it shows never see the store differently (owner,
-2026-12-20). It runs bd read-only, so the bridge can't write to the store, and the sessions stay
-its only writers.
+2026-12-20). It runs bd with --readonly, which refuses every command that would change an issue, so
+the sessions stay the store's only writers. bd still opens the store as a writer to read it, which
+holds the store for that read, about 0.8 s, and is why reads queue behind the sessions' commands.
 """
 
 from __future__ import annotations
@@ -37,11 +38,14 @@ NOT_SET = "The bridge has no beads store, because its config.toml names no beads
 LIST = ["bd", "list", "--json", "--all", "--brief", "--limit", "0", "--readonly"]
 # bd answers in about a second; one that hangs must not hold the caller for long.
 BD_SECONDS = 20
+# How long a bd asked to stop has to let go of the store before it is killed.
+STOP_SECONDS = 5
 
 
-# The environment bd runs in: what it needs to find itself, its settings and the store. The bridge's
-# own holds its login secret, which bd has no use for.
-BD_ENVIRONMENT = ("PATH", "HOME", "XDG_CONFIG_HOME")
+# The environment bd runs in: what it needs to find itself, its settings and the store, on Linux and on
+# Windows, which names its home folders otherwise. The bridge's own holds its login secret, which bd
+# has no use for.
+BD_ENVIRONMENT = ("PATH", "HOME", "XDG_CONFIG_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT")
 
 
 class Unreadable(ValueError):
@@ -88,19 +92,35 @@ def listed(store: Path) -> str:
     # RULE: bd is given only what it needs from the bridge's environment
     env = {k: os.environ[k] for k in BD_ENVIRONMENT if k in os.environ}
     try:
-        done = subprocess.run(
+        with subprocess.Popen(
             LIST,
             env={**env, "BEADS_DIR": str(store)},
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=BD_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        ) as bd:
+            try:
+                out, err = bd.communicate(timeout=BD_SECONDS)
+            except subprocess.TimeoutExpired:
+                _stop(bd)
+                raise Unreadable("bd list took too long", f"no answer within {BD_SECONDS} s") from None
+    except OSError as exc:
         raise Unreadable("bd list could not run", str(exc)) from exc
-    if done.returncode != 0:
-        raise Unreadable(f"bd list failed (exit {done.returncode})", (done.stderr or done.stdout).strip()[-400:])
-    return done.stdout
+    if bd.returncode != 0:
+        raise Unreadable(f"bd list failed (exit {bd.returncode})", (err or out).strip()[-400:])
+    return out
+
+
+def _stop(bd: subprocess.Popen[str]) -> None:
+    """Stop a bd that takes too long. Each read opens the store as a writer, and bd asked to stop lets
+    go of it cleanly, where a kill can leave its temporary files in the store (seen there)."""
+    # RULE: a bd that takes too long is asked to stop before it is killed
+    bd.terminate()
+    try:
+        bd.communicate(timeout=STOP_SECONDS)
+    except subprocess.TimeoutExpired:
+        bd.kill()
+        bd.communicate()
 
 
 def _issues(text: str) -> list[dict[str, Any]]:

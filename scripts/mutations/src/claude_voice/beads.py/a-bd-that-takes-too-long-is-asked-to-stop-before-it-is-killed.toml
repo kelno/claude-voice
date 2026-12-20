@@ -1,0 +1,5 @@
+[[rule]]
+name = "a bd that takes too long is asked to stop before it is killed"
+file = "src/claude_voice/beads.py"
+find = '^\s*bd\.terminate\(\)$'
+replace = 'bd.kill()'

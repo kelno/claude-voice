@@ -85,35 +85,72 @@ def test_without_the_key_there_is_no_beads_store(tmp_path):
     assert beads.configured(config_file(tmp_path)) is None
 
 
+class Bd:
+    """Stands in for one bd process, as subprocess.Popen starts it: what it prints, how it ends, and
+    whether it finishes within `hangs` seconds; records what it was started with and asked."""
+
+    def __init__(self, out="[]", err="", code=0, hangs=False):
+        self.out, self.err, self.code, self.hangs = out, err, code, hangs
+        self.started, self.signals = [], []
+
+    def __call__(self, command, **how):
+        self.started.append((command, how))
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    @property
+    def returncode(self):
+        return self.code
+
+    def communicate(self, timeout=None):
+        if self.hangs and not self.signals:
+            raise subprocess.TimeoutExpired("bd", timeout)
+        return self.out, self.err
+
+    def terminate(self):
+        self.signals.append("TERM")
+
+    def kill(self):
+        self.signals.append("KILL")
+
+
 def test_the_bridge_reads_beads_only_through_bd_read_only(monkeypatch):
-    ran = []
-
-    def run(command, **how):
-        ran.append((command, how))
-        return subprocess.CompletedProcess(command, 0, stdout="[]", stderr="repair: add a git origin")
-
-    monkeypatch.setattr(subprocess, "run", run)
+    bd = Bd(err="repair: add a git origin")
+    monkeypatch.setattr(subprocess, "Popen", bd)
     assert beads.listed(STORE) == "[]"
-    command, how = ran[0]
+    command, how = bd.started[0]
     assert command[:2] == ["bd", "list"] and "--readonly" in command and "--json" in command
-    assert how["env"]["BEADS_DIR"] == str(STORE) and how["timeout"]
+    assert how["env"]["BEADS_DIR"] == str(STORE)
 
 
 def test_bd_is_given_only_what_it_needs_from_the_bridge_s_environment(monkeypatch):
     # The bridge's service environment holds its login secret, which bd has no use for.
-    ran = []
+    bd = Bd()
     monkeypatch.setenv("CLAUDE_VOICE_TOKEN", "the-bridge-s-secret")
-    monkeypatch.setattr(
-        subprocess, "run", lambda command, **how: ran.append(how) or subprocess.CompletedProcess(command, 0, "[]", "")
-    )
+    monkeypatch.setattr(subprocess, "Popen", bd)
     beads.listed(STORE)
-    assert set(ran[0]["env"]) <= {"PATH", "HOME", "XDG_CONFIG_HOME", "BEADS_DIR"} and "PATH" in ran[0]["env"]
+    env = bd.started[0][1]["env"]
+    assert "CLAUDE_VOICE_TOKEN" not in env and "PATH" in env
+    assert set(env) <= {*beads.BD_ENVIRONMENT, "BEADS_DIR"}
+
+
+def test_a_bd_that_takes_too_long_is_asked_to_stop_before_it_is_killed(monkeypatch):
+    # Each read opens the store as a writer; asked to stop, bd lets go of it cleanly, where a kill can
+    # leave its temporary files behind.
+    bd = Bd(hangs=True)
+    monkeypatch.setattr(subprocess, "Popen", bd)
+    with pytest.raises(beads.Unreadable, match="too long"):
+        beads.listed(STORE)
+    assert bd.signals == ["TERM"]
 
 
 def failing_with(monkeypatch, printed):
-    monkeypatch.setattr(
-        subprocess, "run", lambda command, **how: subprocess.CompletedProcess(command, 1, stdout="", stderr=printed)
-    )
+    monkeypatch.setattr(subprocess, "Popen", Bd(out="", err=printed, code=1))
 
 
 def test_what_bd_printed_goes_only_to_the_log(monkeypatch, caplog):
