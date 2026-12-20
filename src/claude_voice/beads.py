@@ -1,13 +1,15 @@
 """A beads store's work, carried by fleet_recap on request (a fork feature: UPSTREAM.md).
 
-beads is an issue tracker for agents; it writes every issue to an export file, one JSON object a
-line. When sessions are coordinated through a beads store, a page that shows the sessions also
-wants the work they are on: what waits on the owner, what is in progress, what just closed. So a
-top-level `beads_export` in config.toml names that export file, and fleet_recap called with
-`beads` true reads it: the page polling fleet_recap sees each change to the store as soon as beads
-writes it, with no rebuild and no second tool to allow. Other calls leave it out, so a relay asking
-what the sessions are up to doesn't read the store's history. The bridge only reads the file;
-beads stays the one writer.
+beads is an issue tracker for agents. When sessions are coordinated through a beads store, a page
+that shows the sessions also wants the work they are on: what waits on the owner, what is in
+progress, what just closed. So a top-level `beads_dir` in config.toml names the store's folder (what
+bd takes as BEADS_DIR), and fleet_recap called with `beads` true asks bd for it. Other calls leave it
+out, so a relay asking what the sessions are up to doesn't read the store's history.
+
+The bridge reads the store through bd, as the sessions do, never through its files: one way in
+for everyone, so a page and the sessions it shows never see the store differently (owner,
+2026-12-20). It runs bd read-only, so the bridge can't write to the store, and the sessions stay
+its only writers.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,21 +30,27 @@ CLOSED_WITHIN_HOURS = 24
 # Containers of other issues rather than work a session does.
 SKIPPED_TYPES = ("epic",)
 # What fleet_recap says when asked for beads while none is set, for the asker to pass on.
-NOT_SET = "The bridge has no beads store, because its config.toml names no beads_export."
+NOT_SET = "The bridge has no beads store, because its config.toml names no beads_dir."
+# Every issue, closed ones included, without the free-form text the board doesn't show, which is
+# most of each issue's size; --readonly makes bd refuse to write.
+# RULE: the bridge reads beads only through bd read-only
+LIST = ["bd", "list", "--json", "--all", "--brief", "--limit", "0", "--readonly"]
+# bd answers in about a second; one that hangs must not hold the caller for long.
+BD_SECONDS = 20
 
 
 class Unreadable(ValueError):
-    """An export the bridge could not read as beads issues."""
+    """A store bd could not list, or an answer that isn't a list of issues."""
 
 
 def configured(file: Path | None) -> Path | None:
-    """The beads export config.toml names, if any.
+    """The beads store's folder config.toml names, if any.
 
     Args:
         file: The settings file, or None when there is none.
 
     Returns:
-        The export's path, a relative one taken from the settings file's folder; None without the
+        The folder's path, a relative one taken from the settings file's folder; None without the
         file or the key. A settings file that can't be parsed is the rest of the config's problem:
         here it means no beads store.
     """
@@ -51,35 +60,41 @@ def configured(file: Path | None) -> Path | None:
         raw = tomllib.loads(file.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
         return None
-    named = raw.get("beads_export")
+    named = raw.get("beads_dir")
     return file.parent / Path(str(named)).expanduser() if named else None
 
 
-def _read(path: Path) -> tuple[str, datetime]:
-    """The export's text, and when beads wrote that text, both from the same open file.
+def listed(store: Path) -> str:
+    """bd's JSON list of every issue in `store`. bd prints warnings on stderr even when it works
+    (such as one about the store's git origin), so only its exit code says it failed.
 
-    beads writes a new export to a temporary file and renames it over this one. On Windows that
-    rename fails while the file is open here, even opened with delete sharing, and beads then
-    drops that export with only a warning: the store's change stays out of the file until beads
-    writes it again (seen with bd 1.3.4). So the file is held open only for one read.
+    Raises:
+        Unreadable: when bd can't be run, takes too long or fails, with what it printed.
     """
-    with open(path, "rb") as f:
-        written = datetime.fromtimestamp(os.fstat(f.fileno()).st_mtime, UTC)
-        return f.read().decode("utf-8"), written
+    try:
+        done = subprocess.run(
+            LIST,
+            env={**os.environ, "BEADS_DIR": str(store)},
+            capture_output=True,
+            text=True,
+            timeout=BD_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Unreadable(f"bd list could not run: {exc}") from exc
+    if done.returncode != 0:
+        said = (done.stderr or done.stdout).strip()[-400:]
+        raise Unreadable(f"bd list failed ({done.returncode}): {said}")
+    return done.stdout
 
 
 def _issues(text: str) -> list[dict[str, Any]]:
-    issues = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        if not line.strip():
-            continue
-        try:
-            issue = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise Unreadable(f"line {number} is not JSON: {exc}") from exc
-        if not isinstance(issue, dict):
-            raise Unreadable(f"line {number} is not an issue: {line[:80]}")
-        issues.append(issue)
+    try:
+        issues = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise Unreadable(f"bd's answer is not JSON: {exc}") from exc
+    if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
+        raise Unreadable(f"bd's answer is not a list of issues: {text[:80]}")
     return issues
 
 
@@ -92,24 +107,23 @@ def _closed_at(issue: dict[str, Any]) -> datetime | None:
     return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
-def board(path: Path, now: datetime | None = None) -> dict[str, Any]:
+def board(store: Path, now: datetime | None = None) -> dict[str, Any]:
     """What the beads store holds now: its open issues, and those closed lately, newest first.
 
     Args:
-        path: The beads export file.
+        store: The beads store's folder.
         now: The time "lately" is counted back from; the current time when left out.
 
     Returns:
-        `exported_at` (when beads last wrote the file), `open`, `closed` and `closed_within_hours`;
-        or only `error`, saying why the file couldn't be read, for whoever shows the board to say so.
+        `open`, `closed` and `closed_within_hours`; or only `error`, saying why the store couldn't be
+        read, for whoever shows the board to say so.
     """
     now = now or datetime.now(UTC)
     try:
-        text, written = _read(path)
-        issues = _issues(text)
-    except (OSError, UnicodeDecodeError, Unreadable) as exc:
-        log.warning("beads export %s could not be read (%s)", path, exc)
-        return {"error": f"The beads export {path} could not be read: {exc}"}
+        issues = _issues(listed(store))
+    except Unreadable as exc:
+        log.warning("beads store %s could not be read (%s)", store, exc)
+        return {"error": f"The beads store {store} could not be read: {exc}"}
     open_issues: list[dict[str, Any]] = []
     closed: list[tuple[datetime, dict[str, Any]]] = []
     since = now - timedelta(hours=CLOSED_WITHIN_HOURS)
@@ -138,7 +152,6 @@ def board(path: Path, now: datetime | None = None) -> dict[str, Any]:
             closed.append((closed_at, entry))
     closed.sort(key=lambda pair: pair[0], reverse=True)
     return {
-        "exported_at": written.isoformat(),
         "open": open_issues,
         "closed": [entry for _, entry in closed],
         "closed_within_hours": CLOSED_WITHIN_HOURS,

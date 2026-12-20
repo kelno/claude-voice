@@ -2684,7 +2684,7 @@ def build_server(
     # doesn't pass the server's instructions to the model, so they reach it through the guide.
     told = voice_instructions(repos.voice_instructions_file)
     relay_note_files = relay_notes.configured(repos.file)  # the owner's notes for relays (relay_notes.py)
-    beads_export = beads_store.configured(repos.file)  # a beads store fleet_recap carries on request (beads.py)
+    beads_dir = beads_store.configured(repos.file)  # a beads store fleet_recap carries on request (beads.py)
     across = fleet.Fleet()  # the other machines, filled in once they are started below
     across.numbers = manager.store
     across.publish = api.HUB.publish
@@ -3265,7 +3265,7 @@ def build_server(
         kind is "desktop", "terminal" or "background" (no window), side_chat marks a desktop aside.
         copied_to, on a desktop session, names the copy the bridge made of it (the owner archives the original).
         With beads true, beads holds the beads store's open issues (labels and metadata included), those closed
-        in the last day and when the store was last written, or only an error to tell the owner."""
+        in the last day, or only an error to tell the owner."""
         live_by_id = {str(d.get("sessionId")): d for d in live_sessions()}
         live_rows = running()
         numbers = local_numbers([str(r["claude_session_id"]) for r in live_rows])
@@ -3274,9 +3274,9 @@ def build_server(
         ]
         if not beads:
             return {"sessions": sessions}
-        if beads_export is None:
+        if beads_dir is None:
             return {"sessions": sessions, "beads": {"error": beads_store.NOT_SET}}
-        return {"sessions": sessions, "beads": beads_store.board(beads_export)}
+        return {"sessions": sessions, "beads": beads_store.board(beads_dir)}
 
     # The owner's devices on their VPN read the board without a key (board.py).
     # RULE: the bridge serves the board with the beads store

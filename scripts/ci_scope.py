@@ -43,6 +43,7 @@ WINDOWS = (
         for name in (
             "agent",
             "approver_pane",
+            "beads",
             "cli",
             "config",
             "cpu_watch",

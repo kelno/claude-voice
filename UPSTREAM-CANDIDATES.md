@@ -308,11 +308,11 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Expect pushback: building a whole server to read its texts; the build takes a few seconds and starts nothing, and the alternative, a second list of the texts, would drift.
 - Test first: `tests/test_texts.py`, which compares the printout with what an MCP client of the same bridge gets from `tools/list` and `guide`.
 
-### 19. A beads store in fleet_recap — fork "Carry a beads store's open and recent issues in fleet_recap"
+### 19. A beads store in fleet_recap — fork "Carry a beads store's open and recent issues in fleet_recap", "Read the beads store through bd"
 
-- What: a top-level `beads_export` setting names a beads store's export file, and `fleet_recap` called with `beads` true also returns that store's open issues and those closed in the last day (`beads.py`).
+- What: a top-level `beads_dir` setting names a beads store's folder, and `fleet_recap` called with `beads` true also returns that store's open issues and those closed in the last day, read through `bd list --readonly` (`beads.py`).
 - Why upstream would want it: beads is a common way to track agents' work; a voice relay asked "what waits on me?" can answer from the store, and a page polling `fleet_recap` shows sessions and their work together.
-- Expect pushback: it ties a general bridge to one issue tracker. Upstream may prefer it as a plugin; it reads only a file, so it would port to one easily.
+- Expect pushback: it ties a general bridge to one issue tracker. Upstream may prefer it as a plugin; it only runs one read-only bd command, so it would port to one easily. It needs bd installed where the bridge runs.
 - Test first: `tests/test_beads.py` was written first and seen failing.
 
 ### 20. Each session's app link wherever a session is named — fork "Give each session's app link in the session lists, starts and resumes"

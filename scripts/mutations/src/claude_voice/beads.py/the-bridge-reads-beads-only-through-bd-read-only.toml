@@ -1,0 +1,5 @@
+[[rule]]
+name = "the bridge reads beads only through bd read-only"
+file = "src/claude_voice/beads.py"
+find = 'LIST = \["bd", "list", "--json", "--all", "--brief", "--limit", "0", "--readonly"\]'
+replace = 'LIST = ["bd", "list", "--json", "--all", "--brief", "--limit", "0"]'
