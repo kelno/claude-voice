@@ -1,0 +1,5 @@
+[[rule]]
+name = "the board answers only a reader it allows"
+file = "src/claude_voice/board.py"
+find = 'if not allowed\(request\):'
+replace = 'if False:'

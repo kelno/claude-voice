@@ -1,0 +1,5 @@
+[[rule]]
+name = "the board answers only a reader on a private network"
+file = "src/claude_voice/board.py"
+find = 'return all\(_private\(a\) for a in \[peer, \*forwarded\]\)'
+replace = 'return _private(peer)'

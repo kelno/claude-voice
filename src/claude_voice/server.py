@@ -110,6 +110,7 @@ from . import (
     work,
 )
 from . import beads as beads_store  # the module; fleet_recap's parameter is named beads
+from . import board as board_page  # the module; build_server's board is the work board
 from . import compacting as compactions  # the module; the sessions waiting to be compacted are `compacting`
 from . import inbox as inboxes  # the module; build_server's parameter is named inbox
 from .metrics import METRICS
@@ -3276,6 +3277,10 @@ def build_server(
         if beads_export is None:
             return {"sessions": sessions, "beads": {"error": beads_store.NOT_SET}}
         return {"sessions": sessions, "beads": beads_store.board(beads_export)}
+
+    # The owner's devices on their VPN read the board without a key (board.py).
+    # RULE: the bridge serves the board with the beads store
+    board_page.route(mcp, lambda: fleet_recap(beads=True), lambda request: board_page.private_reader(request.scope))
 
     def checked_model_and_effort(model: str | None, effort: str | None) -> None:
         """Refuse a model or an effort Claude Code should never be handed."""

@@ -170,6 +170,7 @@ LAYERS = {
             "prompt_links",
             "most_recent",
             "newer_namesake",
+            "board",
         ),
         2,
     ),

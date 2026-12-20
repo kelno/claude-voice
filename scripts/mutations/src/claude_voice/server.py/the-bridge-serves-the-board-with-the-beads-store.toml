@@ -1,0 +1,5 @@
+[[rule]]
+name = "the bridge serves the board with the beads store"
+file = "src/claude_voice/server.py"
+find = 'board_page\.route\(mcp, lambda: fleet_recap\(beads=True\), lambda request: board_page\.private_reader\(request\.scope\)\)'
+replace = 'board_page.route(mcp, lambda: fleet_recap(beads=False), lambda request: board_page.private_reader(request.scope))'
