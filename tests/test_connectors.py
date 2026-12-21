@@ -12,8 +12,9 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from claude_agent_sdk import project_key_for_directory
+
 from claude_voice import connectors
-from claude_voice.transcripts import project_key_for_directory
 
 SID = "252eb71d-d82d-4a4b-9212-8ba291e1e692"
 OTHER = "11111111-2222-3333-4444-555555555555"

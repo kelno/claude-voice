@@ -5,13 +5,13 @@ import os
 
 import pytest
 import test_news as news
+from claude_agent_sdk import project_key_for_directory
 from mcp.client import Client
 from test_ask import Target, bridge, call
 from test_news import world  # noqa: F401  # the fixture the harness below needs
 
 from claude_voice.server import RELAYED_MESSAGE_NOTE, unplaced_note
 from claude_voice.store import Store
-from claude_voice.transcripts import project_key_for_directory
 
 
 @pytest.fixture

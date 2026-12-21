@@ -1,10 +1,10 @@
 import json
 
 import pytest
+from claude_agent_sdk import project_key_for_directory
 
 from claude_voice import session_modes
 from claude_voice.session_modes import Grant, session_grant
-from claude_voice.transcripts import project_key_for_directory
 
 SID = "d1026496-d888-4eb9-b922-a439482abffc"
 

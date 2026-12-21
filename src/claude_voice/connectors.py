@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .transcripts import project_key_for_directory
+from .transcript_files import project_folder
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ def missing(cache: Path, d: dict[str, Any], now: float | None = None) -> bool | 
     except (KeyError, TypeError, ValueError):
         return None
     for folder in (here, *here.parents):
-        verdict = _judged(cache / project_key_for_directory(str(folder)), str(d.get("sessionId")), started, now)
+        verdict = _judged(project_folder(cache, folder), str(d.get("sessionId")), started, now)
         if verdict is not None:
             return verdict if isinstance(verdict, bool) else None  # "not yet" tells nothing yet
     return None

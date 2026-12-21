@@ -14,9 +14,10 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from claude_agent_sdk import SDKSessionInfo, project_key_for_directory
+from claude_agent_sdk import SDKSessionInfo
 
 from . import every_session
+from .transcript_files import transcript_path
 
 log = logging.getLogger("claude_voice")
 
@@ -42,7 +43,7 @@ def background_ids(jobs_dir: Path) -> set[str]:
 def ran_in(session_id: str, cwd: str, projects_dir: Path) -> str | None:
     """Where a conversation ran, from the first entrypoint its transcript names: "desktop" or
     "terminal"; None when the transcript is missing or names none (a program's own session)."""
-    path = projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
+    path = transcript_path(projects_dir, cwd, session_id)
     try:
         with path.open(encoding="utf-8") as f:
             for _, line in zip(range(HEAD_LINES), f, strict=False):

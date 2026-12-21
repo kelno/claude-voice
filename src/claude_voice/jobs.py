@@ -21,6 +21,7 @@ from typing import Any
 
 from . import procs, transcripts
 from .claude_binary import claude_cli
+from .transcript_files import transcript_path
 from .transcripts import clean_env
 
 log = logging.getLogger("claude_voice")
@@ -210,7 +211,7 @@ def conversation_of(session_id: str, cwd: str, projects_dir: Path) -> Path:
     project holds its id. A session working in a worktree has its conversation under the
     worktree's project while its job record names the main folder (6 obsidian-mcp sessions on the
     owner's PC, 2026-12-09); no id was found under two projects."""
-    transcript = projects_dir / transcripts.project_key_for_directory(cwd) / f"{session_id}.jsonl"
+    transcript = transcript_path(projects_dir, cwd, session_id)
     # RULE: a woken session's conversation is found by its id under another project
     if not transcript.exists():
         transcript = next(projects_dir.glob(f"*/{session_id}.jsonl"), transcript)

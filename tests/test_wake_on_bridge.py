@@ -9,11 +9,12 @@ import json
 import sys
 
 import pytest
+from claude_agent_sdk import project_key_for_directory
 from live_files import live_session, session_pid
 from mcp.client import Client
 from test_wake_at_start import COORDINATOR, served
 
-from claude_voice import jobs, transcripts
+from claude_voice import jobs
 from claude_voice.jobs import wake_background as the_real_wake  # the suite swaps jobs.wake_background
 
 SID = "520c4670-f4fc-4ccb-90b7-cfabb0512fa0"
@@ -163,7 +164,7 @@ def ran_on(transcript, model, effort, source="repl_main_thread"):
 
 
 def conversation(projects, cwd, sid=SID):
-    return projects / transcripts.project_key_for_directory(str(cwd)) / f"{sid}.jsonl"
+    return projects / project_key_for_directory(str(cwd)) / f"{sid}.jsonl"
 
 
 def test_a_woken_session_keeps_the_model_it_last_ran_on(tmp_path):

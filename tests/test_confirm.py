@@ -12,6 +12,7 @@ import time
 
 import httpx
 import pytest
+from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
 from softkey import SoftKey
 
@@ -130,7 +131,7 @@ def test_the_confirm_page_answers_only_from_a_private_address():
 
 
 def transcript(projects, cwd, sid, tool_use_id):
-    folder = projects / transcripts.project_key_for_directory(str(cwd))
+    folder = projects / project_key_for_directory(str(cwd))
     folder.mkdir(parents=True, exist_ok=True)
     line = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tool_use_id, "name": "x"}]}}
     (folder / f"{sid}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8", newline="")
@@ -149,7 +150,7 @@ def test_only_claude_code_s_own_record_of_a_call_counts_not_a_quote_of_its_id(tm
     # Any session can write another's call id into its own transcript, as a tool's input, unescaped
     # (review, ADR-CV-109): only the call itself, or Claude Code's data-flow record of it, counts.
     projects = tmp_path / "projects"
-    folder = projects / transcripts.project_key_for_directory(str(tmp_path / "b"))
+    folder = projects / project_key_for_directory(str(tmp_path / "b"))
     folder.mkdir(parents=True)
     quoting = [
         {
@@ -560,7 +561,7 @@ async def test_a_retry_found_with_its_own_call_is_answered_at_once(bridge, monke
     async with reached(bridge["server"]) as app:
         first = outcome(await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_held"))
         lands_with_its_answer(bridge, "toolu_held")
-        folder = bridge["projects"] / transcripts.project_key_for_directory(str(bridge["cwd"]))
+        folder = bridge["projects"] / project_key_for_directory(str(bridge["cwd"]))
         both = [
             {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": "x"}]}}
             for i in ("toolu_held", "toolu_again")

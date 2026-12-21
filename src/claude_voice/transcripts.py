@@ -35,7 +35,6 @@ from claude_agent_sdk import (
     ToolResultBlock,
     ToolUseBlock,
     get_session_messages,
-    project_key_for_directory,  # noqa: F401  # other modules take it from here
 )
 
 from . import held_folder, lineage, procs, window_settings

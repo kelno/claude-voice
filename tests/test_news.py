@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 import uvicorn
+from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
 from live_files import live_session, session_pid
 from mcp.client import Client
@@ -35,7 +36,6 @@ from claude_voice.oauth import OAuthProvider
 from claude_voice.server import build_app, build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
-from claude_voice.transcripts import project_key_for_directory
 
 RELAY_CHANNEL = "plugin:relay-channel:claude-voice"
 
@@ -467,14 +467,13 @@ async def test_a_session_handed_over_at_rest_is_already_done_not_followed(served
 async def test_a_session_whose_transcript_has_not_been_written_for_minutes_is_at_rest(served, tmp_path):
     # Its turn ended on a tool's result, refused at the PC or stopped mid-turn: taken for still
     # writing its last words (ledger F250), it would be followed for a reply that never comes.
-    from claude_voice import transcripts
 
     url, desk = served
     result = [{"type": "tool_result", "tool_use_id": "t1", "content": "refused"}]
     desk.transcript.append(
         SimpleNamespace(type="user", message={"content": result}, error=None, origin=None, source=None)
     )
-    path = tmp_path / "projects" / transcripts.project_key_for_directory(desk.cwd) / "sid-1.jsonl"
+    path = tmp_path / "projects" / project_key_for_directory(desk.cwd) / "sid-1.jsonl"
     path.parent.mkdir(parents=True)
     path.write_text("{}\n", encoding="utf-8", newline="")
     hour_ago = time.time() - 3600

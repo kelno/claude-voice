@@ -10,11 +10,11 @@ import asyncio
 import json
 
 import pytest
+from claude_agent_sdk import project_key_for_directory
 from test_news import Desk, bridge, call, conversation, world  # noqa: F401  (world is a fixture)
 
 from claude_voice import transcripts
 from claude_voice.store import Store
-from claude_voice.transcripts import project_key_for_directory
 
 
 class Inbox:

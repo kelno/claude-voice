@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 
 import psutil
 import pytest
+from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
 from mcp.client import Client
 from test_confirm import call, outcome, reached, transcript
@@ -675,7 +676,7 @@ async def relay_follows(app):
 
 def replied(bridge, text):
     """The session writes `text` as its reply, after the call that asked for the compaction."""
-    folder = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"])
+    folder = bridge["projects"] / project_key_for_directory(bridge["cwd"])
     line = {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
     with (folder / "sid-7.jsonl").open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(line) + "\n")
@@ -793,7 +794,7 @@ async def test_a_compaction_not_begun_is_taken_up_by_the_restarted_bridge(bridge
 async def test_a_compaction_cut_off_by_the_bridge_s_stop_stays_kept_with_its_stop(bridge):
     # What the restarted bridge reads to carry on: when the stop was made, and where the
     # conversation stood then, to tell whether its compaction got done.
-    path = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
+    path = bridge["projects"] / project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
     before = jobs.stamp()
     async with reached(bridge["server"]) as app:
         await compaction_running(bridge, app)
@@ -820,7 +821,7 @@ def stopped_before_the_restart(bridge, compacted, settled=True, listed=None):
     """The store as a bridge restarted after the stop left it, and the transcript as the stop left it,
     compacted since or not. With `settled`, Claude Code settled that stop; `listed` is how it lists
     the session now, if at all."""
-    path = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
+    path = bridge["projects"] / project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
     offset = path.stat().st_size
     compactions.keep(
         bridge["store"],
@@ -1643,7 +1644,7 @@ async def test_a_session_woken_from_its_compaction_keeps_the_model_it_last_ran_o
     record.parent.mkdir(parents=True)
     started_on = ["--name", "desk", "--effort", "high", "--model", "opus"]
     record.write_text(json.dumps({"sessionId": "sid-7", "respawnFlags": started_on}), encoding="utf-8", newline="")
-    path = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
+    path = bridge["projects"] / project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
     ran = {"model": "claude-fable-5-2", "output_config": {"effort": "medium"}}
     with path.open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "api-request", "querySource": "repl_main_thread", "params": ran}) + "\n")

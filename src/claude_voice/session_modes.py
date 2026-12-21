@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from .sessions import Grant
-from .transcripts import PROJECTS_DIR, SESSION_ID, project_key_for_directory
+from .transcript_files import PROJECTS_DIR, transcript_path
+from .transcripts import SESSION_ID
 
 MODES = frozenset({"default", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto"})
 
@@ -43,7 +44,7 @@ def _desktop_record(session_id: str, roots: tuple[Path, ...]) -> dict[str, Any] 
 
 
 def _transcript_mode(session_id: str, cwd: str, projects_dir: Path) -> str | None:
-    path = projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
+    path = transcript_path(projects_dir, cwd, session_id)
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:

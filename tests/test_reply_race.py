@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import json
 
+from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
 from mcp.client import Client
 from test_ask import Target, call, live, root  # noqa: F401  (pytest fixtures)
@@ -162,7 +163,7 @@ def test_a_transcript_stops_mid_turn_on_a_tool_call_or_its_result_not_on_the_tur
     # As Claude Code writes them: each block of Claude's message on a line, with the message's stop reason.
     from claude_voice import transcripts
 
-    path = tmp_path / transcripts.project_key_for_directory("D:/w") / "sid.jsonl"
+    path = tmp_path / project_key_for_directory("D:/w") / "sid.jsonl"
     path.parent.mkdir(parents=True)
 
     def claude(block, stop):
