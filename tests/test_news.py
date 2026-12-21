@@ -1444,6 +1444,65 @@ async def test_a_claude_code_session_s_handle_is_its_session_id_not_its_name(tmp
     assert "sid-cc" in kept(tmp_path) and "planner" not in kept(tmp_path)
 
 
+async def test_a_claude_code_call_not_yet_in_its_transcript_hears_no_other_session_s_news(tmp_path, world):
+    # Claude Code often writes a call into its transcript only with the call's result (ADR-CV-109),
+    # so the bridge can't tell which session made it while answering. Two sessions in that state
+    # must not share what they follow: the scout's own call hears nothing of the planner's message.
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    planner = Desk(live, str(root / "billing"), name="planner", sid="sid-cc", pid=os.getppid())
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), planner) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            sent = await c.call_tool(
+                "message_active_session",
+                {"session": "billing-ab", "message": "Go."},
+                meta={"claudecode/toolUseId": "toolu_planner_1"},
+            )
+        desk.transcript.append(turn("assistant", "Gone."))
+        http, client = conversation(url)
+        async with http, client as c:
+            scout = await c.call_tool("list_folders", {}, meta={"claudecode/toolUseId": "toolu_scout_1"})
+    assert not sent.is_error, sent.content
+    assert "news" not in scout.structured_content
+    assert "billing-ab" not in scout.structured_content.get("next_step", "")
+
+
+async def test_a_claude_code_call_placed_late_follows_under_its_own_session(tmp_path, world):
+    # The planner's message was in no transcript while the bridge answered it; once its line lands,
+    # the follow it started is the planner's own, and its next call hears of the reply.
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    planner = Desk(live, str(root / "billing"), name="planner", sid="sid-cc", pid=os.getppid())
+    record = tmp_path / "projects" / project_key_for_directory(planner.cwd) / "sid-cc.jsonl"
+    record.parent.mkdir(parents=True)
+
+    def lands(call_id: str) -> None:
+        line = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call_id}]}}
+        with record.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), planner) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            sent = await c.call_tool(
+                "message_active_session",
+                {"session": "billing-ab", "message": "Go."},
+                meta={"claudecode/toolUseId": "toolu_planner_1"},
+            )
+            lands("toolu_planner_1")
+            for _ in range(50):
+                if "billing" in json.dumps(kept(tmp_path).get("sid-cc", {})):
+                    break
+                await asyncio.sleep(0.1)
+            desk.transcript.append(turn("assistant", "Gone."))
+            lands("toolu_planner_2")
+            own = await c.call_tool("list_folders", {}, meta={"claudecode/toolUseId": "toolu_planner_2"})
+    assert not sent.is_error, sent.content
+    assert own.structured_content["news"] == "[planner] billing-ab (idle): reply to you, read with after=1"
+    assert "Claude Code" not in kept(tmp_path)
+
+
 async def test_a_send_while_a_reply_is_unread_is_followed_once_that_reply_is_read(served):
     # The relay sends again before reading the reply to its earlier message, while the session
     # answers another session: reading up to that answer reads the earlier reply, and the follow

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a claude code call placed late follows under its own session"
+file = "src/claude_voice/server.py"
+find = 'place_later\(state\["unplaced"\], tool, args, structured\)'
+replace = 'pass'

@@ -274,6 +274,11 @@ WAIT_AFTER_PARAM = (
 # kept in the owner's memory alone still slipped, and the app refuses the copy before the bridge
 # sees it, so the reminder can't wait for the slip.
 LATE_SECONDS = 1.0
+# How long, and how often, the bridge looks for a Claude Code call it answered before the call was in
+# any transcript, to file what it follows under its session: the line lands with the call's result
+# (ADR-CV-109), which Claude Code writes once the answer is back, so a minute is ample.
+PLACE_TRIES = 120
+PLACE_EVERY = 0.5
 LATE_NOTE = (
     "A call carrying _deferred_result_for was inserted by the app, not written by you, and "
     "sending that field fails. Pending results arrive by themselves."
@@ -402,9 +407,10 @@ NO_HANDLE = (
 )
 UNKNOWN_HANDLE = 'Handle "{given}" isn\'t one in use (a typo, or dropped after three days unused). '
 # The calling relay, during a call: its handle (given, handed out by this call, or a Claude Code
-# session's own name; None without), whether a handle is wanted (calls news reaches, those with an
-# MCP session), a handle given that isn't in use, and one this call handed out. One dict per call,
-# changed in place, so a tool run on a worker thread changes what the middleware reads.
+# session's id; None without, as for a Claude Code call not in its transcript yet, which is noted as
+# `unplaced`), whether a handle is wanted (calls news reaches, those with an MCP session), a handle
+# given that isn't in use, and one this call handed out. One dict per call, changed in place, so a
+# tool run on a worker thread changes what the middleware reads.
 relay_call: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("relay_call", default=None)
 
 
@@ -2137,8 +2143,16 @@ def build_server(
             handle = claude_code_handles.get(connection or "")
             if handle is None:
                 session = await calling_session()
+                if session is None:
+                    # Claude Code often writes a call into its transcript only with its result
+                    # (ADR-CV-109), so which session made it is known only once answered. A handle
+                    # shared by every such call made them hear each other's follows (ledger F508):
+                    # this call hears none, and what it follows is filed once its line lands.
+                    # RULE: a claude code call not yet in its transcript hears no other session's news
+                    unplaced(connection)
+                    return None
                 # RULE: a claude code session's handle is its session id, not its name
-                handle = str(session["sessionId"]) if session else "Claude Code"
+                handle = str(session["sessionId"])
                 if connection:
                     claude_code_handles[connection] = handle
             now = next((d for d in live_sessions() if str(d.get("sessionId")) == handle), None)
@@ -2153,6 +2167,59 @@ def build_server(
             if connection:
                 conversation_handles[connection] = handle  # the one this conversation uses now
         return handle
+
+    def unplaced(connection: str | None) -> None:
+        """Note a Claude Code call whose session isn't known yet, which gets no handle, so what it
+        follows is filed under its session once its line lands (place_later)."""
+        state = relay_call.get()
+        if state is not None:
+            state["unplaced"] = (confirm.current_caller.get().tool_use_id, connection)
+
+    # Placing a call after it was answered: kept here so a task isn't dropped while it runs.
+    placing: set[asyncio.Task[None]] = set()
+
+    def place_later(call: tuple[str, str | None], tool: str, args: dict[str, Any], structured: dict[str, Any]) -> None:
+        """Once the transcript of the session that made this call (its id, and the connection it came
+        over) records it, mark for that session what the call would have marked (mark_after_call),
+        as if it had been placed in time."""
+        tool_use, connection = call
+
+        async def place() -> None:
+            sid = None
+            for _ in range(PLACE_TRIES):
+                await asyncio.sleep(PLACE_EVERY)
+                sid = transcripts.session_of_tool_use(tool_use, live_sessions(), projects_dir)
+                if sid:
+                    break
+            if not sid:
+                log.warning(
+                    "call %s of %s reached no running session's transcript in %d s: what it follows is lost",
+                    tool_use,
+                    tool,
+                    round(PLACE_TRIES * PLACE_EVERY),
+                )
+                return
+            live = {str(d.get("sessionId")): d for d in live_sessions() if not is_courier(d)}
+            relays.session(sid, str((live.get(sid) or {}).get("name") or relays.label(sid)))
+            token = relay_call.set({"handle": sid, "connection": connection})
+            try:
+                mark_after_call(tool, args, structured, live)
+            finally:
+                relay_call.reset(token)
+            relays.save_if_changed()
+            if connection:
+                claude_code_handles[connection] = sid
+            log.info("call %s of %s placed in session %s after it was answered", tool_use, tool, sid)
+
+        async def logged() -> None:
+            try:
+                await place()
+            except Exception:
+                log.exception("placing call %s of %s failed: what it follows is lost", tool_use, tool)
+
+        task = asyncio.create_task(logged())
+        placing.add(task)
+        task.add_done_callback(placing.discard)
 
     async def calling_session() -> dict[str, Any] | None:
         """The Claude Code session on this PC that made this call, as Claude Code lists it, found
@@ -2250,6 +2317,13 @@ def build_server(
         not news: the relay can read them, but naming them every time made a busy session drown the
         rest.
         """
+        state = relay_call.get() or {}
+        if state.get("unplaced"):
+            # Its session isn't known yet, so nothing it follows is either: no news, no next step.
+            if tool in READ_MARKING_TOOLS or tool in STARTING_TOOLS:
+                # RULE: a claude code call placed late follows under its own session
+                place_later(state["unplaced"], tool, args, structured)
+            return {}
         handle = call_handle()
         marks = mine()
         active_before = {
@@ -2258,7 +2332,6 @@ def build_server(
         live = {str(d.get("sessionId")): d for d in live_sessions() if not is_courier(d)}
         mark_after_call(tool, args, structured, live)
         handle, marks = call_handle(), mine()  # this call may have handed one out
-        state = relay_call.get() or {}
         items = []
         for sid, mark in list(marks.items()):
             if following.stance(mark) == "followed":

@@ -8,11 +8,12 @@ unconfirmed). So the conversation names itself, with a handle the bridge hands o
 owner, 2026-11-14).
 
 A relay's handle is a code the bridge hands out; a Claude Code session's is its session id, and the
-news shows its name. Each handle keeps the time it was last used and its marks, one per Claude
-session, by session id;
-what a mark holds and means is in following.py. A handle the bridge handed out also keeps when it
-was handed out and whether a relay has passed it back since. Kept in the bridge's database, so a
-bridge restart doesn't drop them: the voice call runs in the Claude app's cloud and outlives it.
+news shows its name. A Claude Code call the bridge can't place in a transcript yet has none, and what
+it follows is filed under its session once it lands (server.py, place_later). Each handle keeps the
+time it was last used and its marks, one per Claude session, by session id; what a mark holds and
+means is in following.py. A handle the bridge handed out also keeps when it was handed out and
+whether a relay has passed it back since. Kept in the bridge's database, so a bridge restart doesn't
+drop them: the voice call runs in the Claude app's cloud and outlives it.
 
 This is the fork's own module, kept out of upstream's server.py so merges from upstream don't meet it.
 """
