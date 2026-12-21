@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 from . import procs, transcripts
-from .claude_binary import claude_cli
 from .transcript_files import transcript_path
 from .transcripts import clean_env
 
@@ -67,7 +66,7 @@ def pending_prompt(job_id: str) -> str | None:
 
     try:
         out = subprocess.run(
-            [claude_cli(), "logs", job_id],
+            [procs.claude_or_fail(), "logs", job_id],
             capture_output=True,
             timeout=15,
             stdin=subprocess.DEVNULL,
@@ -423,7 +422,7 @@ def stopped(log: Path = DAEMON_LOG) -> dict[str, Closed]:
 async def background_jobs() -> list[dict[str, Any]]:
     """Every background session Claude Code knows, finished ones too, as `claude agents` lists them:
     sessionId, cwd, name, and state (running, done, stopped, failed, ...)."""
-    cli = claude_cli()
+    cli = procs.claude_or_fail()
     listing = await asyncio.create_subprocess_exec(
         cli, "agents", "--json", "--all", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE
     )
@@ -476,7 +475,7 @@ async def wake_background(
         # RULE: a wake goes ahead when its saved flags can't be changed
         log.warning("wake %s: its saved flags couldn't be changed, so it wakes as they are: %s", session_id, exc)
     proc = await asyncio.create_subprocess_exec(
-        *wake_command(claude_cli(), session_id),
+        *wake_command(procs.claude_or_fail(), session_id),
         cwd=cwd,
         env=clean_env(os.environ),
         stdin=asyncio.subprocess.DEVNULL,
@@ -509,7 +508,7 @@ async def compact_stopped(
     PreCompact hooks run as for a /compact typed in it. `started` is told the process's id as soon
     as it runs, so a bridge restarted meanwhile can find it (ledger F361)."""
 
-    cli = claude_cli()
+    cli = procs.claude_or_fail()
     proc = await asyncio.create_subprocess_exec(
         *compact_command(cli, session_id, instructions),
         cwd=cwd,

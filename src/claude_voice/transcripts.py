@@ -38,7 +38,6 @@ from claude_agent_sdk import (
 )
 
 from . import held_folder, lineage, procs, window_settings
-from .claude_binary import claude_cli
 from .config import READ_BY_VOICE
 from .transcript_files import PROJECTS_DIR, transcript_path
 
@@ -831,7 +830,7 @@ class Courier:
             allowed_tools=[],
             max_turns=6,
             settings=json.dumps({"disableClaudeAiConnectors": True}),
-            cli_path=claude_cli(),
+            cli_path=procs.claude_or_fail(),
             system_prompt=COURIER_PROMPT,
             extra_args={"name": self.name},
         )
@@ -991,7 +990,7 @@ async def summarize(text: str, question: str | None, language: str | None = None
             setting_sources=[],
             max_turns=1,
             settings=json.dumps({"disableClaudeAiConnectors": True}),
-            cli_path=claude_cli(),
+            cli_path=procs.claude_or_fail(),
             system_prompt=DIGEST_PROMPT,
         )
         async with ClaudeSDKClient(opts) as client:
@@ -1038,7 +1037,7 @@ class SideReader:
             tools=[],
             setting_sources=[],
             settings=json.dumps({"disableClaudeAiConnectors": True}),
-            cli_path=claude_cli(),
+            cli_path=procs.claude_or_fail(),
             system_prompt=SIDE_PROMPT,
         )
         client = self.client_factory(opts)

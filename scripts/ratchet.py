@@ -85,7 +85,6 @@ LAYERS = {
     **dict.fromkeys(
         (
             "procs",
-            "claude_binary",
             "lineage",
             "listen_log",
             "listing_copy",

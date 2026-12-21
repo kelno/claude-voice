@@ -14,7 +14,7 @@ from live_files import live_session, session_pid
 from mcp.client import Client
 from test_wake_at_start import COORDINATOR, served
 
-from claude_voice import jobs
+from claude_voice import jobs, procs
 from claude_voice.jobs import wake_background as the_real_wake  # the suite swaps jobs.wake_background
 
 SID = "520c4670-f4fc-4ccb-90b7-cfabb0512fa0"
@@ -46,7 +46,7 @@ def saved(record):
 
 def no_claude_code(monkeypatch):
     """The wake runs a harmless process in place of Claude Code, and says it ran."""
-    monkeypatch.setattr(jobs, "claude_cli", lambda: sys.executable)
+    monkeypatch.setattr(procs, "claude_or_fail", lambda: sys.executable)
     monkeypatch.setattr(jobs, "wake_command", lambda cli, session_id: [cli, "-c", "print('woken')"])
 
 

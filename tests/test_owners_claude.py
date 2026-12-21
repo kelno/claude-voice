@@ -2,13 +2,10 @@
 bundles: on NixOS the bundled one can't start, and elsewhere it is a second, older Claude Code beside the owner's."""
 
 import subprocess
-from pathlib import Path
 
-import claude_agent_sdk
 import pytest
 
 from claude_voice import cli, fork, procs, transcripts
-from claude_voice.claude_binary import claude_cli
 
 OWNERS = "/owner/bin/claude"
 # The suite swaps summarize for a fake in every test (conftest); this is the real one.
@@ -30,15 +27,6 @@ def stopping_factory(seen):
         raise Stop
 
     return factory
-
-
-def test_claude_cli_is_the_owners_claude_when_one_is_installed(owners_claude):
-    assert claude_cli() == OWNERS
-
-
-def test_claude_cli_falls_back_to_the_sdks_copy_when_none_is_installed(monkeypatch):
-    monkeypatch.setattr(procs, "find", lambda name: None)
-    assert claude_cli() == str(Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude")
 
 
 def test_the_side_session_runs_the_owners_claude(owners_claude):

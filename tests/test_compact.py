@@ -1252,7 +1252,7 @@ def test_a_process_is_taken_for_a_record_s_only_when_it_started_when_the_record_
 
 async def test_a_compaction_s_own_process_is_told_as_soon_as_it_runs(tmp_path, monkeypatch):
     # The tests above stand in for compact_stopped, so this holds that the real one tells its pid.
-    monkeypatch.setattr(jobs, "claude_cli", lambda: sys.executable)
+    monkeypatch.setattr(procs, "claude_or_fail", lambda: sys.executable)
     monkeypatch.setattr(
         jobs, "compact_command", lambda cli, sid, instructions=None: [cli, "-c", "import time; time.sleep(1)", sid]
     )
@@ -1634,7 +1634,7 @@ async def test_a_session_woken_from_its_compaction_keeps_the_model_it_last_ran_o
     # The owner moved the shaman to Fable mid-session, and a wake brought it back on the Opus it
     # started with, which its job record still saved (2026-12-09).
     monkeypatch.setattr(jobs, "wake_background", the_real_wake)  # the bridge builds its own wake from it
-    monkeypatch.setattr(jobs, "claude_cli", lambda: sys.executable)
+    monkeypatch.setattr(procs, "claude_or_fail", lambda: sys.executable)
     ran_wake = tmp_path / "woken"  # the wake's process leaves it as it ends
     wakes = [sys.executable, "-c", f"open({str(ran_wake)!r}, 'w').close()"]
     monkeypatch.setattr(jobs, "wake_command", lambda cli, session_id: wakes)
