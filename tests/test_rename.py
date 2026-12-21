@@ -11,6 +11,7 @@ import os
 import time
 
 import pytest
+from live_files import session_pid
 from mcp.client import Client
 
 from claude_voice import renames
@@ -39,9 +40,15 @@ class Recorder:
         return {"delivered": True}
 
 
+def own_pid(live):
+    """The one process this file's sessions run as, as when they all ran as the test itself: a
+    record written again for the same session, or under its new name, replaces the one before."""
+    return session_pid(live, "own")
+
+
 @pytest.fixture
 def root(tmp_path):
-    (tmp_path / "src" / "word-garden").mkdir(parents=True)
+    (tmp_path / "src" / "math-quest").mkdir(parents=True)
     return tmp_path / "src"
 
 
@@ -54,7 +61,7 @@ def write(live, pid, sid, name, root, status="idle", kind="interactive"):
 def live(tmp_path, root):
     d = tmp_path / "live"
     d.mkdir()
-    write(d, os.getpid(), "wg-id", "word-garden", root)
+    write(d, own_pid(d), "mq-id", "math-quest", root)
     return d
 
 
@@ -74,7 +81,7 @@ def job_record(jobs, sid=SID, name="math-quest"):
 
 def started(tmp_path, live, root, jobs, status="idle"):
     """A background session the bridge started, with its job record; the record's path."""
-    write(live, os.getpid(), SID, "math-quest", root, status=status, kind="bg")
+    write(live, own_pid(live), SID, "math-quest", root, status=status, kind="bg")
     Store(tmp_path / "b.db").record_started(SID, "math-quest", str(root / "math-quest"))
     return job_record(jobs)
 
@@ -107,9 +114,9 @@ async def test_a_renamed_session_is_listed_by_its_new_name(tmp_path, root, live,
         assert await names(c) == ["math-quest-curriculum"]
         fleet = await call(c, "fleet_recap")
         tree = await call(c, "session_tree")
-    assert out["name"] == "word-garden-curriculum" and out["was"] == "word-garden"
-    assert [s["name"] for s in fleet["sessions"]] == ["word-garden-curriculum"]
-    assert "word-garden-curriculum" in [n["name"] for n in tree["nodes"]]
+    assert out["name"] == "math-quest-curriculum" and out["was"] == "math-quest"
+    assert [s["name"] for s in fleet["sessions"]] == ["math-quest-curriculum"]
+    assert "math-quest-curriculum" in [n["name"] for n in tree["nodes"]]
 
 
 async def test_a_message_to_an_old_name_reaches_the_renamed_session(tmp_path, root, live, jobs):
@@ -141,14 +148,14 @@ async def test_a_message_to_an_old_name_arrives_once_claude_code_has_the_new_one
     async with Client(server(tmp_path, root, live, jobs, deliver=deliver)) as c:
         await call(c, "rename_session", session="math-quest", new_name="math-quest-curriculum", owner_chose=True)
         # The running session reads its job record and takes the new name, as Claude Code does.
-        write(live, os.getpid(), SID, "math-quest-curriculum", root, kind="bg")
+        write(live, own_pid(live), SID, "math-quest-curriculum", root, kind="bg")
         await call(c, "message_active_session", session="math-quest", message="old")
         assert await names(c) == ["math-quest-curriculum"]
     assert words(deliver.sent) == [("math-quest-curriculum", "old")]
 
 
 async def test_only_a_background_session_is_renamed_in_claude_code_itself(tmp_path, root, live, jobs):
-    write(live, os.getpid(), SID, "math-quest", root, kind="interactive")  # in a terminal window
+    write(live, own_pid(live), SID, "math-quest", root, kind="interactive")  # in a terminal window
     record = job_record(jobs)
     async with Client(server(tmp_path, root, live, jobs)) as c:
         out = await call(c, "rename_session", session="math-quest", new_name="mq", owner_chose=True)
@@ -159,7 +166,7 @@ async def test_only_a_background_session_is_renamed_in_claude_code_itself(tmp_pa
 
 
 async def test_a_background_session_the_owner_started_is_renamed_in_claude_code_too(tmp_path, root, live, jobs):
-    write(live, os.getpid(), SID, "math-quest", root, kind="bg")  # running, but not started here
+    write(live, own_pid(live), SID, "math-quest", root, kind="bg")  # running, but not started here
     record = job_record(jobs)
     async with Client(server(tmp_path, root, live, jobs)) as c:
         out = await call(c, "rename_session", session="math-quest", new_name="mq", owner_chose=True)
@@ -256,7 +263,7 @@ async def test_a_name_given_mid_turn_reaches_claude_code_once_the_session_is_idl
     async with Client(watching(tmp_path, root, live, jobs)) as c:
         await call(c, "rename_session", session="math-quest", new_name="math-quest-curriculum", owner_chose=True)
         assert not await named_in_job(record, "math-quest-curriculum", seconds=0.2)  # still mid-turn
-        write(live, os.getpid(), SID, "math-quest", root, kind="bg")  # its turn ends
+        write(live, own_pid(live), SID, "math-quest", root, kind="bg")  # its turn ends
         assert await named_in_job(record, "math-quest-curriculum")
     saved = json.loads(record.read_text(encoding="utf-8"))
     assert saved["respawnFlags"][:2] == ["--name", "math-quest-curriculum"] and saved["nameSource"] == "user"
@@ -268,7 +275,7 @@ async def test_a_name_given_mid_turn_reaches_claude_code_while_a_task_runs_on_af
     record = started(tmp_path, live, root, jobs, status="busy")
     async with Client(watching(tmp_path, root, live, jobs)) as c:
         await call(c, "rename_session", session="math-quest", new_name="math-quest-curriculum", owner_chose=True)
-        write(live, os.getpid(), SID, "math-quest", root, status="shell", kind="bg")  # turn over, task on
+        write(live, own_pid(live), SID, "math-quest", root, status="shell", kind="bg")  # turn over, task on
         assert await named_in_job(record, "math-quest-curriculum")
 
 
@@ -278,7 +285,7 @@ async def test_the_last_name_given_mid_turn_is_the_one_claude_code_gets(tmp_path
         await call(c, "rename_session", session="math-quest", new_name="first", owner_chose=True)
         out = await call(c, "rename_session", session="first", new_name="second", owner_chose=True)
         assert out["claude_code"] == "pending" and out["was"] == "first"
-        write(live, os.getpid(), SID, "math-quest", root, kind="bg")
+        write(live, own_pid(live), SID, "math-quest", root, kind="bg")
         assert await named_in_job(record, "second")
         assert await names(c) == ["second"]
 
@@ -287,10 +294,10 @@ async def test_a_pending_name_outlasts_a_bridge_restart_and_a_stop(tmp_path, roo
     record = started(tmp_path, live, root, jobs, status="busy")
     async with Client(server(tmp_path, root, live, jobs)) as c:  # this bridge stops before the turn ends
         await call(c, "rename_session", session="math-quest", new_name="math-quest-curriculum", owner_chose=True)
-    (live / f"{os.getpid()}.json").unlink()  # the session is stopped before its turn ends
+    (live / f"{own_pid(live)}.json").unlink()  # the session is stopped before its turn ends
     async with Client(watching(tmp_path, root, live, jobs)) as c:
         assert not await named_in_job(record, "math-quest-curriculum", seconds=0.2)  # not running: left alone
-        write(live, os.getpid(), SID, "math-quest", root, kind="bg")  # woken, idle, with its old name
+        write(live, own_pid(live), SID, "math-quest", root, kind="bg")  # woken, idle, with its old name
         assert await named_in_job(record, "math-quest-curriculum")
 
 
@@ -298,7 +305,7 @@ async def test_a_name_set_in_claude_code_before_the_turn_ends_is_left_alone(tmp_
     record = started(tmp_path, live, root, jobs, status="busy")
     async with Client(watching(tmp_path, root, live, jobs)) as c:
         await call(c, "rename_session", session="math-quest", new_name="math-quest-curriculum", owner_chose=True)
-        write(live, os.getpid(), SID, "typed-by-roy", root, kind="bg")  # renamed in Claude Code meanwhile
+        write(live, own_pid(live), SID, "typed-by-roy", root, kind="bg")  # renamed in Claude Code meanwhile
         assert not await named_in_job(record, "math-quest-curriculum", seconds=0.3)
         assert await names(c) == ["typed-by-roy"]
 
@@ -322,7 +329,7 @@ async def test_renaming_an_unknown_session_is_refused(tmp_path, root, live, jobs
 async def test_a_name_set_in_claude_code_afterwards_wins(tmp_path, root, live, jobs):
     async with Client(server(tmp_path, root, live, jobs)) as c:
         await call(c, "rename_session", session="math-quest", new_name="mq", owner_chose=True)
-        write(live, os.getpid(), "mq-id", "typed-by-hand", root)
+        write(live, own_pid(live), "mq-id", "typed-by-hand", root)
         assert await names(c) == ["typed-by-hand"]
 
 

@@ -825,11 +825,11 @@ async def test_a_compaction_taken_up_after_a_restart_waits_for_its_own_process_t
     stopped_before_the_restart(bridge, compacted=False)
     # Claude Code lists the compaction's own process under the session's id, as a terminal session.
     own = {**bridge["entry"], "pid": 8, "kind": "interactive", "status": "busy"}
-    (bridge["live"] / "7.json").write_text(json.dumps(own), encoding="utf-8")
+    (bridge["live"] / "8.json").write_text(json.dumps(own), encoding="utf-8")
     async with reached(bridge["build"]()):
         await until(lambda: bool(bridge["done"]), tries=10)
         assert bridge["done"] == []  # nothing while it runs
-        (bridge["live"] / "7.json").unlink()
+        (bridge["live"] / "8.json").unlink()
         await until(lambda: "told" in steps(bridge))
     assert steps(bridge) == ["compact", "wake", "told"]
 
@@ -1141,7 +1141,7 @@ def listed_as(bridge, process):
     """Claude Code lists `process` under the session's id, as a terminal session."""
     started = psutil.Process(process.pid).create_time() * 1000
     own = {**bridge["entry"], "pid": process.pid, "kind": "interactive", "status": "busy", "startedAt": started}
-    (bridge["live"] / "7.json").write_text(json.dumps(own), encoding="utf-8")
+    (bridge["live"] / f"{process.pid}.json").write_text(json.dumps(own), encoding="utf-8")
 
 
 def kept_with_its_process(bridge, process):

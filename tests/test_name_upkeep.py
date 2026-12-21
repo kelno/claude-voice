@@ -9,9 +9,10 @@ import json
 import os
 
 import pytest
+from live_files import live_session, session_pid
 from mcp.client import Client
 from test_launch import Starter, bridge
-from test_rename import Recorder, call, names, write
+from test_rename import Recorder, call, names, own_pid, write
 
 from claude_voice import every_session, renames
 from claude_voice.server import build_server
@@ -36,9 +37,9 @@ def live(tmp_path):
 
 def session(live, root, name, source=None, sid="mq-id"):
     """A running session named `name`, whose name Claude Code says came from `source`."""
-    write(live, os.getpid(), sid, name, root)
+    write(live, own_pid(live), sid, name, root)
     if source is not None:
-        path = live / f"{os.getpid()}.json"
+        path = live / f"{own_pid(live)}.json"
         record = json.loads(path.read_text(encoding="utf-8"))
         path.write_text(json.dumps({**record, "nameSource": source}), encoding="utf-8")
 
@@ -204,13 +205,12 @@ async def test_a_started_session_keeps_the_name_given(world):
 
 
 class StarredStarter(Starter):
-    """Starter writes its record under the session's name, and Windows takes no asterisk in a file name."""
+    """Starter, for a name with an asterisk."""
 
     async def __call__(self, cwd, name, **options):
         self.calls.append(name)
-        (self.live / f"{name.replace('*', '-')}.json").write_text(
-            json.dumps({"pid": os.getpid(), "sessionId": f"sid-{name}", "cwd": cwd, "name": name, "status": "idle"})
-        )
+        record = {"pid": session_pid(self.live, name), "sessionId": f"sid-{name}", "cwd": cwd, "name": name}
+        live_session(self.live, {**record, "status": "idle"})
 
 
 async def test_only_the_owner_starts_a_session_under_a_name_with_an_asterisk(world):

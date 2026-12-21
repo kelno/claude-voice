@@ -7,14 +7,12 @@ import time
 import psutil
 import pytest
 from fakes import FakeClaude
-from live_files import live_session, session_pid
+from live_files import live_session, session_file, session_pid
 from mcp.client import Client
 
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
-
-PID = os.getpid()
 
 
 class Starter:
@@ -43,8 +41,9 @@ class Starter:
 
     def registered(self, cwd, name, sid):
         if self.register:
-            entry = {"pid": PID, "sessionId": sid, "cwd": cwd, "name": name, "kind": "bg", "status": "idle"}
-            (self.live / f"{name}.json").write_text(json.dumps({**entry, **self.entry}))
+            pid = session_pid(self.live, name)
+            entry = {"pid": pid, "sessionId": sid, "cwd": cwd, "name": name, "kind": "bg", "status": "idle"}
+            live_session(self.live, {**entry, **self.entry})
         return self.note
 
 
@@ -175,17 +174,16 @@ async def test_a_conversation_still_running_is_not_started_again(tmp_path, world
         return {OLD}
 
     root, live = world
-    (live / "old.json").write_text(
-        json.dumps(
-            {
-                "pid": PID,
-                "sessionId": OLD,
-                "cwd": str(root / "billing"),
-                "name": "Old one",
-                "kind": "bg",
-                "status": "idle",
-            }
-        )
+    live_session(
+        live,
+        {
+            "pid": session_pid(live, "Old one"),
+            "sessionId": OLD,
+            "cwd": str(root / "billing"),
+            "name": "Old one",
+            "kind": "bg",
+            "status": "idle",
+        },
     )
     starter = Starter(live)
     async with Client(resuming(tmp_path, world, starter, background_sessions=known)) as c:
@@ -797,8 +795,8 @@ async def test_an_idle_session_on_remote_control_is_stopped_at_once(tmp_path, wo
 
 def owners_session(live, cwd, name, sid, **extra):
     """A session the owner opened themselves: in the registry, never in the bridge's record of starts."""
-    entry = {"pid": PID, "sessionId": sid, "cwd": str(cwd), "name": name, "status": "idle", **extra}
-    (live / f"{sid}.json").write_text(json.dumps(entry))
+    entry = {"pid": session_pid(live, name), "sessionId": sid, "cwd": str(cwd), "name": name, "status": "idle", **extra}
+    live_session(live, entry)
 
 
 async def test_any_session_in_a_folder_open_to_the_bridge_can_be_stopped_the_owner_s_own_too(tmp_path, world):
@@ -807,10 +805,9 @@ async def test_any_session_in_a_folder_open_to_the_bridge_can_be_stopped_the_own
     owners_session(live, root / "billing", "my-background", "sid-bg", kind="bg")
     stopper, windows = Stopper(live), Windows(live)
     async with Client(bridge_with_stop(tmp_path, world, Starter(live), stopper, windows)) as c:
-        # The background one first: the fake window closer drops every entry with this test's pid.
         bg = (await c.call_tool("stop_active_session", {"name": "my-background"})).structured_content
         term = (await c.call_tool("stop_active_session", {"name": "my-terminal"})).structured_content
-    assert term == {"name": "my-terminal", "status": "stopped"} and windows.closed == [PID]
+    assert term == {"name": "my-terminal", "status": "stopped"} and windows.closed == [session_pid(live, "my-terminal")]
     assert bg == {"name": "my-background", "status": "stopped"} and stopper.calls == ["sid-bg"]
 
 
@@ -824,7 +821,7 @@ async def test_a_session_in_a_folder_not_open_to_the_bridge_is_not_stopped(tmp_p
         out = (await c.call_tool("stop_active_session", {"name": "private"})).structured_content
     assert out == {"name": "private", "status": "folder_not_open"}
     assert stopper.calls == [] and windows.closed == []
-    assert (live / "sid-private.json").exists()
+    assert session_file(live, "private").exists()
 
 
 async def test_only_a_terminal_or_background_session_is_stopped(tmp_path, world):
@@ -1060,8 +1057,8 @@ async def test_a_session_that_started_without_its_claude_ai_connectors_is_restar
     root, live = world
     cwd = str(root / "billing")
     started = int(at(WAKE) * 1000) - 600
-    entry = {"pid": PID, "sessionId": OLD, "cwd": cwd, "name": "Prompt test", "kind": "bg", "status": "idle"}
-    (live / "old.json").write_text(json.dumps({**entry, "startedAt": started}))
+    entry = {"pid": session_pid(live, "Prompt test"), "sessionId": OLD, "cwd": cwd, "name": "Prompt test", "kind": "bg"}
+    live_session(live, {**entry, "status": "idle", "startedAt": started})
     logs = tmp_path / "cache"
     full_start(logs, EARLIER, sid=OLD, cwd=cwd)
     log(logs, "plugin-relay-channel-claude-voice", WAKE, sid=OLD, cwd=cwd)
@@ -1069,7 +1066,7 @@ async def test_a_session_that_started_without_its_claude_ai_connectors_is_restar
 
     async def stop(sid):
         stopped.append(sid)
-        (live / "old.json").unlink()
+        session_file(live, "Prompt test").unlink()
 
     async def up():
         return True

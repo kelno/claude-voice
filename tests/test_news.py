@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 import uvicorn
 from fakes import FakeClaude
+from live_files import live_session, session_pid
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
@@ -36,9 +37,6 @@ from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
 from claude_voice.transcripts import project_key_for_directory
 
-PID = os.getpid()
-
-
 RELAY_CHANNEL = "plugin:relay-channel:claude-voice"
 
 
@@ -50,8 +48,9 @@ def turn(role, text, origin=None, source=None):
 class Desk:
     """A running session: its registry entry and its conversation."""
 
-    def __init__(self, live, cwd, name="billing-ab", sid="sid-1", pid=PID):
-        self.live, self.cwd, self.name, self.sid, self.pid = live, cwd, name, sid, pid
+    def __init__(self, live, cwd, name="billing-ab", sid="sid-1", pid=None):
+        self.live, self.cwd, self.name, self.sid = live, cwd, name, sid
+        self.pid = session_pid(live, name) if pid is None else pid
         self.transcript = [turn("user", "earlier question", "human"), turn("assistant", "earlier answer")]
         self.set("idle")
 
@@ -59,10 +58,10 @@ class Desk:
         entry = {"pid": self.pid, "sessionId": self.sid, "cwd": self.cwd, "name": self.name, "status": status}
         if waiting_for:
             entry["waitingFor"] = waiting_for
-        (self.live / f"{self.name}.json").write_text(json.dumps(entry), encoding="utf-8")
+        live_session(self.live, entry)
 
     def gone(self):
-        (self.live / f"{self.name}.json").unlink()
+        (self.live / f"{self.pid}.json").unlink()
 
 
 @pytest.fixture
@@ -2011,7 +2010,7 @@ async def test_a_session_whose_reply_a_relay_has_not_read_is_not_stopped(tmp_pat
             refused = await stop_from_elsewhere(url, {"name": "billing-ab"})
             anyway = await stop_from_elsewhere(url, {"name": "billing-ab", "even_unread": True})
     assert "reply to you" in told["news"]
-    assert refused["status"] == "reply_unread" and refused["unread_by"] == [HANDLE] and stopped == [PID]
+    assert refused["status"] == "reply_unread" and refused["unread_by"] == [HANDLE] and stopped == [desk.pid]
     assert anyway["status"] == "stopped"
 
 

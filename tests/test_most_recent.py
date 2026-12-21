@@ -5,8 +5,9 @@ import json
 import os
 
 import pytest
+from live_files import live_session, session_pid
 from mcp.client import Client
-from test_start import OLD, PID, Starter, resuming
+from test_start import OLD, Starter, resuming
 
 from claude_voice import every_session, most_recent, renames, transcripts
 from claude_voice.store import Store
@@ -92,8 +93,8 @@ def deliveries():
 
 def running(live, projects, sid, name, cwd, when):
     """A background session running now, its transcript last written at `when`."""
-    entry = {"pid": PID, "sessionId": sid, "cwd": str(cwd), "name": name, "kind": "bg", "status": "idle"}
-    (live / f"{sid}.json").write_text(json.dumps({**entry, "updatedAt": when * 1000}))
+    entry = {"pid": session_pid(live, name), "sessionId": sid, "cwd": str(cwd), "name": name, "kind": "bg"}
+    live_session(live, {**entry, "status": "idle", "updatedAt": when * 1000})
     transcript(projects, sid, cwd, when)
 
 

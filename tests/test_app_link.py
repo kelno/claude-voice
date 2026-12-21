@@ -13,9 +13,10 @@ from datetime import timedelta
 
 import pytest
 from fakes import FakeClaude
+from live_files import live_session, session_file, session_pid
 from mcp.client import Client
 from test_offline import job, stamp
-from test_start import OLD, PID, Starter, bridge, resuming
+from test_start import OLD, Starter, bridge, resuming
 
 from claude_voice import app_links
 from claude_voice.server import build_server
@@ -36,8 +37,8 @@ def world(tmp_path):
 
 
 def live_entry(live, name, sid, cwd, **more):
-    entry = {"pid": PID, "sessionId": sid, "cwd": str(cwd), "name": name, "kind": "bg", "status": "idle"}
-    (live / f"{name}.json").write_text(json.dumps({**entry, **more}))
+    entry = {"pid": session_pid(live, name), "sessionId": sid, "cwd": str(cwd), "name": name, "kind": "bg"}
+    live_session(live, {**entry, "status": "idle", **more})
 
 
 async def test_a_listed_session_on_remote_control_carries_its_link_and_one_without_none(tmp_path, world):
@@ -93,7 +94,7 @@ class LateLink(Starter):
 
     def registered(self, cwd, name, sid):
         note = super().registered(cwd, name, sid)
-        path = self.live / f"{name}.json"
+        path = session_file(self.live, name)
         entry = json.loads(path.read_text())
 
         async def later():

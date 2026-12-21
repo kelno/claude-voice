@@ -177,4 +177,4 @@ async def test_a_reply_to_a_claude_code_session_does_not_hold_its_stop(tmp_path,
             assert not sent.is_error, sent.content
             desk.transcript.append(news.turn("assistant", "Done, and told planner by direct message."))
             out = await news.stop_from_elsewhere(url, {"name": "billing-ab"})
-    assert out["status"] == "stopped" and stopped == [news.PID]
+    assert out["status"] == "stopped" and stopped == [desk.pid]

@@ -9,8 +9,8 @@ import json
 import sys
 
 import pytest
+from live_files import live_session, session_pid
 from mcp.client import Client
-from test_start import PID
 from test_wake_at_start import COORDINATOR, served
 
 from claude_voice import jobs, transcripts
@@ -333,8 +333,9 @@ async def test_a_session_woken_at_the_bridge_s_start_keeps_the_model_it_last_ran
     )
     if how == "interrupted_by_a_shutdown":
         # The session named to wake at start runs, so the bridge goes straight to the interrupted ones.
-        entry = {"pid": PID, "sessionId": COORDINATOR, "cwd": str(work), "name": "Coordinator", "kind": "bg"}
-        (live / "coordinator.json").write_text(json.dumps(entry), encoding="utf-8")
+        pid = session_pid(live, "Coordinator")
+        record = {"pid": pid, "sessionId": COORDINATOR, "cwd": str(work), "name": "Coordinator"}
+        live_session(live, {**record, "kind": "bg"})
     record = tmp_path / "jobs" / sid[:8] / "state.json"
     record.parent.mkdir(parents=True, exist_ok=True)
     fields = {"sessionId": sid, "name": "Coordinator" if sid == COORDINATOR else NAME, "cwd": str(work)}

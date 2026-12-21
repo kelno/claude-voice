@@ -47,7 +47,7 @@ def test_the_feed_skips_a_live_file_not_named_after_its_pid(tmp_path):
 
 def test_the_tree_skips_a_live_file_not_named_after_its_pid(tmp_path):
     live = live_folder(tmp_path)
-    looked = tree.SessionTree(Store(tmp_path / "b.db"), live, tmp_path, projects_dir=tmp_path / "projects")
+    looked = tree.SessionTree(live, tmp_path, projects_dir=tmp_path / "projects")  # the fork's tree takes no store
     assert [d["sessionId"] for d in looked._live()] == ["s-own"]
 
 

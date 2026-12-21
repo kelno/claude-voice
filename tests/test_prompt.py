@@ -1,9 +1,7 @@
 """A permission prompt a background session waits on, read from its screen."""
 
-import json
-import os
-
 from fakes import FakeClaude
+from live_files import live_session, session_pid
 from mcp.client import Client
 
 from claude_voice.jobs import prompt_from_screen
@@ -43,7 +41,7 @@ async def test_a_background_session_waiting_on_a_prompt_shows_what_it_asks(tmp_p
     live = tmp_path / "live"
     live.mkdir()
     entry = {
-        "pid": os.getpid(),
+        "pid": session_pid(live, "fetcher"),
         "sessionId": "sid-1",
         "cwd": str(root / "billing"),
         "name": "fetcher",
@@ -52,7 +50,7 @@ async def test_a_background_session_waiting_on_a_prompt_shows_what_it_asks(tmp_p
         "status": "waiting",
         "waitingFor": "permission prompt",
     }
-    (live / "1.json").write_text(json.dumps(entry))
+    live_session(live, entry)
     seen = []
 
     def read_prompt(job_id):
@@ -114,7 +112,7 @@ async def test_a_permission_prompt_is_read_off_the_event_loop(tmp_path):
     live = tmp_path / "live"
     live.mkdir()
     entry = {
-        "pid": os.getpid(),
+        "pid": session_pid(live, "fetcher"),
         "sessionId": "sid-1",
         "cwd": str(root / "billing"),
         "name": "fetcher",
@@ -123,7 +121,7 @@ async def test_a_permission_prompt_is_read_off_the_event_loop(tmp_path):
         "status": "waiting",
         "waitingFor": "permission prompt",
     }
-    (live / "1.json").write_text(json.dumps(entry))
+    live_session(live, entry)
     on_loop, read = [], []
 
     def read_prompt(job_id):

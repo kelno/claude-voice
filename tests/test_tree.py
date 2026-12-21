@@ -50,18 +50,17 @@ class World:
         cwd = self.root / project
         cwd.mkdir(exist_ok=True)
         sid = f"sid-{name}"
-        (self.live / f"{name}.json").write_text(
-            json.dumps(
-                {
-                    "pid": pid,
-                    "sessionId": sid,
-                    "cwd": str(cwd),
-                    "name": name,
-                    "kind": kind,
-                    "status": status,
-                    "entrypoint": entrypoint,
-                }
-            )
+        live_session(
+            self.live,
+            {
+                "pid": session_pid(self.live, name) if pid is None else pid,
+                "sessionId": sid,
+                "cwd": str(cwd),
+                "name": name,
+                "kind": kind,
+                "status": status,
+                "entrypoint": entrypoint,
+            },
         )
         return sid, cwd
 

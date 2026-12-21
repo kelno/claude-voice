@@ -14,8 +14,9 @@ import logging
 
 import pytest
 from fakes import FakeClaude
+from live_files import live_session, session_pid
 from mcp.client import Client
-from test_start import PID, Starter
+from test_start import Starter
 
 from claude_voice import compacting as compactions
 from claude_voice import config, transcripts, wake_at_start
@@ -223,8 +224,8 @@ async def test_the_served_bridge_leaves_a_session_named_to_wake_at_start_alone_w
     starter = Starter(tmp_path / "live", register=True)
     (tmp_path / "live").mkdir()
     srv, work, live = served(tmp_path, monkeypatch, ended, starter)
-    entry = {"pid": PID, "sessionId": COORDINATOR, "cwd": str(work), "name": "Coordinator", "kind": "bg"}
-    (live / "coordinator.json").write_text(json.dumps(entry), encoding="utf-8")
+    entry = {"pid": session_pid(live, "Coordinator"), "sessionId": COORDINATOR, "cwd": str(work), "name": "Coordinator"}
+    live_session(live, {**entry, "kind": "bg"})
     async with Client(srv) as c:
         await settle(starter)
         await c.list_tools()
@@ -380,8 +381,8 @@ async def test_a_session_resumed_at_start_for_another_reason_is_not_told(tmp_pat
     starter = Starter(tmp_path / "live", register=True)
     (tmp_path / "live").mkdir()
     srv, work, live = served(tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver)
-    entry = {"pid": PID, "sessionId": COORDINATOR, "cwd": str(work), "name": "Coordinator", "kind": "bg"}
-    (live / "coordinator.json").write_text(json.dumps({**entry, "status": "idle"}), encoding="utf-8")
+    entry = {"pid": session_pid(live, "Coordinator"), "sessionId": COORDINATOR, "cwd": str(work), "name": "Coordinator"}
+    live_session(live, {**entry, "kind": "bg", "status": "idle"})
     async with Client(srv) as c:
         await until(lambda: starter.woken)
         await asyncio.sleep(0.5)  # room for a wrong message
