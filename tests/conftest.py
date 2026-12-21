@@ -10,11 +10,11 @@ from pathlib import Path
 import pytest
 from homes import point_home
 
+from claude_voice.guard import HARMLESS_GIT
+
 #: crash_guard makes a safety hook's failure fail a test (pinned in tests/test_crash_refusal.py);
 #: pytester runs a suite of its own there, to show what that plugin does to a test.
 pytest_plugins = ["crash_guard", "pytester"]
-
-from claude_voice.guard import HARMLESS_GIT
 
 #: The variables git reads to work in one repository rather than the one around its folder, as
 #: `git rev-parse --local-env-vars` lists them. `git rebase --exec` in a worktree hands its command

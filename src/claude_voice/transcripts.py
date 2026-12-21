@@ -249,6 +249,8 @@ def compacted_since(path: Path, offset: int | None) -> tuple[int, bool]:
     except OSError:
         return offset or 0, False
     return size, b'"compact_boundary"' in added
+
+
 def continued_in(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> str | None:
     """The session a conversation was continued in, if that is the last thing it did.
 

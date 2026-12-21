@@ -301,6 +301,7 @@ def record_socket(base: Path | None = None) -> Path | None:
     runtime = runtime_dir(base)
     return runtime / "claude-voice" / "hook.sock" if runtime else None
 
+
 class _UnixConnection(http.client.HTTPConnection):
     """HTTP over a Unix socket, for the bridge's owner-only prompts socket."""
 

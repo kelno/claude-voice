@@ -322,6 +322,7 @@ class Store:
             (name_or_id, name_or_id),
         ).fetchone()
         return dict(row) if row else None
+
     def rename(self, claude_session_id: str, was: str, name: str, old: Iterable[str]) -> None:
         """Session `claude_session_id`, which Claude Code calls `was`, is now `name`; the
         names in `old` still reach it."""
@@ -342,4 +343,3 @@ class Store:
         for r in self.db.execute("SELECT name, claude_session_id FROM old_names ORDER BY renamed_at").fetchall():
             out.setdefault(r[1], []).append(r[0])
         return out
-

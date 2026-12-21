@@ -1925,6 +1925,7 @@ def build_server(
         seconds = MAX_WAIT_SECONDS if seconds is None else seconds
         # RULE: a wait never runs past the callers time budget
         return max(min(seconds, MAX_WAIT_SECONDS, budget), 0)
+
     start_settings = launch.Settings(manager.store, repos.sessions)
     desktop = os.environ if desktop_env is None else desktop_env
 
@@ -2932,6 +2933,7 @@ def build_server(
             return out
 
         return add
+
     # The tool list changes when a plugin is started again or approved, so say so up front
     # (tools.listChanged), and tell connected clients each time it does.
     lowlevel = mcp._lowlevel_server

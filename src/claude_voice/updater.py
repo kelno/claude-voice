@@ -751,7 +751,9 @@ def main() -> int:
         args.repo,
         Path(args.log).expanduser(),
         install=lambda repo: _uv(repo, "sync", "--locked", "--all-extras"),
-        tests=(lambda repo: run_tests(repo, Path(args.log).expanduser().parent / TEST_LOG, runs)) if args.tests else None,
+        tests=(lambda repo: run_tests(repo, Path(args.log).expanduser().parent / TEST_LOG, runs))
+        if args.tests
+        else None,
         restart=(lambda: restart_on_windows(args.port)) if sys.platform == "win32" else _restart,
         healthy=_healthy(args.port, health_host(args.host)),
         note=lambda reason, frm, to: restarts.note(STATE_DIR, reason, "update_bridge", frm=frm, to=to),
