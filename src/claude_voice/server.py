@@ -969,7 +969,7 @@ def load_config(env: Mapping[str, str], transport: str, *, need_root: bool = Tru
     if cfg.local_port == cfg.port:
         raise ConfigError(
             f"CLAUDE_VOICE_LOCAL_PORT ({cfg.local_port}) must differ from CLAUDE_VOICE_PORT ({cfg.port}). "
-            f"Leave it unset for {api.LOCAL_PORT}, or set another free port."
+            "Leave it unset for no local port, or set another free port."
         )
     cfg.courier_name = env.get("CLAUDE_VOICE_COURIER_NAME", "").strip() or transcripts.COURIER_NAME
     # RULE: a bridge started with the proof mark is a proof bridge
@@ -7255,14 +7255,15 @@ async def _open_claims(
 
 
 def _refusal_queue(proof: bool) -> dict[str, Any]:
-    """Where the owner's bridge takes the hooks' records; none for a proof. The fork's: no place for
-    the refused-call queue, which stays off until the owner decides (UPSTREAM.md). It reads every
-    recent transcript every few seconds to match PreToolUse records, which the fork's hook never
-    sends, and keeps each call's input meanwhile."""
+    """Where the owner's bridge keeps refused calls' place, takes the hooks' records and opens the
+    claims door; none for a proof. The fork's: none at all, until the owner decides (UPSTREAM.md).
+    The queue reads every recent transcript every few seconds to match PreToolUse records, which
+    the fork's hook never sends, and keeps each call's input meanwhile; the claims door goes with
+    the switched-off claims."""
     if proof:
         return {}
-    # RULE: the served bridge keeps no refused call queue
-    return {"record_socket": phone_hook.record_socket(), "claims_socket": phone_hook.claims_socket()}
+    # RULE: the served bridge keeps no refused call queue and opens no claims door
+    return {}  # served
 
 
 def _served_page_secret(path: Path) -> page_secret.PageSecret | None:
