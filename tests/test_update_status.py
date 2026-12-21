@@ -91,6 +91,17 @@ def test_a_problem_is_one_short_line():
     assert len(updater.status(long, running=False)["problem"]) <= 200
 
 
+def test_a_failed_step_s_words_are_said_with_secrets_hidden_and_control_characters_gone():
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    noisy = f"fatal: auth with {token} failed\x1b[31m red\x07 " + "x" * 400
+    leaky = {**ROLLED_BACK, "steps": [step("fetch", False, noisy)], "detail": f"Kept the old one. {token}\x1b[0m"}
+    out = updater.status(leaky, running=False)
+    for said in (out["problem"], out["detail"], out["say"]):
+        assert token not in said and "[hidden]" in said
+        assert not any(ord(ch) < 32 or ord(ch) == 127 for ch in said)
+    assert len(out["problem"]) <= 200 and len(out["detail"]) <= 200
+
+
 def bridge(tmp_path):
     (tmp_path / "home").mkdir(exist_ok=True)
     store = Store(tmp_path / "b.db")
@@ -106,16 +117,55 @@ def bridge(tmp_path):
 
 
 async def test_the_voice_asks_how_the_last_update_went(tmp_path):
-    (tmp_path / "update.json").write_text(json.dumps(ROLLED_BACK), encoding="utf-8")
+    (tmp_path / "update.json").write_text(json.dumps(ROLLED_BACK), encoding="utf-8", newline="")
     async with Client(bridge(tmp_path)) as mcp:
         out = (await mcp.call_tool("update_status", {})).structured_content
     assert out["state"] == "rolled_back" and out["failed_step"] == "test"
     assert (tmp_path / "update.json").read_text(encoding="utf-8") == json.dumps(ROLLED_BACK)
 
 
+async def update_news(server, cursor):
+    news = (await server_call(server, "whats_new", cursor=cursor))["events"]
+    return [e["text"] for e in news if e["kind"] == "update"]
+
+
+async def server_call(server, tool, **args):
+    async with Client(server) as mcp:
+        return (await mcp.call_tool(tool, args)).structured_content
+
+
+async def test_a_finished_update_is_news_for_the_voice_once(tmp_path):
+    server = bridge(tmp_path)
+    cursor = (await server_call(server, "whats_new"))["cursor"]
+    server.update_news_check()  # no log yet: nothing to tell
+    (tmp_path / "update.json").write_text(json.dumps(ROLLED_BACK), encoding="utf-8", newline="")
+    server.update_news_check()
+    server.update_news_check()
+    said = await update_news(server, cursor)
+    assert len(said) == 1 and "rolled back" in said[0] and "test_x.py::test_y" in said[0]
+
+
+async def test_an_update_told_before_the_bridge_restarted_is_not_told_again(tmp_path):
+    (tmp_path / "update.json").write_text(json.dumps(ROLLED_BACK), encoding="utf-8", newline="")
+    bridge(tmp_path).update_news_check()
+    again = bridge(tmp_path)  # the same store, as after the restart an update causes
+    cursor = (await server_call(again, "whats_new"))["cursor"]
+    again.update_news_check()
+    assert await update_news(again, cursor) == []
+
+
+async def test_an_update_still_running_is_not_news_yet(tmp_path):
+    running = {"running": True, "pid": os.getpid(), "started_at": STARTED, "steps": [step("check")]}
+    (tmp_path / "update.json").write_text(json.dumps(running), encoding="utf-8", newline="")
+    server = bridge(tmp_path)
+    cursor = (await server_call(server, "whats_new"))["cursor"]
+    server.update_news_check()
+    assert await update_news(server, cursor) == []
+
+
 async def test_a_second_update_names_the_step_the_running_one_is_on_and_when_it_started(tmp_path):
     running = {"running": True, "pid": os.getpid(), "started_at": STARTED, "steps": [step("check"), step("test")]}
-    (tmp_path / "update.json").write_text(json.dumps(running), encoding="utf-8")
+    (tmp_path / "update.json").write_text(json.dumps(running), encoding="utf-8", newline="")
     async with Client(bridge(tmp_path)) as mcp:
         refused = await mcp.call_tool("update_bridge", {})
     said = refused.content[0].text

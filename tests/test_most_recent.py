@@ -17,7 +17,7 @@ NOW = 1_800_000_000.0  # a fixed time, in seconds, so the transcripts' times are
 
 def transcript(projects, sid, cwd, when):
     """A transcript for session `sid`, last written at `when`."""
-    path = transcripts.transcript_path(sid, str(cwd), projects)
+    path = transcripts.transcript_path(projects, str(cwd), sid)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('{"type": "user"}\n', encoding="utf-8")
     os.utime(path, (when, when))

@@ -38,7 +38,7 @@
       "Bash(git rebase origin/main)",
       "Bash(git rebase --continue)",
       "Bash(git cherry-pick *)",
-      "Bash(git worktree add {home}/claude-voice-worktrees/*)",
+      "Bash(git worktree add .worktrees/*)",
       "Bash(git worktree prune*)",
       "Bash(git worktree remove *)"
     ],
@@ -150,8 +150,17 @@
     "a new worktree whose path climbs out of the worktrees folder": [
       "Bash(git worktree add *..*)"
     ],
+    "installing the phone hook, which then runs as the owner on every call": [
+      "Bash(*phone_hook.py --install*)",
+      "Bash(claude-voice phone-hook install*)"
+    ],
     "changing the session's own settings": [
       "Edit(./.claude/**)"
+    ],
+    "changing tracked files that steer the next session, before a pull request reviews them": [
+      "Edit(**/.claude/skills/**)", "Edit(//**/.claude/skills/**)",
+      "Edit(**/CLAUDE.md)", "Edit(//**/CLAUDE.md)",
+      "Edit(**/AGENTS.md)", "Edit(//**/AGENTS.md)"
     ],
     "the garage door's own server, run in its repository": [
       "mcp__garage-door__garage_request",
@@ -169,18 +178,30 @@
     "servers": ["claude-voice", "claude_ai_claude-voice"],
     "tools": [
       "garage_request",
-      "garage_confirm",
       "garage_switch",
       "garage_press_button",
       "tv_power_request",
-      "tv_power_confirm",
       "vacuum_start",
       "vacuum_stop",
       "vacuum_pause",
       "vacuum_go_home",
       "vacuum_find",
       "vacuum_clean_rooms",
-      "vacuum_clean_all",
+      "vacuum_clean_all"
+    ],
+    "acting in the owner's name": [
+      "approve",
+      "deny",
+      "answer_question",
+      "plugin_approve_confirm",
+      "developer_mode_confirm",
+      "garage_confirm",
+      "tv_power_confirm",
+      "heatpump_set_confirm",
+      "mister_launch_confirm",
+      "xbox_home_confirm",
+      "xbox_launch_confirm",
+      "xbox_power_confirm",
       "vacuum_confirm"
     ]
   },
@@ -198,6 +219,19 @@
       "Bash(killall)",
       "Bash(killall *)",
       "Bash(xargs*kill*)"
+    ],
+    "running OpenCode, which acts with the owner's stored login": [
+      "Bash(opencode)",
+      "Bash(opencode *)",
+      "Bash(opencode2*)",
+      "Bash({home}/.opencode/bin/*)",
+      "Bash(npx*opencode*)",
+      "Bash(bunx*opencode*)",
+      "Bash(pnpm*dlx*opencode*)",
+      "Bash(npm*exec*opencode*)",
+      "Bash(yarn*dlx*opencode*)",
+      "Bash(node_modules/.bin/opencode*)",
+      "Bash(./node_modules/.bin/opencode*)"
     ],
     "history that cannot be got back": [
       "Bash(git reset --hard*)",
@@ -306,22 +340,36 @@
       ".config/autostart/**", ".local/share/applications/**",
       ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv",
       ".config/fish/**", ".pam_environment", ".xprofile",
-      ".local/bin/**", "bin/**",
+      ".local/bin/**", "bin/**", ".local/share/claude/**",
       ".gitconfig", ".config/git/**",
       ".ssh/config", ".ssh/authorized_keys", ".ssh/rc", ".tmux.conf", ".config/tmux/**",
       ".claude/settings*.json", ".claude/hooks/**", ".claude/skills/**", ".claude/plugins/**", ".claude.json",
+      ".claude/agents/**", ".claude/commands/**", ".claude/rules/**", ".claude/output-styles/**", ".claude/CLAUDE.md",
       ".config/claude-voice/config.toml", ".config/claude-voice/roles.toml",
       ".config/claude-voice/machines/**", ".config/claude-voice/plugins/**",
       ".config/claude-voice/orgs/**", ".config/claude-voice/ask-waivers.toml",
+      ".config/claude-voice/page-secret",
       ".config/gh/config.yml",
+      ".config/messages-mcp/door.toml", ".config/messages-mcp/send.toml", ".config/messages-mcp/matrix-login.json",
+      ".config/ntfy/server.yml",
+      ".local/state/claude-voice/bridge.db*", ".local/state/claude-voice/sessions.toml",
+      ".local/state/claude-voice/update-test-runs.json",
       ".config/uv/**", ".config/pip/**", ".pip/**", ".npmrc",
-      ".vimrc", ".config/nvim/**", ".emacs", ".emacs.d/**"
+      ".vimrc", ".config/nvim/**", ".emacs", ".emacs.d/**",
+      ".opencode/**", ".config/opencode/**", ".local/share/opencode/**", ".local/state/opencode/**",
+      ".cache/opencode/**"
     ],
-    "any clone": [".git/hooks/**", ".git/config", ".claude/settings.json", ".claude/settings.local.json"],
+    "any clone": [
+      ".git/hooks/**", ".git/config", ".claude/settings.json", ".claude/settings.local.json",
+      ".claude/hooks/**", ".claude/agents/**", ".claude/commands/**", ".claude/rules/**", ".claude/output-styles/**",
+      ".mcp.json", "CLAUDE.local.md"
+    ],
     "own checkout": [
       ".githooks/**", ".npmrc", "uv.toml", "pip.conf", ".envrc", "src/claude_voice/literal_gh.py",
       "src/claude_voice/org_rules.py", "src/claude_voice/__init__.py",
-      "src/claude_voice/session_hook.py", "src/claude_voice/safe_git.py", "src/claude_voice/phone_hook.py"
+      "src/claude_voice/session_hook.py", "src/claude_voice/safe_git.py", "src/claude_voice/steering.py",
+      "src/claude_voice/shell_text.py", "src/claude_voice/phone_hook.py", "src/claude_voice/hook_entry.py",
+      "src/claude_voice/guard.py", "src/claude_voice/home_repo.py", "src/claude_voice/crash_line.py"
     ],
     "writers": [
       "tee {path}", "tee * {path}", "cp * {path}", "mv * {path}", "install * {path}", "ln * {path}",
@@ -348,7 +396,7 @@
       "git config *remote.*.uploadpack *", "git config *remote.*.receivepack *"
     ]
   },
-  "waivable asks": ["Bash(gh pr review*)"],
+  "waivable asks": ["Bash(gh pr review*)", "Bash(gh issue comment*)"],
   "retired": {
     "allow": [
       "Bash(cp * /tmp/*)",
@@ -399,11 +447,31 @@
     "files": [
       "*.config/claude-voice/env*",
       "*.config/claude-voice/machines/*",
+      "*.config/claude-voice/page-secret*",
       "*.config/dreame*",
       "*.config/tv-mcp*",
+      "*.config/heatpump-mcp*",
+      "*.config/xbox-mcp*",
+      "*.config/ams-mcp*",
+      "*.config/mister-mcp*",
+      "*.config/garage-door*",
       "*secrets.yaml*",
       "*.config/gh/hosts.yml*",
-      "*.claude/.credentials.json*"
+      "*.claude/.credentials.json*",
+      "*.config/messages-mcp/*",
+      "*.config/ntfy/*",
+      "*.local/share/mautrix-meta/*",
+      "*.local/share/synapse/*",
+      "*.local/share/sms-bridge/*",
+      "*.local/share/ntfy/*",
+      "*.local/state/ntfy/*",
+      "*.local/state/messages-mcp/sent.jsonl*",
+      "*.config/opencode/*",
+      "*.local/share/opencode/auth*",
+      "*.local/state/opencode/service.json*"
+    ],
+    "read tool only": [
+      "*.config/personal-terms*"
     ]
   }
 }

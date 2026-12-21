@@ -3,10 +3,14 @@
 
 A test that passes on its first run proves nothing. This runs the tests a pull
 request adds or changes against its merge base, with only the changes under
-tests/ applied, and each must fail there. It runs them again on the branch,
-where each must pass. Run it from the repository root:
+tests/ applied, and each must fail there. A package's tests, under
+packages/<name>/tests, run the same way, in the package's own folder and
+environment. A helper a test file already had keeps
+its old body there, since a fix may live in the helper itself. It runs them
+again on the branch, where each must pass. Run it from the repository root, or
+name the repository with --repo:
 
-    uv run python scripts/red_first.py --base origin/main --head HEAD [--body-file body.md]
+    uv run python scripts/red_first.py --base origin/main --head HEAD [--body-file body.md] [--repo PATH]
 
 The base is narrowed to the merge base of the two. A pull request with no new or
 changed tests passes at once. A test that pins behaviour that already exists is
@@ -32,6 +36,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -148,6 +153,40 @@ def _plural(ids: list[str], one: str, many: str) -> str:
     return f"{len(ids)} {one if len(ids) == 1 else many}"
 
 
+def _proved_line(proved: list[str]) -> str | None:
+    if not proved:
+        return None
+    return f"{_plural(proved, 'test', 'tests')} failed before this change and pass on it: {', '.join(proved)}"
+
+
+def _excused_line(excused: list[str]) -> str | None:
+    if not excused:
+        return None
+    return f"excused by the pull request body, for the reviewer to weigh: {', '.join(excused)}"
+
+
+def _weak_line(weak: list[str], before: dict[str, Outcome], after: dict[str, Outcome]) -> str | None:
+    if not weak:
+        return None
+    listed = ", ".join(
+        f"{t} (skipped)" if "skipped" in (before.get(t, "skipped"), after.get(t, "skipped")) else t for t in weak
+    )
+    first = weak[0].rsplit("::", 1)[-1]
+    return (
+        f"{_plural(weak, 'test', 'tests')} passed before this change, or skipped, so"
+        f" {'it doesn' if len(weak) == 1 else 'they don'}'t show it was needed: {listed}."
+        " Make each fail without the change, or, if it pins behaviour that already exists,"
+        f" add this line to the pull request body: `Red-first: existing behaviour - {first}`"
+    )
+
+
+def _broken_line(broken: list[str]) -> str | None:
+    if not broken:
+        return None
+    verb = "fails" if len(broken) == 1 else "fail"
+    return f"{', '.join(broken)} {verb} on this branch. Fix the test or the code; no marker excuses that."
+
+
 def prove(counted: list[str], run: Run, body: str) -> tuple[bool, list[str]]:
     """Run the counted tests before the change and on the branch, and say whether they prove it."""
     # RULE: a pull request with no new or changed tests passes red-first
@@ -156,35 +195,41 @@ def prove(counted: list[str], run: Run, body: str) -> tuple[bool, list[str]]:
     before, after = run(counted)
     names = excuses(body)
     result = {t: verdict(before.get(t, "skipped"), after.get(t, "skipped"), _excused(t, names)) for t in counted}
-    said = []
-    if proved := [t for t in counted if result[t] == "proved"]:
-        said.append(f"{_plural(proved, 'test', 'tests')} failed before this change and pass on it: {', '.join(proved)}")
-    if excused := [t for t in counted if result[t] == "excused"]:
-        said.append(f"excused by the pull request body, for the reviewer to weigh: {', '.join(excused)}")
-    if weak := [t for t in counted if result[t] == "not proved"]:
-        listed = ", ".join(
-            f"{t} (skipped)" if "skipped" in (before.get(t, "skipped"), after.get(t, "skipped")) else t for t in weak
-        )
-        first = weak[0].rsplit("::", 1)[-1]
-        said.append(
-            f"{_plural(weak, 'test', 'tests')} passed before this change, or skipped, so"
-            f" {'it doesn' if len(weak) == 1 else 'they don'}'t show it was needed: {listed}."
-            " Make each fail without the change, or, if it pins behaviour that already exists,"
-            f" add this line to the pull request body: `Red-first: existing behaviour - {first}`"
-        )
-    if broken := [t for t in counted if result[t] == "broken"]:
-        verb = "fails" if len(broken) == 1 else "fail"
-        said.append(f"{', '.join(broken)} {verb} on this branch. Fix the test or the code; no marker excuses that.")
-    return not weak and not broken, said
+    by = {kind: [t for t in counted if result[t] == kind] for kind in ("proved", "excused", "not proved", "broken")}
+    lines = (
+        _proved_line(by["proved"]),
+        _excused_line(by["excused"]),
+        _weak_line(by["not proved"], before, after),
+        _broken_line(by["broken"]),
+    )
+    return not by["not proved"] and not by["broken"], [line for line in lines if line]
 
 
 # --- The two trees -----------------------------------------------------------
 
 
+#: Where tests live: the repository's own, and each package's under packages/<name>/tests.
+TEST_PATHS = ("tests", ":(glob)packages/*/tests/**")  # glob: '*' stays within one folder
+
+
+def is_test_file(path: str) -> bool:
+    """Whether a path in the repository is a test file red-first reads."""
+    parts = pathlib.PurePosixPath(path).parts
+    where = parts[:1] == ("tests",) or (parts[:1] == ("packages",) and len(parts) > 3 and parts[2] == "tests")
+    return where and fnmatch.fnmatch(parts[-1], "test_*.py")
+
+
+def project_of(test: str) -> str:
+    """The folder a test's project lives in: a package's, or '' for the repository's own."""
+    parts = pathlib.PurePosixPath(test.split("::", 1)[0]).parts
+    return f"packages/{parts[1]}" if parts[0] == "packages" else ""
+
+
 def changed_test_files(base: str, head: str, cwd: pathlib.Path | str | None = None) -> list[str]:
-    """The test files added, changed or deleted between the two."""
-    names = _git("diff", "--name-only", "--no-renames", base, head, "--", "tests", cwd=cwd).split()
-    return sorted(n for n in names if fnmatch.fnmatch(pathlib.PurePosixPath(n).name, "test_*.py"))
+    """The test files added, changed or deleted between the two, the packages' included."""
+    names = _git("diff", "--name-only", "--no-renames", base, head, "--", *TEST_PATHS, cwd=cwd).split()
+    # RULE: a packages tests are looked at too
+    return sorted(n for n in names if is_test_file(n))
 
 
 def _show(rev: str, path: str, cwd: pathlib.Path | str | None) -> str | None:
@@ -213,7 +258,7 @@ def forget_the_callers_repository() -> None:
 def before_tree(base: str, head: str, dest: pathlib.Path, cwd: pathlib.Path | str | None = None) -> None:
     """A checkout of the base with every change under tests/ from the branch, and none of the code."""
     _git("worktree", "add", "--detach", "--quiet", str(dest), base, cwd=cwd)
-    patch = _git("diff", "--binary", "--no-renames", base, head, "--", "tests", cwd=cwd)
+    patch = _git("diff", "--binary", "--no-renames", base, head, "--", *TEST_PATHS, cwd=cwd)
     if not patch:
         return
     try:
@@ -224,6 +269,44 @@ def before_tree(base: str, head: str, dest: pathlib.Path, cwd: pathlib.Path | st
             f" ({e.stderr.strip()}). Rebase on main and push again."
         )
         raise SystemExit(msg) from e
+    for path in changed_test_files(base, head, cwd=cwd):
+        old, new = _show(base, path, cwd), _show(head, path, cwd)
+        if old is not None and new is not None:
+            (dest / path).write_text(with_old_helpers(old, new), encoding="utf-8", newline="")
+
+
+def _blocks(source: str) -> dict[str, tuple[int, int]]:
+    """Each top-level function or class by name, as its first and last line, decorators included.
+    Assignments are left out: in a test file they are mostly data a new test reads.
+    """
+    found: dict[str, tuple[int, int]] = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+            found[node.name] = (first, node.end_lineno or node.lineno)
+    return found
+
+
+def _is_test(name: str) -> bool:
+    return name.startswith("test") or name.startswith("Test")  # noqa: PIE810 - as the bridge's copy reads
+
+
+def with_old_helpers(old: str, new: str) -> str:
+    """The branch's test file with every helper the base already had put back as it was there.
+
+    A fix may live in a test file's own helper; the new test only proves it against the old one.
+    A helper new on the branch, the imports and the tests themselves come from the branch.
+    """
+    try:
+        before, after = _blocks(old), _blocks(new)
+    except SyntaxError:
+        return new
+    old_lines, lines = old.splitlines(keepends=True), new.splitlines(keepends=True)
+    kept = {n: span for n, span in after.items() if n in before and not _is_test(n)}
+    for name, (first, last) in sorted(kept.items(), key=lambda item: -item[1][0]):
+        was_first, was_last = before[name]
+        lines[first - 1 : last] = old_lines[was_first - 1 : was_last]
+    return "".join(lines)
 
 
 class Unreported(Exception):
@@ -241,7 +324,7 @@ def outcomes(ids: list[str], tree: pathlib.Path, python: list[str]) -> dict[str,
     files = sorted({i.split("::", 1)[0] for i in ids})
     with tempfile.TemporaryDirectory(prefix="red-first-") as scratch:
         wanted, report = pathlib.Path(scratch, "ids.json"), pathlib.Path(scratch, "report.json")
-        wanted.write_text(json.dumps(ids), encoding="utf-8")
+        wanted.write_text(json.dumps(ids), encoding="utf-8", newline="")
         env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
         env |= {WANTED: str(wanted), REPORT: str(report), "PYTHONDONTWRITEBYTECODE": "1"}
         # A copy, alone in the scratch folder and under a name no test imports: on the path as
@@ -249,6 +332,7 @@ def outcomes(ids: list[str], tree: pathlib.Path, python: list[str]) -> dict[str,
         shutil.copyfile(__file__, pathlib.Path(scratch, f"{PLUGIN}.py"))
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [scratch, env.get("PYTHONPATH")]))
         cmd = [*python, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", "-p", PLUGIN]
+        cmd += ["--rootdir", str(tree)]  # a package's ids are its own, whatever config it has
         args = [*cmd, "--continue-on-collection-errors", *files]
         code = subprocess.run(args, cwd=tree, env=env, check=False).returncode
         # Exit codes 3 and 4 are pytest's own internal and usage errors.
@@ -289,6 +373,24 @@ def _branch(ids: list[str], tree: pathlib.Path, python: list[str]) -> dict[str, 
         raise SystemExit(msg) from stopped
 
 
+def _each_project(
+    ids: list[str],
+    tree: pathlib.Path,
+    setup: Callable[[pathlib.Path], list[str]],
+    judge: Callable[[list[str], pathlib.Path, list[str]], dict[str, Outcome]],
+) -> dict[str, Outcome]:
+    """Run each project's tests in its own folder of the tree, with its own environment."""
+    got: dict[str, Outcome] = {}
+    for project in sorted({project_of(i) for i in ids}):
+        mine = [i for i in ids if project_of(i) == project]
+        cut = len(project) + 1 if project else 0
+        # RULE: a packages tests run in the packages own folder
+        here = tree / project if project else tree
+        said = judge([i[cut:] for i in mine], here, setup(here))
+        got |= {i: said[i[cut:]] for i in mine}
+    return got
+
+
 def run_both(
     base: str,
     head: str,
@@ -306,7 +408,7 @@ def run_both(
         try:
             before_tree(base, head, trees[0], cwd=cwd)
             _git("worktree", "add", "--detach", "--quiet", str(trees[1]), head, cwd=cwd)
-            return _before(ids, trees[0], setup(trees[0])), _branch(ids, trees[1], setup(trees[1]))
+            return _each_project(ids, trees[0], setup, _before), _each_project(ids, trees[1], setup, _branch)
         finally:
             for tree in trees:
                 with contextlib.suppress(subprocess.CalledProcessError):
@@ -354,7 +456,7 @@ def pytest_runtest_logreport(report):  # type: ignore[no-untyped-def]
 def pytest_sessionfinish(session):  # type: ignore[no-untyped-def]
     if REPORT in os.environ:
         report = {"tests": _seen, "uncollectable": _uncollectable}
-        pathlib.Path(os.environ[REPORT]).write_text(json.dumps(report), encoding="utf-8")
+        pathlib.Path(os.environ[REPORT]).write_text(json.dumps(report), encoding="utf-8", newline="")
 
 
 # --- The command -------------------------------------------------------------
@@ -366,27 +468,49 @@ def publish(said: list[str]) -> None:
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        with pathlib.Path(summary).open("a", encoding="utf-8") as page:
+        with pathlib.Path(summary).open("a", encoding="utf-8", newline="") as page:
             page.write(f"## Red first\n\n{text}\n")
 
 
+def stop_cleanly() -> None:
+    """Turn a polite stop into an ordinary exit, so the run's `finally` still removes its folder.
+
+    CI cancels a run, and a closed terminal ends one, with a stop signal. Python's own answer to
+    it is to end at once, cleaning up nothing, which left red-first-* folders behind.
+    """
+
+    def stop(signum: int, _frame: object) -> None:
+        # A second signal (GitHub sends an interrupt, then a stop) must not cut the cleanup short.
+        for later in ("SIGTERM", "SIGHUP", "SIGINT"):
+            if hasattr(signal, later):
+                signal.signal(getattr(signal, later), signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):  # Windows has neither
+            signal.signal(getattr(signal, name), stop)
+
+
 def main(argv: list[str] | None = None) -> int:
+    stop_cleanly()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="origin/main", help="the branch merged into; its merge base is used")
     parser.add_argument("--head", default="HEAD", help="the pull request's last commit")
     parser.add_argument("--body-file", type=pathlib.Path, help="a file holding the pull request body")
+    parser.add_argument("--repo", type=pathlib.Path, default=pathlib.Path(), help="the repository (default: here)")
     args = parser.parse_args(argv)
     forget_the_callers_repository()
-    head = _git("rev-parse", "--verify", f"{args.head}^{{commit}}").strip()
-    base = _git("merge-base", args.base, head).strip()
-    files = changed_test_files(base, head)
-    everywhere = _git("ls-tree", "-r", "--name-only", base, "--", "tests").split()
-    on_base = [_show(base, p, None) for p in everywhere if fnmatch.fnmatch(pathlib.PurePosixPath(p).name, "test_*.py")]
+    repo = args.repo
+    head = _git("rev-parse", "--verify", f"{args.head}^{{commit}}", cwd=repo).strip()
+    base = _git("merge-base", args.base, head, cwd=repo).strip()
+    files = changed_test_files(base, head, cwd=repo)
+    everywhere = _git("ls-tree", "-r", "--name-only", base, "--", "tests", "packages", cwd=repo).split()
+    on_base = [_show(base, p, repo) for p in everywhere if is_test_file(p)]
     counted, removed = count(
-        {p: (_show(base, p, None), _show(head, p, None)) for p in files}, shapes_of(filter(None, on_base))
+        {p: (_show(base, p, repo), _show(head, p, repo)) for p in files}, shapes_of(filter(None, on_base))
     )
     body = args.body_file.read_text(encoding="utf-8") if args.body_file else os.environ.get("RED_FIRST_BODY", "")
-    ok, said = prove(counted, run_both(base, head), body)
+    ok, said = prove(counted, run_both(base, head, cwd=repo), body)
     said.insert(0, f"base {base[:12]}, head {head[:12]}; test files looked at: {', '.join(files) or 'none'}")
     if removed:
         said.append(f"removed, for the reviewer to weigh: {', '.join(removed)}")

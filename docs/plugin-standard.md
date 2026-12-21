@@ -49,7 +49,8 @@ new or changed tool, as [voice-feedback.md](voice-feedback.md) describes.
    record it keeps on its side, such as the time of the press, never from the
    arguments the voice sends back. The bridge also stops a chain after six calls,
    whatever the plugin says. No plugin tool may take a parameter named `_hop`,
-   since that name is the bridge's count of calls in a chain. Use it only to follow up on something already
+   since that name is the bridge's count of calls in a chain. The bridge logs a
+   warning naming any tool that does. Use it only to follow up on something already
    happening, never to start an action. The test is named after the rule.
 5. **Say what actually happened.** After an action, read the device's state back
    and say that: "Started. The vacuum is cleaning", or "I sent the start; the
@@ -61,7 +62,10 @@ new or changed tool, as [voice-feedback.md](voice-feedback.md) describes.
    no. A risky action is a request, whose question is read aloud, and then a
    confirm with a one-time token that expires. Read aloud, "Switch it off?" sounds
    like something already happening, so the question says how things are and then
-   asks: "The garage TV is on. Do you want me to switch it off?" Nothing risky happens on the
+   asks: "The garage TV is on. Do you want me to switch it off?" The request's
+   description and its `say` both end with this sentence, so the owner gets a
+   moment to answer: "After reading the question aloud, end your turn at once.
+   Say nothing else until the owner answers." Nothing risky happens on the
    request alone. Nothing is retried on the plugin's own initiative. The token
    is spent only once the action has been sent, so a confirm that never arrived
    can be tried again with the same token while it is fresh. A plugin may be

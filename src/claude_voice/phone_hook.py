@@ -26,73 +26,71 @@ import hashlib
 import http.client
 import json
 import os
-import re
 import shlex
 import socket
+import stat
+import struct
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
 TIMEOUT = 300  # seconds the hook waits for the phone before the box shows at the screen
 ENV_FILE = Path("~/.config/claude-voice/env")
-#: The approver's own tools, whichever connector name Claude Code gives the bridge.
-APPROVER_TOOLS = r"mcp__.+__approver_[a-z_]+"
-#: Where the bridge hears reports of approver calls. A Unix socket, so the kernel tells the
-#: bridge which process sent each one; a token would say only that the env file was read.
-REPORT_SOCKET = Path("~/.local/state/claude-voice/approver/report.sock")
 #: The fork's: where the bridge serves the hook its prompts API, in a folder only the owner can
 #: open. The hook sends the bridge's token and takes the answer back, an allow included, so it
 #: talks only to what the owner put there, never to whatever holds a port on 127.0.0.1.
 PROMPTS_SOCKET = Path("~/.local/state/claude-voice/hook/bridge.sock")
+RECORD_SECONDS = 0.5  # the longest a call waits for the bridge to take its record
+RUN_USER = Path("/run/user")  # each user's runtime folder is here, named by the user's id
+UNIT = "claude-voice.service"  # the bridge's systemd user unit, as deploy/install.sh names it
+SYSTEMCTL = "/usr/bin/systemctl"  # by its whole path: never one a session put on the PATH
+#: What the hook tells Claude Code when the bridge used up the owner's yes for this very call.
+ALLOW = {
+    "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "permissionDecisionReason": "The owner said yes to this one call, from the phone.",
+    }
+}
+#: Past this, the log of unreached boxes becomes hook-unreached.jsonl.1 and a new one starts:
+#: two files at most, as with boxes.jsonl.
+UNREACHED_BYTES = 2_000_000
+#: Why a call stayed refused though the bridge offered the owner's yes for it: the hook could not
+#: confirm in time that the bridge answered. The yes is not used up, and waits for a rerun.
+NOT_TRUSTED = "allow not trusted; the owner's yes still waits"
 
 
 class Bridge(Protocol):
     def open(self, body: dict[str, Any]) -> dict[str, Any]: ...
     def wait_for(self, prompt_id: str, seconds: float) -> dict[str, Any] | None: ...
     def close(self, prompt_id: str, how: str) -> None: ...
-    def report(self, body: dict[str, Any]) -> None: ...
 
 
-def args_digest(args: Any) -> str:
-    """A hash of a tool call's arguments, the same whichever order its keys come in. The hook
-    and the bridge each work it out, and an approver call is taken only when both agree."""
-    text = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def handle(hook_input: dict[str, Any], bridge: Bridge, timeout: float = TIMEOUT, spoken_to: str = "") -> dict[str, Any]:
+def handle(
+    hook_input: dict[str, Any],
+    bridge: Bridge,
+    timeout: float = TIMEOUT,
+    spoken_to: str = "",
+    missed: Callable[[dict[str, Any], str], None] = lambda body, why: None,
+) -> dict[str, Any]:
     """Claude Code's hook answer: the phone's answer, or nothing so the box shows.
 
-    ``spoken_to`` is the session the voice is talking to, if any (see ``spoken_to()``)."""
-    tool = str(hook_input.get("tool_name") or "")
-    # RULE: the hook reports each approver call with a hash of its arguments
-    if hook_input.get("hook_event_name") == "PreToolUse" and re.fullmatch(APPROVER_TOOLS, tool):
-        _report(hook_input, bridge)
-        return {}  # it only vouches for the caller; the bridge decides
+    ``spoken_to`` is the session the voice is talking to, if any (see ``spoken_to()``).
+    ``missed`` is told of a prompt that never reached the bridge, and why (see ``unreached()``)."""
     body = _prompt(hook_input, spoken_to)
     if body is None:
         return {}
-    answer = _ask_phone(body, bridge, timeout)
+    answer = _ask_phone(body, bridge, timeout, missed)
     if answer is None:
         return {}
     if body["kind"] == "question":
         return _question_answer(hook_input.get("tool_input") or {}, answer)
     return _approval_answer(answer)
-
-
-def _report(hook_input: dict[str, Any], bridge: Bridge) -> None:
-    """Tell the bridge that this session is about to call an approver tool, and with what. The
-    bridge trusts no claim in it: it takes the report only from under the approver's own claude
-    process, which runs this hook. A call the bridge hears no such report for is refused."""
-    body = {
-        "session_id": str(hook_input.get("session_id") or ""),
-        "tool": str(hook_input.get("tool_name") or ""),
-        "args_sha256": args_digest(hook_input.get("tool_input") or {}),
-    }
-    with contextlib.suppress(Exception):
-        bridge.report(body)  # a bridge that is down refuses the call itself; the session goes on
 
 
 def _prompt(hook_input: dict[str, Any], spoken_to: str) -> dict[str, Any] | None:
@@ -105,13 +103,15 @@ def _prompt(hook_input: dict[str, Any], spoken_to: str) -> dict[str, Any] | None
         return _question(session, tool_input, spoken_to)
     # RULE: a question never opens a second prompt as an approval
     if event == "PermissionRequest" and tool != "AskUserQuestion":
-        # The folder the session works in, so the bridge can sort the prompt.
+        # The folder the session works in and its permission mode, so the bridge can sort the
+        # prompt and say why it came.
         return {
             "session_id": session,
             "kind": "approval",
             "tool": tool,
             "input": tool_input,
             "cwd": hook_input.get("cwd"),
+            "mode": hook_input.get("permission_mode"),
         }
     return None
 
@@ -127,11 +127,15 @@ def _question(session: str, tool_input: dict[str, Any], spoken_to: str) -> dict[
     return {"session_id": session, "kind": "question", "question": tool_input}
 
 
-def _ask_phone(body: dict[str, Any], bridge: Bridge, timeout: float) -> dict[str, Any] | None:
+def _ask_phone(
+    body: dict[str, Any], bridge: Bridge, timeout: float, missed: Callable[[dict[str, Any], str], None]
+) -> dict[str, Any] | None:
     """The phone's answer, or None when nobody is looking, none came in time, or the bridge failed."""
     try:
-        opened = bridge.open(body)
-    except Exception:
+        opened = bridge.open(body)  # no encoding: the bridge's own call, not a file  # newline: not a file
+    except Exception as failed:
+        # RULE: a box that cannot reach the bridge leaves a line in the log
+        missed(body, type(failed).__name__)
         return None  # a bridge that is down or broken never stops a session
     # The fork's: the bridge's own answer to a background session's prompt, given with the opening,
     # so there is nothing to wait on or to close (blocked_calls.py).
@@ -243,9 +247,59 @@ class HttpBridge:
         except (OSError, urllib.error.URLError):
             pass
 
-    def report(self, body: dict[str, Any]) -> None:
-        send_report(body)
 
+def _sha(text: Any) -> str:
+    return hashlib.sha256(str(text or "").encode()).hexdigest()
+
+
+#: What each tool's call is hashed by, where the whole input would say too much or too little.
+_HASHED: dict[str, Callable[[dict[str, Any], str], list[Any]]] = {
+    # RULE: a call's hash covers everything the call would do
+    "Bash": lambda g, cwd: [g.get("command"), bool(g.get("dangerouslyDisableSandbox")), cwd],
+    "Edit": lambda g, cwd: [
+        g.get("file_path"),
+        _sha(g.get("old_string")),
+        _sha(g.get("new_string")),
+        bool(g.get("replace_all")),
+    ],
+    "Write": lambda g, cwd: [g.get("file_path"), _sha(g.get("content"))],
+}
+
+
+def call_hash(tool: str, given: dict[str, Any], cwd: str = "") -> str:
+    """The sha256 of everything a call would do, so a yes for one call fits no other (#413):
+    a command with its sandbox flag and the folder it runs in; an edit's path, the text it
+    replaces, its new text and whether it replaces every match; a written file's path and
+    content; or else the whole input with its keys sorted. The bridge works it out again from
+    the transcript, with this same function, and a row needs both to agree."""
+    shape = _HASHED.get(tool)
+    what: Any = shape(given, cwd) if shape else given
+    return hashlib.sha256(json.dumps([tool, what], sort_keys=True).encode()).hexdigest()
+
+
+def runtime_dir(base: Path | None = None) -> Path | None:
+    """The user's own runtime folder, /run/user/<uid>, named from the uid and never from the
+    environment: a session may run with no XDG_RUNTIME_DIR, or one pointing elsewhere (#610).
+    None unless it is a directory, not a link, owned by that uid and open to nobody else."""
+    if sys.platform == "win32" or not hasattr(os, "getuid"):
+        return None
+    uid = os.getuid()
+    folder = (base or RUN_USER) / str(uid)
+    try:
+        held = folder.lstat()
+    except OSError:
+        return None
+    # RULE: the runtime folder is used only when it is the user's own private directory
+    if not stat.S_ISDIR(held.st_mode) or held.st_uid != uid or stat.S_IMODE(held.st_mode) != 0o700:
+        return None
+    return folder
+
+
+def record_socket(base: Path | None = None) -> Path | None:
+    """Where the bridge takes the hook's records of calls, or None where there is no such place.
+    The hook and the bridge both name it here, so the two sides cannot disagree."""
+    runtime = runtime_dir(base)
+    return runtime / "claude-voice" / "hook.sock" if runtime else None
 
 class _UnixConnection(http.client.HTTPConnection):
     """HTTP over a Unix socket, for the bridge's owner-only prompts socket."""
@@ -260,23 +314,125 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock.connect(self.socket_path)
 
 
-def send_report(body: dict[str, Any], path: Path = REPORT_SOCKET) -> None:
-    """One report over the bridge's report socket, waiting until the bridge has taken it.
-    Windows has no such socket, so there the report fails and the approver's call is refused."""
-    if sys.platform == "win32":
-        raise OSError("no report socket on Windows")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as line:
-        line.settimeout(2)
-        line.connect(str(path.expanduser()))
-        line.sendall(json.dumps(body).encode() + b"\n")
-        line.recv(16)  # the bridge answers once the report is in, before the tool call can be
+def claims_socket(base: Path | None = None) -> Path | None:
+    """Where a role claims an issue from the bridge, beside the hook's socket, or None where
+    there is no such place. The bridge and `cv claim` both name it here."""
+    sockets = record_socket(base)
+    return sockets.with_name("claims.sock") if sockets else None
+
+
+def send_record(hook_input: dict[str, Any], path: Path | None) -> bool:
+    """Tell the bridge of a call before Claude Code decides it: the session, the call's id, the
+    tool and the hash of what it would do. Nothing listening, or any error, sends nothing and
+    never delays the call more than a moment; the record lets a refusal reach the owner.
+
+    Whether the call may run: only when the bridge used up the owner's yes for it (#413), after
+    the hook trusted that the bridge answered (#611)."""
+    record = {
+        "session_id": str(hook_input.get("session_id") or ""),
+        "tool_use_id": str(hook_input.get("tool_use_id") or ""),
+        "tool": str(hook_input.get("tool_name") or ""),
+    }
+    # RULE: a call without its id or session sends no record
+    if path is None or not (record["session_id"] and record["tool_use_id"]):
+        return False
+    record["hash"] = _hash_of(hook_input)
+    return _exchange(record, path, time.monotonic() + RECORD_SECONDS)
+
+
+def _log_untrusted(record: dict[str, str]) -> None:
+    """One line in the unreached log when the bridge offered a grant the hook would not take."""
+    unreached({"session_id": record["session_id"], "kind": "record", "tool": record["tool"]}, NOT_TRUSTED)
+
+
+def _hash_of(hook_input: dict[str, Any]) -> str:
+    """The hash of the call in a hook's input, with the folder it runs in."""
+    given = hook_input.get("tool_input") or {}
+    return call_hash(str(hook_input.get("tool_name") or ""), given, str(hook_input.get("cwd") or ""))
+
+
+def _exchange(record: dict[str, str], path: Path, deadline: float) -> bool:
+    """One record line over the bridge's socket, all of it done by `deadline` (time.monotonic).
+    When the bridge answers "grant", the hook checks that the process holding the other end, as
+    the kernel names it, is the bridge's own; only then does it send "take". Whether the bridge
+    then used up the owner's yes for this call (#611)."""
+    if sys.platform == "win32" or not hasattr(socket, "SO_PEERCRED"):
+        return False  # no Unix socket there; record_socket() names no place either
+    with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as line:
+        line.settimeout(RECORD_SECONDS)
+        line.connect(str(path))
+        peer = struct.unpack("3i", line.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+        line.sendall(json.dumps(record).encode() + b"\n")
+        # the bridge answers once the record is in, before the call can be refused
+        if line.recv(16) != b"grant\n":
+            return False
+        # RULE: the hook takes a grant only from the bridge's own process
+        trusted = peer > 0 and from_bridge(peer, deadline)
+        if not trusted:
+            # RULE: a grant the hook does not trust is logged
+            _log_untrusted(record)
+            return False
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        # RULE: the hook's whole exchange stays inside one deadline
+        line.settimeout(left)
+        line.sendall(b"take\n")
+        return line.recv(16) == b"allow\n"
+    return False
+
+
+def from_bridge(pid: int, deadline: float) -> bool:
+    """Whether `pid` is the bridge's own process: the main process systemd runs for its unit.
+    The process is read before and after systemd is asked, so a pid that a new process took in
+    between is no match. Past `deadline` (time.monotonic) the answer is no."""
+    before = _process(pid)
+    # RULE: a pid a new process took while systemd was asked is no match
+    return before is not None and _main_pid(deadline - time.monotonic()) == pid and _process(pid) == before
+
+
+def _process(pid: int) -> tuple[str, str] | None:
+    """When a process started (stat field 22) and the program it runs; None when it is gone."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+        program = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+    return text[text.rindex(")") + 2 :].split()[19], program
+
+
+def _main_pid(seconds: float) -> int | None:
+    """The pid systemd names as the bridge unit's main process, asked with an environment built
+    here, never the session's: a hook has no XDG_RUNTIME_DIR, and a session's own could point
+    anywhere. None when there is no time left, no answer in time, or no running main process."""
+    runtime = runtime_dir()
+    if runtime is None or seconds <= 0:
+        return None
+    # RULE: systemd is asked with an environment built here, never the session's
+    env = {"XDG_RUNTIME_DIR": str(runtime), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
+    command = [SYSTEMCTL, "--user", "show", "--property=MainPID", "--value", UNIT]
+    try:
+        done = subprocess.run(command, env=env, capture_output=True, timeout=seconds, check=False)  # noqa: S603
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = done.stdout.decode("ascii", "replace").strip()
+    # RULE: a main pid of 0 or one that is not a number names no bridge
+    return int(text) if text.isdecimal() and int(text) > 0 else None
+
+
+def record_call(hook_input: Any) -> bool:
+    """Send the bridge the record of a call that is about to be decided. Whether the call may
+    run, as the owner's yes for it, used up by the bridge's own process."""
+    if isinstance(hook_input, dict) and hook_input.get("hook_event_name") == "PreToolUse":
+        return send_record(hook_input, record_socket())
+    return False
 
 
 def spoken_to() -> str:
     """The session the voice is talking to, or nothing: the file the box-refusing hook reads too."""
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     try:
-        chosen = json.loads((Path(base) / "voice-bridge" / "target.json").read_text())
+        chosen = json.loads((Path(base) / "voice-bridge" / "target.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
     if not isinstance(chosen, dict) or chosen.get("kind") != "session":
@@ -284,12 +440,37 @@ def spoken_to() -> str:
     return str(chosen.get("claude_session_id") or "")
 
 
+def unreached(body: dict[str, Any], why: str) -> None:
+    """Add one line to the log of prompts that never reached the bridge, so they can be counted.
+
+    The line holds the time, the session, the kind of prompt, the tool and why; never the
+    input, which may hold a secret. Writing it never stops the hook."""
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    path = Path(base) / "claude-voice" / "hook-unreached.jsonl"
+    line = {
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "session": body.get("session_id"),
+        "kind": body.get("kind"),
+        "tool": body.get("tool", "AskUserQuestion"),
+        # RULE: the log of unreached boxes never holds their input
+        "why": why,
+    }
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # RULE: the log of unreached boxes keeps two files at most
+        if path.is_file() and path.stat().st_size > UNREACHED_BYTES:
+            os.replace(path, path.with_name(path.name + ".1"))
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8", newline="") as log:
+            log.write(json.dumps(line) + "\n")
+
+
 def _token() -> str:
     token = os.environ.get("CLAUDE_VOICE_TOKEN", "")
     if token:
         return token
     try:
-        for line in ENV_FILE.expanduser().read_text().splitlines():
+        for line in ENV_FILE.expanduser().read_text(encoding="utf-8").splitlines():
             if line.startswith("CLAUDE_VOICE_TOKEN="):
                 return line.split("=", 1)[1].strip()
     except OSError:
@@ -297,19 +478,17 @@ def _token() -> str:
     return ""
 
 
-def settings_entries(python: str = "python3") -> dict[str, list[dict[str, Any]]]:
+def settings_entries(python: str = "python3", hook: Path | None = None) -> dict[str, list[dict[str, Any]]]:
     """The hook entries for the owner's Claude Code settings. The hook runs as its own file,
-    with the standard library only, so no installed package or link to one is loaded."""
+    with the standard library only, so no installed package or link to one is loaded. `hook`
+    is the file to run, by default this one."""
     # RULE: the phone hook runs isolated from the sessions folder
-    command = shlex.join([python, "-I", "-S", str(Path(__file__).resolve())])
-    hook = {"type": "command", "command": command, "timeout": TIMEOUT + 30}
+    command = shlex.join([python, "-I", "-S", str(hook or Path(__file__).resolve())])
+    entry = {"type": "command", "command": command, "timeout": TIMEOUT + 30}
     return {
-        "PreToolUse": [
-            {"matcher": "AskUserQuestion", "hooks": [hook]},
-            # RULE: the hook runs before every approver tool
-            {"matcher": APPROVER_TOOLS, "hooks": [dict(hook)]},
-        ],
-        "PermissionRequest": [{"matcher": "*", "hooks": [dict(hook)]}],
+        # every call, so a refused one can reach the owner; a question also goes to the phone
+        "PreToolUse": [{"matcher": "*", "hooks": [entry]}],
+        "PermissionRequest": [{"matcher": "*", "hooks": [dict(entry)]}],
     }
 
 
@@ -331,34 +510,43 @@ def _without_ours(matchers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [m for m in kept if m["hooks"]]
 
 
-def install(settings: Path, python: str) -> None:
+def install(settings: Path, python: str, hook: Path | None = None) -> None:
     """Add the hook to a Claude Code settings file, keeping every other setting and hook.
-    Running it again changes nothing; the file as it was is kept beside it as .bak."""
+    Running it again changes nothing; the file as it was is kept beside it as .bak. The owner
+    installs it with INSTALL, which checks the clone first and names the hook file."""
     try:
         current = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
     except ValueError as exc:
         raise SystemExit(f"{settings} is not valid JSON; fix it first: {exc}") from None
     if settings.exists():
-        settings.with_name(settings.name + ".bak").write_text(settings.read_text(encoding="utf-8"), encoding="utf-8")
+        settings.with_name(settings.name + ".bak").write_bytes(settings.read_bytes())
     hooks = current.setdefault("hooks", {})
-    for event, entries in settings_entries(python).items():
+    for event, entries in settings_entries(python, hook).items():
         hooks[event] = _without_ours(hooks.get(event, [])) + entries
     settings.parent.mkdir(parents=True, exist_ok=True)
-    settings.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
+    settings.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8", newline="")
+
+
+#: The one way to install the hook: it checks the clone the owner's settings name first.
+INSTALL = "claude-voice phone-hook install"
 
 
 def main() -> int:
+    # RULE: the hook's own file never installs itself
     if sys.argv[1:2] == ["--install"]:
-        target = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("~/.claude/settings.json").expanduser()
-        install(target, "python3")
-        print(f"Installed the phone hook in {target}")
-        return 0
+        raise SystemExit(f"The phone hook is installed from the clone your settings name; run instead:\n  {INSTALL}")
     try:
         hook_input = json.load(sys.stdin)
     except ValueError:
         return 0
+    if record_call(hook_input):
+        sys.stdout.write(json.dumps(ALLOW))
+        return 0
     token = _token()
     if not token:
+        # RULE: a box the hook has no token for leaves a line in the log
+        if (body := _prompt(hook_input, "")) is not None:
+            unreached(body, "no token")
         return 0
     port = os.environ.get("CLAUDE_VOICE_PORT", "8811")
     if sys.platform == "win32":
@@ -367,7 +555,7 @@ def main() -> int:
         # The fork's: nothing else can hold the bridge's owner-only socket, as anything can a port.
         # RULE: the hook reaches the bridge only over its owner-only socket
         bridge = HttpBridge("http://localhost", token, socket_path=PROMPTS_SOCKET.expanduser())
-    out = handle(hook_input, bridge, spoken_to=spoken_to())
+    out = handle(hook_input, bridge, spoken_to=spoken_to(), missed=unreached)
     if out:
         sys.stdout.write(json.dumps(out))
     return 0

@@ -6,13 +6,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from claude_agent_sdk import project_key_for_directory
+from live_files import live_session, session_pid
 
 from claude_voice import tree as tree_module
 from claude_voice.store import Store
 from claude_voice.tree import BRIDGE_NODE, SessionTree, _Transcript
 
 NOW = datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
-PID = os.getpid()
 
 
 def stamp(minutes_ago=1):
@@ -45,13 +45,10 @@ class World:
             d.mkdir()
         self.store = Store(tmp_path / "b.db", clock=lambda: NOW.timestamp())
         self.subagents = {}
-        self.next_pid = PID
 
     def session(self, name, project="app", kind="interactive", status="idle", pid=None, entrypoint="cli"):
         cwd = self.root / project
         cwd.mkdir(exist_ok=True)
-        pid = pid or self.next_pid
-        self.next_pid += 1_000_000  # only the first is a live pid; the others are faked alive below
         sid = f"sid-{name}"
         (self.live / f"{name}.json").write_text(
             json.dumps(
@@ -68,11 +65,15 @@ class World:
         )
         return sid, cwd
 
+    def socket(self, name):
+        """The address a session's peers see its messages come from, named after its process."""
+        return f"uds:/run/user/1000/cc-socks/{session_pid(self.live, name)}.sock"
+
     def transcript(self, sid, cwd, entries, append=False):
         key = project_key_for_directory(cwd)
         path = self.projects / key / f"{sid}.jsonl"
         path.parent.mkdir(exist_ok=True)
-        with path.open("a" if append else "w", encoding="utf-8") as f:
+        with path.open("a" if append else "w", encoding="utf-8", newline="") as f:
             for e in entries:
                 f.write(json.dumps(e) + "\n")
 
@@ -94,6 +95,24 @@ def world(tmp_path):
 
 def by_id(tree):
     return {n["id"]: n for n in tree["nodes"]}
+
+
+def test_the_tree_and_the_bridge_know_a_courier_by_one_rule(world, tmp_path, monkeypatch):
+    """#286 item 5: one prefix and one check, in transcripts, for every part that hides couriers."""
+    from claude_voice import transcripts
+
+    monkeypatch.setattr(transcripts, "HELPER_PREFIX", "helper-")
+    folder = tmp_path / "helper-abc"
+    folder.mkdir()
+    assert transcripts.is_courier({"cwd": str(folder), "name": "Owner via the voice"})
+    assert transcripts.is_courier({"cwd": str(world.root), "name": "helper-x"})
+    assert not transcripts.is_courier({"cwd": str(world.root / "app"), "name": "app-1"})
+    app, app_cwd = world.session("app-1")
+    world.session("helper-x1")
+    world.transcript(app, app_cwd, [peer_message("helper-ab", "uds:/run/user/1000/cc-socks/1.sock")])
+    nodes = by_id(world.tree().build())
+    assert {n["name"] for n in nodes.values()} == {"claude-voice", "app-1"}
+    assert nodes[BRIDGE_NODE]["talks_to"] == [app]  # a sender is known by the same prefix
 
 
 def test_running_sessions_become_nodes_and_couriers_do_not(world):
@@ -119,26 +138,25 @@ def test_a_session_open_in_the_desktop_app_is_a_desktop_session(world):
 
 
 def test_sessions_outside_the_root_are_left_out(world, tmp_path):
-    (world.live / "x.json").write_text(
-        json.dumps({"pid": PID, "sessionId": "sid-x", "cwd": str(tmp_path), "name": "x", "kind": "interactive"})
-    )
+    record = {"pid": session_pid(world.live, "x"), "sessionId": "sid-x", "cwd": str(tmp_path), "name": "x"}
+    live_session(world.live, {**record, "kind": "interactive"})
     assert "sid-x" not in by_id(world.tree().build())
 
 
 def test_who_talks_to_whom_comes_from_the_transcripts(world):
-    a, a_cwd = world.session("alpha", pid=PID)
+    a, a_cwd = world.session("alpha")
     b, b_cwd = world.session("beta")
     world.transcript(a, a_cwd, [send("beta")])
-    world.transcript(b, b_cwd, [peer_message("alpha", f"uds:/run/user/1000/cc-socks/{PID}.sock")])
+    world.transcript(b, b_cwd, [peer_message("alpha", world.socket("alpha"))])
     nodes = by_id(world.tree().build())
     assert nodes[a]["talks_to"] == [b]
     assert nodes[b]["talks_to"] == []
 
 
 def test_a_sender_known_only_by_its_socket_address_is_still_found(world):
-    a, _ = world.session("alpha", pid=PID)
+    a, _ = world.session("alpha")
     b, b_cwd = world.session("beta")
-    world.transcript(b, b_cwd, [peer_message("renamed-meanwhile", f"uds:/run/user/1000/cc-socks/{PID}.sock")])
+    world.transcript(b, b_cwd, [peer_message("renamed-meanwhile", world.socket("alpha"))])
     assert by_id(world.tree().build())[a]["talks_to"] == [b]
 
 
@@ -168,7 +186,7 @@ def test_new_lines_in_a_transcript_are_picked_up(world):
 def subagent_file(world, sid, cwd, agent, minutes_ago):
     path = world.projects / project_key_for_directory(cwd) / sid / "subagents" / f"agent-{agent}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{}\n")
+    path.write_text("{}\n", encoding="utf-8", newline="")
     when = NOW.timestamp() - minutes_ago * 60
     os.utime(path, (when, when))
 
@@ -205,7 +223,7 @@ async def test_the_bridge_offers_the_tree(world):
     from claude_voice.server import build_server
     from claude_voice.sessions import SessionManager
 
-    world.session("alpha", pid=PID)
+    world.session("alpha")
     m = SessionManager(world.store, project_root=world.root, client_factory=FakeClaude())
     srv = build_server(m, conversations=lambda **k: [], live_dir=world.live, projects_dir=world.projects)
     async with Client(srv) as c:
@@ -223,16 +241,57 @@ def test_a_session_continued_elsewhere_is_marked_moved(world):
     assert "moved_to" not in nodes[b] or nodes[b]["moved_to"] is None
 
 
+def test_the_tree_and_the_bridge_read_a_hand_over_in_one_place(world, monkeypatch):
+    """#286 item 3: the tree takes a hand-over from the same reader the bridge's tools use."""
+    from claude_voice import transcripts
+
+    a, a_cwd = world.session("alpha")
+    world.transcript(a, a_cwd, [send("beta")])  # nothing in the file itself says moved
+    asked = []
+
+    def reader(session_id, cwd, projects_dir):
+        asked.append((session_id, cwd, projects_dir))
+        return "sid-elsewhere"
+
+    monkeypatch.setattr(transcripts, "continued_in", reader)
+    nodes = by_id(world.tree().build())
+    assert nodes[a]["moved_to"] == "sid-elsewhere"
+    assert asked == [(a, str(a_cwd), world.projects)]
+
+
 def test_a_courier_with_a_friendly_name_is_still_the_bridge(world, tmp_path):
     courier_dir = tmp_path / "claude-voice-msg-abc"
     courier_dir.mkdir()
-    (world.live / "courier.json").write_text(
-        json.dumps({"pid": 4242, "sessionId": "sid-c", "cwd": str(courier_dir), "name": "Owner via stemmen"})
-    )
+    live_session(world.live, {"pid": 4242, "sessionId": "sid-c", "cwd": str(courier_dir), "name": "Owner via stemmen"})
     b, b_cwd = world.session("beta")
     world.transcript(b, b_cwd, [peer_message("Owner via stemmen", "uds:/run/user/1000/cc-socks/4242.sock")])
     nodes = by_id(world.tree().build())
     assert nodes[BRIDGE_NODE]["talks_to"] == [b]
+
+
+def test_the_tree_and_the_feed_read_the_session_registry_by_one_reader(world, monkeypatch):
+    """#286 item 4: one reader of Claude Code's registry of sessions, for the tree and the feed."""
+    from claude_voice import events
+
+    sid, _ = world.session("app-1")
+    seen = []
+    real = events.read_registry
+    monkeypatch.setattr(events, "read_registry", lambda live_dir: seen.append(live_dir) or real(live_dir))
+    assert sid in by_id(world.tree().build())
+    assert [d["sessionId"] for d in events.read_live(world.live, alive=lambda pid: True)] == [sid]
+    assert seen == [world.live, world.live]
+
+
+def test_a_courier_counts_as_the_bridge_even_after_its_process_ended(world, tmp_path):
+    """A courier lives for one message; its messages stay the bridge's once it has gone."""
+    courier_dir = tmp_path / "claude-voice-msg-abc"
+    courier_dir.mkdir()
+    live_session(world.live, {"pid": 4242, "sessionId": "sid-c", "cwd": str(courier_dir), "name": "Owner via stemmen"})
+    b, b_cwd = world.session("beta")
+    world.transcript(b, b_cwd, [peer_message("Owner via stemmen", "uds:/run/user/1000/cc-socks/4242.sock")])
+    tree = world.tree()
+    tree.alive = lambda pid: pid != 4242
+    assert by_id(tree.build())[BRIDGE_NODE]["talks_to"] == [b]
 
 
 def test_a_session_whose_helpers_cannot_be_listed_still_shows(world):
@@ -293,7 +352,7 @@ def test_the_tree_is_built_by_one_caller_at_a_time(world):
 
 
 def test_a_message_is_counted_once_where_it_was_read(world):
-    a, a_cwd = world.session("alpha", pid=PID)
+    a, a_cwd = world.session("alpha")
     b, b_cwd = world.session("beta")
     world.transcript(a, a_cwd, [send("beta"), send("beta")])
     world.transcript(b, b_cwd, [peer_message("alpha", "uds:/x.sock"), peer_message("alpha", "uds:/x.sock")])
@@ -322,7 +381,7 @@ class RecordedReads:
         self.sizes = []
 
     def open(self, mode):
-        real = self.path.open(mode)
+        real = self.path.open(mode)  # no encoding: the reader opens it in binary mode  # newline: so it takes none
         sizes = self.sizes
 
         class File:
@@ -345,7 +404,7 @@ class RecordedReads:
 def test_a_large_transcript_is_read_a_bounded_chunk_at_a_time(tmp_path, monkeypatch):
     monkeypatch.setattr(tree_module, "CHUNK", 256)
     path = tmp_path / "t.jsonl"
-    path.write_text("".join(json.dumps(send(f"peer-{i}")) + "\n" for i in range(20)))
+    path.write_text("".join(json.dumps(send(f"peer-{i}")) + "\n" for i in range(20)), encoding="utf-8", newline="")
     recorded = RecordedReads(path)
     transcript = _Transcript(recorded)
     transcript.update()
@@ -370,7 +429,6 @@ def test_chunked_reading_keeps_every_message_and_the_unfinished_last_line(tmp_pa
     transcript.update()
     when = (NOW - timedelta(minutes=1)).timestamp()
     assert transcript.seen == [(when, "sent", "beta", ""), (when, "received", "gamma", "uds:/g.sock")]
-    assert transcript.moved_to == "sid-next"
     assert transcript.rest == unfinished[:30].encode()
     assert transcript.offset == path.stat().st_size
     with path.open("ab") as f:
@@ -378,4 +436,3 @@ def test_chunked_reading_keeps_every_message_and_the_unfinished_last_line(tmp_pa
     transcript.update()
     assert transcript.seen[-1] == (when, "sent", "delta", "")
     assert transcript.rest == b""
-    assert transcript.moved_to is None

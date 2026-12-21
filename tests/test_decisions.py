@@ -5,7 +5,7 @@ import json
 import pytest
 from claude_agent_sdk import project_key_for_directory
 
-from claude_voice import decisions, transcripts
+from claude_voice import config, decisions, transcripts
 from claude_voice.store import Store
 
 SHA = "ece3fd40" + "a" * 32
@@ -108,6 +108,12 @@ def test_the_voice_footer_is_not_part_of_the_owners_words():
     assert "quote" in verdict(
         voice("yes, merge it"), decision=line(quote=f"yes, merge it\n\n{transcripts.READ_BY_VOICE}")
     )
+
+
+def test_the_footer_the_check_strips_is_the_one_the_courier_adds():
+    """One string, kept where both can read it without the Agent SDK, so the two never drift."""
+    assert decisions.READ_BY_VOICE is transcripts.READ_BY_VOICE is config.READ_BY_VOICE
+    assert not hasattr(decisions, "FOOTER")
 
 
 def test_a_voice_yes_comes_only_from_the_bridges_own_courier():
@@ -289,7 +295,7 @@ def state(tmp_path):
 
 
 def write_lines(path, rows):
-    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8", newline="")
 
 
 @pytest.fixture
@@ -310,7 +316,7 @@ def test_the_command_accepts_a_recorded_yes_and_logs_the_check(state, projects, 
     write_lines(state / "decisions.jsonl", [line()])
     assert run(state, projects) == 0
     assert "accepted" in capsys.readouterr().out
-    logged = [json.loads(r) for r in (state / "decision-checks.jsonl").read_text().splitlines()]
+    logged = [json.loads(r) for r in (state / "decision-checks.jsonl").read_text(encoding="utf-8").splitlines()]
     assert logged[-1]["uuid"] == "u-yes" and logged[-1]["result"] == "accepted"
     assert logged[-1]["origin"] == "owner" and logged[-1]["quote_found"] and logged[-1]["sha_matched"]
 
@@ -318,7 +324,7 @@ def test_the_command_accepts_a_recorded_yes_and_logs_the_check(state, projects, 
 def test_the_command_accepts_a_yes_the_courier_carried(state, projects, capsys):
     write_lines(state / "decisions.jsonl", [line(uuid="u-said")])
     assert run(state, projects, uuid="u-said") == 0
-    logged = [json.loads(r) for r in (state / "decision-checks.jsonl").read_text().splitlines()]
+    logged = [json.loads(r) for r in (state / "decision-checks.jsonl").read_text(encoding="utf-8").splitlines()]
     assert logged[-1]["origin"] == "voice" and logged[-1]["quote_found"]
 
 

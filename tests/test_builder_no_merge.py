@@ -12,7 +12,7 @@ import logging
 
 import pytest
 
-from claude_voice import guard, roles
+from claude_voice import guard, hook_entry, roles
 
 UPSTREAM = "owner/name"
 
@@ -296,7 +296,8 @@ def test_a_role_denied_merges_gets_the_guard_with_only_its_merge_check_when_it_h
     role, mode
 ):
     command = hook_command(roles.guard_settings(role))
-    assert "-I -m claude_voice.guard" in command and "--merges" not in command
+    # Read as the shell splits it: a Windows path is written in quotes.
+    assert hook_entry.start_kind(command) == "guard" and "--merges" not in command
     assert (mode in command) if mode else "--push-mode" not in command
 
 
@@ -323,7 +324,7 @@ def test_a_role_denied_merges_carries_the_text_denies_of_a_merge(value):
 
 def test_a_role_with_no_upstream_is_denied_merges_on_the_bridges_own(tmp_path, monkeypatch):
     built_in = tmp_path / "roles.toml"
-    built_in.write_text('[roles.b]\ntitle = "b"\nupstream = ""\n', encoding="utf-8")
+    built_in.write_text('[roles.b]\ntitle = "b"\nupstream = ""\n', encoding="utf-8", newline="")
     monkeypatch.setattr(roles, "BUILT_IN", built_in)
     found = roles.load(None)
     assert found["b"]["upstream"] in roles.BATCHED and roles.denies_merges(found["b"])
@@ -331,7 +332,7 @@ def test_a_role_with_no_upstream_is_denied_merges_on_the_bridges_own(tmp_path, m
 
 def test_deny_merges_is_honoured_from_either_roles_file(tmp_path, monkeypatch):
     built_in = tmp_path / "roles.toml"
-    built_in.write_text(f'[roles.b]\nupstream = "{ELSEWHERE}"\ndeny_merges = true\n', encoding="utf-8")
+    built_in.write_text(f'[roles.b]\nupstream = "{ELSEWHERE}"\ndeny_merges = true\n', encoding="utf-8", newline="")
     monkeypatch.setattr(roles, "BUILT_IN", built_in)
     found = roles.load(None)
     assert found["b"]["deny_merges"] is True and roles.denies_merges(found["b"])
@@ -339,9 +340,9 @@ def test_deny_merges_is_honoured_from_either_roles_file(tmp_path, monkeypatch):
 
 def test_merges_is_honoured_only_from_the_owners_own_roles_file(tmp_path, monkeypatch, caplog):
     built_in = tmp_path / "roles.toml"
-    built_in.write_text('[roles.b]\nmerges = true\n[roles.m]\ntitle = "m"\n', encoding="utf-8")
+    built_in.write_text('[roles.b]\nmerges = true\n[roles.m]\ntitle = "m"\n', encoding="utf-8", newline="")
     owners = tmp_path / "own.toml"
-    owners.write_text("[roles.m]\nmerges = true\n", encoding="utf-8")
+    owners.write_text("[roles.m]\nmerges = true\n", encoding="utf-8", newline="")
     monkeypatch.setattr(roles, "BUILT_IN", built_in)
     with caplog.at_level(logging.WARNING):
         found = roles.load(owners)
@@ -353,11 +354,14 @@ def test_the_merge_denies_are_kept_beside_the_files_own_denies(tmp_path, monkeyp
     folder = tmp_path / "roles"
     folder.mkdir()
     own = folder / "b.json"
-    own.write_text(json.dumps({"permissions": {"deny": ["Bash(rm *)"], "allow": ["Read"]}}), encoding="utf-8")
+    own.write_text(
+        json.dumps({"permissions": {"deny": ["Bash(rm *)"], "allow": ["Read"]}}), encoding="utf-8", newline=""
+    )
     monkeypatch.setattr(roles, "SETTINGS_DIR", folder)
     import hashlib
 
     role = {"upstream": BATCHED, "settings": str(own), "settings_sha256": hashlib.sha256(own.read_bytes()).hexdigest()}
     merged = json.loads(roles.settings_for(role))
-    assert merged["permissions"]["deny"] == ["Bash(rm *)", *roles.MERGE_DENIES]
+    own_and_merges = ["Bash(rm *)", *roles.MERGE_DENIES]
+    assert merged["permissions"]["deny"][: len(own_and_merges)] == own_and_merges  # the packs' denies follow
     assert merged["permissions"]["allow"] == ["Read"]

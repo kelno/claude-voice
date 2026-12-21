@@ -1,11 +1,15 @@
 """The doctor: which dependencies are missing for full use of the bridge, and how to fix each."""
 
 import json
+import os
+import shlex
 import sys
+from pathlib import Path
 
 import pytest
+from homes import point_home
 
-from claude_voice import doctor
+from claude_voice import doctor, permissions
 
 
 class Host:
@@ -44,12 +48,19 @@ SERVE = json.dumps(
 
 
 def healthy(tmp_path):
-    clone = tmp_path / "claude-voice"
+    clone = Path(os.path.realpath(tmp_path)) / "claude-voice"  # a real folder, wherever tmp lies
     (clone / ".git").mkdir(parents=True)
+    # the clone's session hook starts the bridge's own start file, here in a plain checkout
+    start = shlex.quote(str(clone / "src" / "claude_voice" / "hook_entry.py"))
+    hook = {"type": "command", "command": f"python3 -I {start} session --repos o/r"}
+    (clone / ".claude").mkdir()
+    (clone / permissions.SETTINGS).write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}), encoding="utf-8"
+    )
     state = tmp_path / "state"
     state.mkdir()
     (state / "statusline").mkdir()
-    (state / "statusline" / "s1.json").write_text("{}")
+    (state / "statusline" / "s1.json").write_text("{}", encoding="utf-8")
     host = Host(
         answers={
             ("gh", "auth", "status"): (0, ""),
@@ -72,6 +83,37 @@ def test_a_complete_computer_passes_every_check(tmp_path):
     assert [c["id"] for c in report["checks"] if not c["ok"]] == []
     for c in report["checks"]:
         assert set(c) >= {"id", "title", "ok", "required", "affects", "detail", "fix", "fix_url"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a folder link needs extra rights on Windows")
+def test_a_start_file_the_settings_name_under_a_link_fails_its_check(tmp_path):
+    host, clone, state = healthy(tmp_path)
+    (clone.parent / "link").symlink_to(clone, target_is_directory=True)
+    settings = clone / permissions.SETTINGS
+    real = str(clone / "src")
+    linked = settings.read_text(encoding="utf-8").replace(real, str(clone.parent / "link" / "src"))
+    settings.write_text(linked, encoding="utf-8")
+    found = by_id(doctor.examine(host, {"folder": str(clone)}, state_dir=state, port=8811))["start_file_place"]
+    assert found["ok"] is False and f"symlink at {clone.parent / 'link'}" in found["detail"]
+
+
+def test_what_is_left_of_the_retired_approver_is_named_for_the_owner(tmp_path):
+    host, clone, state = healthy(tmp_path)
+    (state / "approver").mkdir()
+    left = by_id(doctor.examine(host, {"folder": str(clone)}, state_dir=state, roles=["approver", "builder"]))
+    found = left["approver_left"]
+    assert not found["ok"] and not found["required"]
+    assert str(state / "approver") in found["detail"] and "[roles.approver]" in found["detail"]
+    assert "role:approver" in found["fix"]
+
+
+def test_a_running_builder_the_bridge_did_not_start_as_its_role_is_named_for_the_owner():
+    running = [("s5", "Builder B5"), ("s6", "Builder B6"), ("s6b", "Builder B6")]
+    found = doctor.unrecorded_builders(running, launched={"s5"})
+    assert not found["ok"] and not found["required"]
+    assert found["detail"] == "builder role Builder B6 runs with no role record"
+    assert "start_role" in found["fix"]
+    assert doctor.unrecorded_builders(running[:1], launched={"s5"})["ok"]
 
 
 def test_every_missing_piece_says_what_is_lost_and_how_to_fix_it(tmp_path):
@@ -128,9 +170,9 @@ def test_tools_in_the_users_own_folders_are_found_when_the_service_path_leaves_t
     home = tmp_path / "home"
     (home / ".local" / "bin").mkdir(parents=True)
     tool = home / ".local" / "bin" / "uv"
-    tool.write_text("#!/bin/sh\necho uv 1.0\n")
+    tool.write_text("#!/bin/sh\necho uv 1.0\n", encoding="utf-8")
     tool.chmod(0o755)
-    monkeypatch.setenv("HOME", str(home))
+    point_home(monkeypatch, home)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")  # as a systemd user service gets it
     if os.name == "nt":
         pytest.skip("Windows finds tools by extension; the user folders are a Unix habit")

@@ -19,7 +19,7 @@ def git(folder, *args):
 
 
 def commit(folder, name, text="x"):
-    (folder / name).write_text(text)
+    (folder / name).write_text(text, encoding="utf-8", newline="")
     git(folder, "add", name)
     git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"Add {name}")
 
@@ -44,13 +44,21 @@ def test_the_branch_commit_and_uncommitted_changes_are_read(repos):
     _, clone = repos
     git(clone, "switch", "-q", "-c", "feat/x")
     commit(clone, "b")
-    (clone / "loose").write_text("y")
+    (clone / "loose").write_text("y", encoding="utf-8", newline="")
     out = gitstatus.read(clone)
     assert out["branch"] == "feat/x" and out["commit"]["subject"] == "Add b" and len(out["commit"]["hash"]) >= 7
-    assert out["dirty"] is True and out["changed_files"] == 1
+    assert out["dirty"] is True and out["changed_files"] == 1 and out["changed_paths"] == ["loose"]
     assert out["tracking"] is None  # never pushed
     assert out["main"] == {"name": "origin/main", "ahead": 1, "behind": 0}
     assert out["parent"] is None
+
+
+def test_only_the_first_few_changed_files_are_named_and_all_are_counted(repos):
+    _, clone = repos
+    for n in range(gitstatus.NAMED + 2):
+        (clone / f"loose{n}").write_text("y", encoding="utf-8", newline="")
+    out = gitstatus.read(clone)
+    assert len(out["changed_paths"]) == gitstatus.NAMED and out["changed_files"] == gitstatus.NAMED + 2
 
 
 def test_ahead_and_behind_are_counted_against_the_tracked_branch_and_main(repos):
@@ -82,8 +90,10 @@ async def test_every_session_in_the_list_carries_its_folders_git_status(repos, t
     _, clone = repos
     live = tmp_path / "live"
     live.mkdir()
-    (live / "x.json").write_text(
-        json.dumps({"pid": os.getpid(), "sessionId": "s1", "cwd": str(clone), "name": "clone-ab", "status": "idle"})
+    (live / f"{os.getpid()}.json").write_text(
+        json.dumps({"pid": os.getpid(), "sessionId": "s1", "cwd": str(clone), "name": "clone-ab", "status": "idle"}),
+        encoding="utf-8",
+        newline="",
     )
     m = SessionManager(Store(tmp_path / "b.db"), project_root=tmp_path, client_factory=FakeClaude())
     server = build_server(m, conversations=lambda **k: [], live_dir=live, projects_dir=tmp_path / "projects")

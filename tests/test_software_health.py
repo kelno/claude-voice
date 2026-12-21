@@ -46,7 +46,7 @@ def repo_with_history(path, *versions):
     git(path, "config", "user.email", "t@example.com")
     git(path, "config", "user.name", "T")
     for version in versions:
-        (path / "quality.json").write_text(json.dumps(version))
+        (path / "quality.json").write_text(json.dumps(version), encoding="utf-8", newline="")
         git(path, "add", "quality.json")
         git(path, "commit", "-q", "-m", "chore: Record the levels")
     return path
@@ -236,7 +236,7 @@ def fake_gh(levels_by_run, calls):
                 return None
             folder = pathlib.Path(args[args.index("--dir") + 1])
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "levels.json").write_text(json.dumps(levels))
+            (folder / "levels.json").write_text(json.dumps(levels), encoding="utf-8", newline="")
             return ""
         raise AssertionError(args)
 
@@ -274,7 +274,7 @@ def test_levels_are_read_from_the_branch_the_plugin_follows(tmp_path):
 
 
 def exemptions(repo, text):
-    (repo / "quality.toml").write_text(text)
+    (repo / "quality.toml").write_text(text, encoding="utf-8", newline="")
     return repo
 
 
@@ -548,7 +548,7 @@ def fake_reports(reports_by_run, calls):
                 return None
             folder = pathlib.Path(args[args.index("--dir") + 1])
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "mutations.json").write_text(json.dumps(report))
+            (folder / "mutations.json").write_text(json.dumps(report), encoding="utf-8", newline="")
             return ""
         raise AssertionError(args)
 
@@ -567,7 +567,30 @@ def test_a_mutation_report_is_downloaded_once_and_then_read_from_disk(tmp_path):
     first = software.kept_mutations("o/r", tmp_path / "cache", run=fake_reports(runs, calls))
     calls.clear()
     again = software.kept_mutations("o/r", tmp_path / "cache", run=fake_reports(runs, calls))
-    assert again == first and calls == [["run", "list"]]
+    # one list of the weekly runs and one of the push runs, and no download
+    assert again == first and calls == [["run", "list"], ["run", "list"]]
+
+
+def test_the_mutation_report_is_read_from_mains_weekly_run_first(tmp_path):
+    """claude-voice keeps its whole report with its weekly run (batch-only-checks §9); a plugin with each push."""
+    weekly, pushes = {200: REPORT}, {300: {**REPORT, "killed": 1}}
+    asked = []
+
+    def run(args):
+        asked.append(args)
+        if args[:2] == ["run", "list"]:
+            found = weekly if args[args.index("--workflow") + 1] == "mutation-weekly" else pushes
+            return json.dumps([{"databaseId": i} for i in found])
+        return fake_reports({**weekly, **pushes}, [])(args)
+
+    got = software.kept_mutations("o/r", tmp_path / "cache", run=run)
+    assert got["run"] == 200  # the weekly whole table, though a push run is newer
+    listed = next(a for a in asked if a[:2] == ["run", "list"] and "mutation-weekly" in a)
+    assert "--event" not in listed  # its schedule and a run by hand both count
+    assert listed[listed.index("--branch") + 1] == "main"
+    # a repository with no weekly run still shows its push run's report
+    weekly.clear()
+    assert software.kept_mutations("o/r", tmp_path / "cache2", run=run)["run"] == 300
 
 
 def test_a_repository_that_keeps_no_mutation_report_shows_none(tmp_path):

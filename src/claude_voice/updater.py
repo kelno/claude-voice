@@ -15,6 +15,9 @@ The rules, in order:
 - all the test run printed, or printed before its time ran out, is kept in update-test.log
   beside the log, readable by the owner only, and the log's own test step names the tests
   that failed;
+- the test run may use three times the CPU of the largest of the newest five good runs, and
+  never under 540 s; only a run that passed, unstopped, in an update that ended updated is
+  recorded, in the bridge's own state, and the kept test run names the cap and its source;
 - if the new version does not come back healthy, the old one is put back,
   installed and started again.
 
@@ -27,12 +30,15 @@ Run: python -m claude_voice.updater --repo <clone> --log <file> [--port 8811] [-
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -41,7 +47,7 @@ from typing import Any
 
 import psutil
 
-from . import cpu_watch, procs, restarts, safe_git, safefile
+from . import cpu_watch, procs, redact, restarts, safe_git, safefile
 from .config import STATE_DIR
 
 LOG = Path("~/.local/state/claude-voice/update.json")
@@ -66,16 +72,14 @@ def _now() -> str:
 # updater's own git commands read GitHub's ssh addresses over HTTPS: a public repository needs
 # no key at all. Only these commands; the owner's remotes and terminals keep using ssh.
 OVER_HTTPS = ("-c", "url.https://github.com/.insteadOf=git@github.com:")
-#: Every other way of reaching a remote is switched off, so no remote the clone's own settings
-#: name can make the updater start a program (ssh, or a remote helper). A local clone stays allowed.
-HTTPS_ONLY = ("-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.file.allow=always")
+# Every other way of reaching a remote is switched off for each fetch in safe_git.REMOTES.
 
 
 def _git(repo: Path, *args: str) -> tuple[bool, str]:
     git = procs.find("git") or "git"
     try:
         # RULE: the updater reaches github over https not the owners ssh key
-        leading = (*OVER_HTTPS, *HTTPS_ONLY, "-C", str(repo))
+        leading = (*OVER_HTTPS, "-C", str(repo))
         out = safe_git.run(*leading, *args, git=git, capture_output=True, text=True, timeout=120, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
@@ -91,7 +95,7 @@ class Log:
     def write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.body))
+        tmp.write_text(json.dumps(self.body), encoding="utf-8", newline="")
         tmp.replace(self.path)
 
     def step(self, step: str, ok: bool, detail: str, keep: int = 400) -> None:
@@ -124,7 +128,15 @@ def _clock(at: object) -> str:
 
 def _one_line(detail: str) -> str:
     """The first line of a step's detail that says something, short enough to read out."""
-    return next((line.strip() for line in detail.splitlines() if line.strip()), "")[:200]
+    return _spoken(next((line.strip() for line in detail.splitlines() if line.strip()), ""))
+
+
+def _spoken(text: str) -> str:
+    """Words from git, uv or the service manager as they may be said: secrets hidden, no
+    control characters, at most 200 characters."""
+    # RULE: a failed step's words are said with secrets hidden and control characters gone
+    clean = "".join(" " if unicodedata.category(ch).startswith("C") else ch for ch in redact.mask(text))
+    return redact.hide(" ".join(clean.split()), 200)
 
 
 def status(body: dict[str, Any] | None, running: bool) -> dict[str, Any]:
@@ -135,6 +147,8 @@ def status(body: dict[str, Any] | None, running: bool) -> dict[str, Any]:
     at, last = _clock(body.get("started_at")), (steps[-1]["step"] if steps else "first")
     keep = ("started_at", "finished_at", "from", "to", "detail")
     out: dict[str, Any] = {key: body[key] for key in keep if body.get(key)} | {"step": last}
+    if out.get("detail"):
+        out["detail"] = _spoken(str(out["detail"]))
     if running:
         return out | {"state": "running", "say": f"An update has run since {at}; it is at the {last} step."}
     # RULE: an update whose process died is said to have stopped without finishing
@@ -173,10 +187,226 @@ def read(path: Path = LOG) -> dict[str, Any] | None:
 def running(path: Path = LOG) -> bool:
     """Whether an update is under way: its log says so and its process is alive."""
     try:
-        body = json.loads(path.expanduser().read_text())
+        body = json.loads(path.expanduser().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return bool(body.get("running")) and procs.alive(int(body.get("pid") or 0))
+
+
+#: The modes git gives a plain file; a link (120000) or a folder (040000) cannot be loaded.
+PLAIN = ("100644", "100755")
+#: The package the hooks' own imports name.
+PACKAGE = "claude_voice"
+#: Calls that load a bridge module by its dotted name.
+BY_NAME = frozenset({"import_module", "__import__"})
+
+
+def hook_files(read: Callable[[str], str | None], present: set[str], start: str) -> list[str]:
+    """Every bridge module the start file loads, followed all the way down through the code that
+    `read` gives for each, so a file a hook starts to load is checked with no list kept by hand.
+    The package's own start is always counted. A name a from-import takes is a module only when
+    `present` holds it; every other load is counted whether or not its file is there."""
+    seen: list[str] = []
+    todo = ["__init__", start]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.append(name)
+            # RULE: an update checks a file a hook starts to load in the new version
+            todo += _named_loads(read(name) or "", present)
+    return seen
+
+
+def _named_loads(text: str, present: set[str]) -> list[str]:
+    """The bridge modules one file's code names as loads: its imports of the package, a module
+    named in writing to an importer, and a file named beside it."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    return [name for node in ast.walk(tree) for name in _loaded(node, present)]
+
+
+def _loaded(node: ast.AST, present: set[str]) -> list[str]:
+    if isinstance(node, ast.ImportFrom):
+        return _from_loads(node, present)
+    if isinstance(node, ast.Import):
+        return [a.name.removeprefix(f"{PACKAGE}.") for a in node.names if a.name.startswith(f"{PACKAGE}.")]
+    if isinstance(node, ast.Call):
+        return _call_loads(node)
+    return []
+
+
+def _from_loads(node: ast.ImportFrom, present: set[str]) -> list[str]:
+    """The bridge modules one from-import loads: its module, or the names it takes that are modules."""
+    module = node.module or ""
+    in_package = node.level == 1 or (node.level == 0 and module.split(".")[0] == PACKAGE)
+    base = module if node.level else module.removeprefix(PACKAGE).lstrip(".")
+    if not in_package:
+        return []
+    return [base] if base else [a.name for a in node.names if a.name in present]
+
+
+def _call_loads(node: ast.Call) -> list[str]:
+    """The bridge module one call names in writing: to an importer, as a file beside it, or by stem."""
+    if not (node.args and isinstance(node.args[0], ast.Constant)):
+        return []
+    called, word = getattr(node.func, "attr", getattr(node.func, "id", "")), str(node.args[0].value)
+    if called in BY_NAME and word.startswith(f"{PACKAGE}."):
+        return [word.removeprefix(f"{PACKAGE}.")]
+    if called == "with_name" and word.endswith(".py"):
+        return [word.removesuffix(".py")]
+    return [word] if called == "_beside" else []
+
+
+def _not_plain(repo: Path, target: str, start: str) -> list[str]:
+    """Which of the start file and the files it loads, all the way down in the new version's own
+    code, are no plain file in `target`. A path the new version lacks counts too."""
+    folder, _, start_name = start.rpartition("/")
+    prefix = f"{folder}/" if folder else ""
+    ok, out = _git(repo, "ls-tree", target, "--", prefix or ".")
+    modes = {}  # each line is "<mode> <type> <object>\t<path>"
+    for line in out.splitlines() if ok else ():
+        meta, _, path = line.partition("\t")
+        modes[path] = meta.split(" ", 1)[0]
+
+    stem = start_name.removesuffix(".py")
+    paths = {stem: start}
+
+    def path_of(name: str) -> str:
+        return paths.get(name) or f"{prefix}{name.replace('.', '/')}.py"
+
+    def read(name: str) -> str | None:
+        path = path_of(name)
+        if modes.get(path) not in PLAIN:
+            return None  # a link or a folder is reported, never read
+        shown, text = _git(repo, "show", f"{target}:{path}")
+        return text if shown else None
+
+    present = {path.removeprefix(prefix).removesuffix(".py") for path in modes if path.endswith(".py")}
+    wanted = [path_of(name) for name in hook_files(read, present, stem)]
+    return [path for path in wanted if modes.get(path) not in PLAIN]
+
+
+#: Names that mark a command as the bridge's own: its package, its console script, its hook files.
+OWN_HOOK_FILES = ("hook_entry.py", "session_hook.py")
+OWN_NAMES = ("claude_voice", "claude-voice", *OWN_HOOK_FILES)
+
+
+def _hook_commands(settings: dict[str, Any]) -> list[str]:
+    """Every command these settings run before a tool."""
+    entries = (settings.get("hooks") or {}).get("PreToolUse") or []
+    return [str(hook.get("command", "")) for entry in entries for hook in entry.get("hooks") or []]
+
+
+#: $HOME and ${HOME}, the one variable the update reads as the hook will: the owner's home.
+HOME_VARIABLE = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
+
+
+def _reaches(part: str, repo: Path) -> bool:
+    """Whether a piece that looks like a path lands inside this checkout, once ~, $HOME and any
+    link on the way are followed; a relative path is read from the checkout, where sessions run.
+    Another variable or a backtick holds what the hook's own run gives it, which the update
+    cannot know; Claude Code even points CLAUDE_PROJECT_DIR at this checkout. Such a path counts
+    as ours, so the update stops rather than go ahead on a guess."""
+    if "/" not in part:
+        return False
+    part = HOME_VARIABLE.sub(lambda _: os.path.expanduser("~"), part)
+    # RULE: a path behind any variable but home is the bridge's own
+    if "$" in part or "`" in part:
+        return True
+    place = os.path.realpath(Path(repo, os.path.expanduser(part)))
+    return Path(place).is_relative_to(os.path.realpath(repo))
+
+
+def _is_own_hook(command: str, repo: Path) -> bool:
+    """Whether a command is the bridge's own by any spelling: it names the bridge, or one of its
+    paths reaches this checkout. Only a command with neither is another tool's hook."""
+    from . import hook_entry
+
+    words = hook_entry._words(command) or command.split()
+    # RULE: a path in a list or after an equals sign is read on its own
+    parts = [part for word in words for part in re.split("[=:]", word)]
+    return any(name in command for name in OWN_NAMES) or any(_reaches(part, repo) for part in parts)
+
+
+def _slot_trouble(settings: dict[str, Any], written: str | None, repo: Path) -> tuple[str, str] | None:
+    """Why the session slot holds no hook whose start file the update can check, with the fix
+    `permissions --check` gives; None when it holds the bridge's own new form, or nothing of ours at all."""
+    from . import cli, hook_entry, permissions
+
+    if hook_entry.session_hook_form(written or "") == "old":
+        return "old-form", cli.OLD_HOOK
+    if kind := permissions.misplaced_hook(settings):
+        return "misplaced", cli.MISPLACED.format(kind=hook_entry.HOOKS[kind])
+    ours = [] if written else [command for command in _hook_commands(settings) if _is_own_hook(command, repo)]
+    # RULE: an update whose settings name no session hook goes ahead
+    if not ours:
+        return None
+    return "unknown", f"the session hook {ours[0]!r} is not the shape the bridge writes. {cli.REWRITE}"
+
+
+def start_file_place(repo: Path, target: str) -> tuple[str, str] | None:
+    """Which check the start file this clone's session hook names fails, and why; None when all
+    pass. It runs before the merge, so an update that would leave both hooks refusing every
+    command stops while nothing has changed. The place is judged by the code still in place."""
+    from . import cli, hook_entry, permissions
+
+    try:
+        settings = permissions._read(repo / permissions.SETTINGS)
+    except permissions.PermissionsError as exc:
+        # Unreadable settings leave the start file the sessions run unknown; going ahead is a guess.
+        # RULE: an update stops before the merge when the settings cannot be read
+        return "settings", f"{repo / permissions.SETTINGS} cannot be read ({exc}), so the start file is unknown"
+    written = permissions.written_hook(settings)
+    if trouble := _slot_trouble(settings, written, repo):
+        return trouble
+    if not written:
+        return None  # these settings name no session hook, so the merge cannot break one
+    start = hook_entry.start_path(written, "session")
+    # The bridge's own hook is there; going ahead without its start file would be a guess.
+    # RULE: an update stops before the merge when it finds no start file its session hook names
+    if not start:
+        return "unknown", f"no start file can be read from the session hook {written!r}. {cli.REWRITE}"
+    why = hook_entry.unsafe_place(start)
+    # RULE: an update stops before the merge when the start file lies in a bad place
+    if why:
+        return "place", f"{why}; fix: {hook_entry.place_fix(why)}"
+    try:
+        inside = Path(start).relative_to(os.path.realpath(repo)).as_posix()
+    except ValueError:
+        inside = ""  # the update can vouch only for a start file inside the clone it changes
+    # RULE: an update stops before the merge when the start file lies outside this checkout
+    if not inside:
+        return "outside", f"the start file {start} lies outside this checkout; fix: {hook_entry.WRITTEN_FIX}"
+    ok, _ = _git(repo, "rev-parse", "--verify", "--quiet", f"{target}:{inside}")
+    # RULE: an update stops before the merge when the new version has no start file there
+    if not ok:
+        return "presence", f"the new version has no {inside}, which the session hook starts"
+    bad = _not_plain(repo, target, inside)
+    # RULE: an update stops before the merge when a hook file in the new version is not a plain file
+    if bad:
+        return "mode", f"in the new version {', '.join(bad)} is not a plain file the hooks can load"
+    return None
+
+
+def _merge(repo: Path, log: Log, place: Callable[[Path, str], tuple[str, str] | None]) -> dict[str, Any] | None:
+    """Merge the project's branch once the start file's checks pass; how the update ended when
+    a check or the merge stops it, and None when the merge went ahead."""
+    _, target = _git(repo, "rev-parse", "@{upstream}")
+    failed = place(repo, target)
+    if failed:
+        check, why = failed
+        log.step("start file", False, f"the {check} check failed: {why}")
+        return log.finish("stopped", f"The update changed nothing: the start file's {check} check failed ({why}).")
+    log.step("start file", True, "the session hook's start file is in a real place in the new version")
+    # The sha the checks read, never @{upstream} again: a fetch in between would land unchecked.
+    # RULE: an update merges exactly the commit it checked
+    ok, out = _git(repo, "merge", "--ff-only", target)
+    if not ok:
+        log.step("pull", False, out)
+        return log.finish("stopped", "The local branch has moved apart from the project's; update it by hand.")
+    return None
 
 
 def run(
@@ -188,6 +418,8 @@ def run(
     healthy: Callable[[], bool],
     note: Callable[[str, str, str], object] = lambda reason, frm, to: None,
     rules: Callable[[str], str] = lambda sha: "",
+    kept: Callable[[], None] = lambda: None,
+    place: Callable[[Path, str], tuple[str, str] | None] = start_file_place,
 ) -> dict[str, Any]:
     """Update the clone, and say why before each restart through `note(reason, from, to)`."""
     log = Log(log_path)
@@ -210,10 +442,9 @@ def run(
         log.step("done", True, "already up to date")
         return log.finish("up_to_date", "Already the latest version.")
 
-    ok, out = _git(repo, "merge", "--ff-only", "@{upstream}")
-    if not ok:
-        log.step("pull", False, out)
-        return log.finish("stopped", "The local branch has moved apart from the project's; update it by hand.")
+    stopped = _merge(repo, log, place)
+    if stopped:
+        return stopped
     _, after = _git(repo, "rev-parse", "HEAD")
     log.body["to"] = after
     log.step("pull", True, f"{before[:7]} → {after[:7]}")
@@ -250,6 +481,8 @@ def run(
     log.step("verify", True, "the bridge answers")
     # RULE: an update brings the shipped rules to the repositories once the bridge answers
     log.step("rules", True, rules(after))
+    # RULE: only the test run of an update that ends updated is recorded
+    kept()
     log.step("done", True, f"now on {after[:7]}")
     return log.finish("updated", f"Updated to {after[:7]}.")
 
@@ -287,25 +520,84 @@ def failure_summary(output: str) -> str:
     return "\n".join([*failures[:NAMED], *more, summary[:200]]).strip()
 
 
-#: CPU seconds the update's test run may use: three times the suite's own budget, so only a spin reaches it.
+#: The least CPU seconds the update's test run may use: three times the suite's old budget, so only
+#: a spin reaches it. A record of recent good runs can raise the cap, never lower it.
 TESTS_CPU_CAP = 540.0
+#: The bridge's own record of the CPU seconds recent good test runs used. Only the updater writes
+#: it, and sessions are refused it, since it sets the next run's cap.
+TEST_RUNS = STATE_DIR / "update-test-runs.json"
+KEPT_RUNS = 5
 
 
-def run_tests(repo: Path, keep: Path) -> tuple[bool, str]:
+def _children_cpu() -> float:
+    """CPU seconds used so far by the child processes this one has waited for."""
+    times = os.times()
+    return times.children_user + times.children_system
+
+
+def _good(n: object) -> bool:
+    return isinstance(n, int | float) and not isinstance(n, bool) and math.isfinite(n) and n > 0
+
+
+class TestRuns:
+    """The CPU seconds of the newest good test runs, and the cap they give the next one."""
+
+    __test__ = False  # not a test class, whatever its name
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.ran: float | None = None  # this update's run, recorded only once the update is done
+
+    def seconds(self) -> list[float]:
+        try:
+            body = json.loads(self.path.expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        # RULE: a recorded run that is not a finite number above 0 is dropped
+        good = [float(n) for n in body if _good(n)] if isinstance(body, list) else []
+        return good[-KEPT_RUNS:]
+
+    def cap(self) -> tuple[float, str]:
+        """The next run's cap, and a line saying where it came from."""
+        runs = self.seconds()
+        if not runs:
+            return TESTS_CPU_CAP, f"cap {TESTS_CPU_CAP:.0f} s, no record"
+        top = max(runs)
+        # RULE: the test run cap is three times the largest of the newest five good runs and never below 540
+        cap = max(TESTS_CPU_CAP, 3 * top)
+        return cap, f"cap {cap:.0f} s = 3 × {top:.0f} s, from {len(runs)} run{'s' if len(runs) > 1 else ''}"
+
+    def keep(self) -> None:
+        """Record this update's run, once the update is done; only the newest five stay."""
+        if self.ran is not None:
+            # RULE: a sixth recorded run pushes out the oldest
+            runs = [*self.seconds(), self.ran][-KEPT_RUNS:]
+            self.path.expanduser().parent.mkdir(parents=True, exist_ok=True)
+            safefile.replace(self.path.expanduser(), json.dumps(runs) + "\n")
+
+
+def run_tests(repo: Path, keep: Path, runs: TestRuns | None = None) -> tuple[bool, str]:
     """Run the suite, keep all it printed in `keep`, and name the tests that failed."""
     uv = procs.find("uv")
     if not uv:
         return False, "uv is not installed"
     command = [uv, "run", "pytest", "-q", "-p", "no:cacheprovider", "-rfE"]
+    cap, source = runs.cap() if runs else (TESTS_CPU_CAP, f"cap {TESTS_CPU_CAP:.0f} s, no record")
     try:
         # stderr goes in with stdout, so a warning printed last cannot hide the summary.
         # A busy machine only slows the run: it is stopped on CPU, never on the clock.
-        done = cpu_watch.run(command, repo, cap=TESTS_CPU_CAP)
+        before = _children_cpu()
+        done = cpu_watch.run(command, repo, cap=cap)
+        used = _children_cpu() - before
     except (OSError, subprocess.SubprocessError) as exc:
         safefile.replace(keep, str(exc))
         return False, str(exc)
     said = f"{done.output.rstrip()}\n{done.note}\n".lstrip() if done.note else done.output
-    safefile.replace(keep, said)
+    # RULE: the kept test run names its cap and where it came from
+    safefile.replace(keep, f"{source}\n{said}")
+    # RULE: only a test run that passed and was not stopped is recorded
+    if runs is not None and done.code == 0 and not done.note and _good(used):
+        runs.ran = used
     return done.code == 0, failure_summary(said)
 
 
@@ -454,15 +746,17 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--tests", action="store_true", help="run the test suite before restarting")
     args = parser.parse_args()
+    runs = TestRuns(TEST_RUNS)
     outcome = run(
         args.repo,
         Path(args.log).expanduser(),
         install=lambda repo: _uv(repo, "sync", "--locked", "--all-extras"),
-        tests=(lambda repo: run_tests(repo, Path(args.log).expanduser().parent / TEST_LOG)) if args.tests else None,
+        tests=(lambda repo: run_tests(repo, Path(args.log).expanduser().parent / TEST_LOG, runs)) if args.tests else None,
         restart=(lambda: restart_on_windows(args.port)) if sys.platform == "win32" else _restart,
         healthy=_healthy(args.port, health_host(args.host)),
         note=lambda reason, frm, to: restarts.note(STATE_DIR, reason, "update_bridge", frm=frm, to=to),
         rules=lambda sha: shipped_rules(args.repo),
+        kept=runs.keep,
     )
     return 0 if outcome["result"] in ("updated", "up_to_date") else 1
 

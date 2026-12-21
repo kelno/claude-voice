@@ -19,6 +19,8 @@ with Claude Code's hook input on stdin.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import importlib.util
 import json
 import os
 import posixpath
@@ -28,9 +30,18 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 
-from claude_voice import safe_git
+#: Why a file the guard imports failed to load; every shell command is then refused.
+_LOAD_ERROR: BaseException | None = None
+try:
+    from claude_voice import home_repo, safe_git
+    from claude_voice.shell_text import unquoted as _unquoted
+except Exception as failed:  # noqa: BLE001 - the guard still answers, refusing
+    # RULE: a guard whose helpers cannot load refuses every command
+    _LOAD_ERROR = failed
 
 #: Where one command ends and the next begins: the shell's joiners, a new line, a lone `&`, and
 #: the marks of a subshell or a command substitution. They are kept in the split, so the guard
@@ -63,6 +74,17 @@ SHAPE = (
 #: Shells that run a command line given to them with -c.
 SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
 OWN_CLONE = "own-clone"
+#: The mode for a builder: its own branches go to origin with no box, and every other push is
+#: refused (sessions-live-where-they-work v1.4).
+BRANCHES = "branches"
+#: The only options a push may carry in branches mode; git's own options before `push` are refused.
+BRANCH_OPTIONS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose"})
+#: Branches no builder pushes, beside origin's default branch, which is read from the clone.
+KEPT = frozenset({"main", "master"})
+#: The manager's batch branches.
+BATCH = "integration/"
+#: A branch or source as a builder writes one: no glob, range, reflog or other ref syntax.
+BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 #: The mode for a role that brings its own settings and no guard: only branch deletes are judged.
 NO_DELETES = "no-deletes"
 #: Options of a push that delete branches on the remote, without their dashes. Git takes any
@@ -168,24 +190,6 @@ GH_MUTATIONS = re.compile(
 )
 #: Options before git's subcommand that take the next word as their value.
 GIT_VALUES = ("-C", "-c", "--config-env", "--git-dir", "--work-tree")
-#: The shell's own quoting, `$'...'` with escapes and `$"..."`, which bash turns into plain text.
-ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
-ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)", re.DOTALL)
-SIMPLE_ESCAPES = {
-    "a": "\a",
-    "b": "\b",
-    "e": "\x1b",
-    "E": "\x1b",
-    "f": "\f",
-    "n": "\n",
-    "r": "\r",
-    "t": "\t",
-    "v": "\v",
-    "\\": "\\",
-    "'": "'",
-    '"': '"',
-    "?": "?",
-}
 
 
 @dataclass
@@ -204,26 +208,6 @@ Reader = tuple[Callable[[str], "str | None"], Callable[[], str]]
 #: What a git alias runs, by its name and the folder git runs in (None for the session's own), or
 #: None when there is no such alias.
 Alias = Callable[[str, "str | None"], "str | None"]
-
-
-def _escape(match: re.Match[str]) -> str:
-    """The character one escape in `$'...'` stands for."""
-    code = match.group(1)
-    if code[0] in "xuU" and len(code) > 1:
-        number = int(code[1:], 16)
-        return chr(number) if number <= sys.maxunicode else ""
-    if code[0] in "01234567":
-        return chr(int(code, 8) & 0xFF)
-    if code[0] == "c" and len(code) > 1:
-        return chr(ord(code[1]) & 0x1F)
-    # bash keeps the backslash of an escape it does not know, such as `\x` with no digits
-    return SIMPLE_ESCAPES.get(code, "\\" + code)
-
-
-def _unquoted(command: str) -> str:
-    """The command with the shell's own quoting turned into plain quoting, as bash reads it."""
-    plain = ANSI_C.sub(lambda match: shlex.quote(ESCAPE.sub(_escape, match.group(1))), command)
-    return plain.replace('$"', '"')
 
 
 def _without_environment(words: list[str]) -> tuple[list[str], bool]:
@@ -308,6 +292,18 @@ def _gh_write(words: list[str], substitutes: bool = False) -> str | None:
     """What a gh call, given the words after gh, does that only the manager may: None for anything
     else. `substitutes` says the line holds a command substitution, which splitting hides."""
     named = _gh_words(words)
+    found = _gh_command_write(named, words)
+    if found is not None or named[:1] != ["api"] or len(named) < 2:
+        return found
+    # RULE: the path of an api call is read without its host, query or fragment
+    path = re.split(r"[?#]", GH_HOST.sub("", named[1]), maxsplit=1)[0]
+    if path.strip("/").lower() in GH_GRAPHQL:
+        return _graphql_write(words, substitutes)
+    return _api_write(path, words)
+
+
+def _gh_command_write(named: list[str], words: list[str]) -> str | None:
+    """What a gh command other than `gh api` does that only the manager may, or None."""
     # RULE: the flags of gh never hide a merge
     if named[:2] == ["pr", "merge"]:
         return "merges a pull request"
@@ -316,21 +312,25 @@ def _gh_write(words: list[str], substitutes: bool = False) -> str | None:
     # RULE: gh's login is never handed to a role without merges
     if named[:2] == ["auth", "token"] or (named[:2] == ["auth", "status"] and {"-t", "--show-token"} & set(words)):
         return "hands out gh's login, which could make the same calls without gh"
-    if named[:1] != ["api"] or len(named) < 2:
-        return None
-    # RULE: the path of an api call is read without its host, query or fragment
-    path = re.split(r"[?#]", GH_HOST.sub("", named[1]), maxsplit=1)[0]
-    if path.strip("/").lower() in GH_GRAPHQL:
-        # RULE: a graphql query from a file or stdin is refused to a role without merges
-        if any(GH_FROM_FILE.search(w) or w == "--input" or w.startswith("--input=") for w in words):
-            return "sends GitHub's API a query the guard cannot read, from a file or stdin"
-        # RULE: a graphql query in a variable or a substitution is refused
-        if substitutes or any("$" in w for w in words):
-            return (
-                "sends GitHub's API a query the guard cannot read, from a variable or a command"
-                " (write the query, and any value it needs, inline)"
-            )
-        return "merges or sets a status through GitHub's API" if any(GH_MUTATIONS.search(w) for w in words) else None
+    return None
+
+
+def _graphql_write(words: list[str], substitutes: bool) -> str | None:
+    """What a `gh api graphql` call does that only the manager may, or None."""
+    # RULE: a graphql query from a file or stdin is refused to a role without merges
+    if any(GH_FROM_FILE.search(w) or w == "--input" or w.startswith("--input=") for w in words):
+        return "sends GitHub's API a query the guard cannot read, from a file or stdin"
+    # RULE: a graphql query in a variable or a substitution is refused
+    if substitutes or any("$" in w for w in words):
+        return (
+            "sends GitHub's API a query the guard cannot read, from a variable or a command"
+            " (write the query, and any value it needs, inline)"
+        )
+    return "merges or sets a status through GitHub's API" if any(GH_MUTATIONS.search(w) for w in words) else None
+
+
+def _api_write(path: str, words: list[str]) -> str | None:
+    """What a REST `gh api` call to `path` does that only the manager may, or None."""
     writes = _gh_method(words) not in ("GET", "HEAD")
     # RULE: a writing api call to a merge or a status is refused
     if GH_PATH.search(path) and writes:
@@ -391,23 +391,46 @@ def _shape(command: str) -> tuple[bool, str | None]:
     # RULE: a git variable in the hook environment fails the plain shape
     if any(name.startswith("GIT_") and name not in HARMLESS_GIT for name in os.environ):
         return False, None
+    words = _plain_lines(command)
+    if words is None:
+        return False, None
+    after_cd, folder = _cd_folder(words)
+    if not after_cd:
+        return False, None
+    return _plain_push(words, folder)
+
+
+def _plain_lines(command: str) -> list[list[str]] | None:
+    """The words of the command's one or two lines, split at `&&`, or None when a line holds
+    anything unsafe or cannot be read."""
     # The raw command, so a redirection, whose target bash may run as a command, fails the shape.
     text = command.strip(" \t")
     head, joiner, tail = text.partition("&&")
     lines = [head, tail] if joiner else [head]
     # RULE: a second command never rides on a plain push
     if any(UNSAFE.search(line) for line in lines):
-        return False, None
+        return None
     try:
-        words = [shlex.split(line) for line in lines]
+        return [shlex.split(line) for line in lines]
     except ValueError:
-        return False, None
+        return None
+
+
+def _cd_folder(words: list[list[str]]) -> tuple[bool, str | None]:
+    """Whether a first line is a plain `cd <folder>`, and that folder; True and None with no
+    first line."""
     folder = None
-    if joiner:
+    if len(words) == 2:
         if len(words[0]) != 2 or words[0][0] != "cd" or not _literal(words[0][1]):
             return False, None
         # RULE: a push is judged by the remotes of the folder it runs in
         folder = words[0][1]
+    return True, folder
+
+
+def _plain_push(words: list[list[str]], folder: str | None) -> tuple[bool, str | None]:
+    """Whether the last line is `git push <words>` or `git -C <folder> push <words>` in the
+    plain shape, and the folder it runs in."""
     # RULE: a git setting given in the environment on the line fails the plain shape
     rest = words[-1][1:] if words[-1][:1] == ["git"] else []
     if rest[:1] == ["-C"]:
@@ -416,13 +439,18 @@ def _shape(command: str) -> tuple[bool, str | None]:
         folder, rest = _join(folder, rest[1]), rest[2:]
     if rest[:1] != ["push"]:
         return False, None
-    for word in rest[1:]:
+    return (True, folder) if _plain_args(rest[1:]) else (False, None)
+
+
+def _plain_args(args: list[str]) -> bool:
+    """Whether every word after `push` is an allowed option or a plain name."""
+    for word in args:
         # RULE: a push option outside the allowed few fails the plain shape
         if word.startswith("-") and word not in PUSH_OPTIONS and not LEASE.fullmatch(word):
-            return False, None
+            return False
         if word.startswith((":", "+", "~")):
-            return False, None
-    return True, folder
+            return False
+    return True
 
 
 def _segments(command: str) -> list[list[str]]:
@@ -446,9 +474,7 @@ def _pushes(
     starts in."""
     found = []
     segments = _segments(command)
-    # Another command on the line may set up an alias before git runs, so an alias is followed
-    # only on a line with no other command but `cd`.
-    alone = sum(1 for words in segments if words[:1] not in ([], ["cd"])) <= 1
+    alone = _alone(segments)
     for raw in segments:
         words, set_here = _without_environment(raw)
         if len(words) == 2 and words[0] == "cd":
@@ -462,6 +488,12 @@ def _pushes(
             if push is not None:
                 found.append(push)
     return found
+
+
+def _alone(segments: list[list[str]]) -> bool:
+    """Whether a line runs no command but git and `cd`. Another command on the line may set up
+    an alias before git runs, so an alias is followed only on such a line."""
+    return sum(1 for words in segments if words[:1] not in ([], ["cd"])) <= 1
 
 
 def _git_options(rest: list[str], folder: str | None) -> tuple[list[str], str | None, tuple[str, ...]]:
@@ -519,12 +551,19 @@ def _git_push(words: list[str], alias: Alias | None, base: str | None, seen: fro
     return Push([]) if _pushes(line, alias, folder, seen | {name}) else None
 
 
+def _flags(args: list[str]) -> tuple[str, list[str]]:
+    """The letters of a push's short options, run together, and the names of its long ones,
+    each without its value."""
+    flags = [a for a in args if a.startswith("-")]
+    short = "".join(f[1:] for f in flags if not f.startswith("--"))
+    names = [f[2:].split("=", 1)[0] for f in flags if f.startswith("--")]
+    return short, names
+
+
 def _deletes(push: Push) -> bool:
     """Whether a push deletes a branch: by option, by the start of one, by a setting given with
     it, or by a refspec with nothing before its colon."""
-    flags = [a for a in push.args if a.startswith("-")]
-    short = "".join(f[1:] for f in flags if not f.startswith("--"))
-    names = [f[2:].split("=", 1)[0] for f in flags if f.startswith("--")]
+    short, names = _flags(push.args)
     # RULE: any start of a deleting long option deletes
     if any(name and full.startswith(name) for name in names for full in DELETING) or "d" in short:
         return True
@@ -598,6 +637,12 @@ def _fork_only(push: Push, upstream: str, remote_url: Callable[[str], str | None
             "read where it goes. A contribute session pushes to a fork named by a plain GitHub address, "
             "such as git@github.com:<you>/<repo>.git or https://github.com/<you>/<repo>."
         )
+    return _reaches_upstream(urls, upstream)
+
+
+def _reaches_upstream(urls: str, upstream: str) -> str | None:
+    """Why a push to these addresses is refused when one is a repository of the upstream's
+    owner, or None."""
     owner = upstream.partition("/")[0].lower()
     reached = [url for url in urls.splitlines() if _owner_of(url) == owner]
     # RULE: a contribute session never pushes to the upstream repository
@@ -610,6 +655,16 @@ def _fork_only(push: Push, upstream: str, remote_url: Callable[[str], str | None
             f"then `gh pr create --repo {upstream}`. "
             f"For a role that works on the owner's own repository, the owner sets {TURN_ON} in its role entry."
         )
+    return None
+
+
+def _named_elsewhere(push: Push, folder: str | None) -> str | None:
+    """What an own-clone push names besides origin in the session's own folder, or None."""
+    positional = _positional(push.args)
+    if positional and positional[0] != "origin":
+        return f"the target {positional[0]} instead of origin"
+    if folder is not None:
+        return f"another folder, {folder}"
     return None
 
 
@@ -628,12 +683,7 @@ def _own_clone(
             f"but the clone's origin pushes to {origin or 'an address the guard could not read'}. "
             "Check it with `git remote get-url --push origin`.",
         )
-    own = None
-    positional = _positional(push.args)
-    if positional and positional[0] != "origin":
-        own = f"the target {positional[0]} instead of origin"
-    if own is None and folder is not None:
-        own = f"another folder, {folder}"
+    own = _named_elsewhere(push, folder)
     why = (
         f"This push names {own}, so it needs your yes."
         if own
@@ -641,6 +691,96 @@ def _own_clone(
     )
     # RULE: in own-clone mode every push asks the owner
     return ("ask", why)
+
+
+def _kept(git: Callable[..., str | None]) -> frozenset[str] | None:
+    """The branches no builder pushes: main, master and origin's default branch as the clone
+    knows it, or None when the clone does not know that branch."""
+    head = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD") or ""
+    return KEPT | {head.removeprefix("origin/")} if head.startswith("origin/") else None
+
+
+def _destination(spec: str, git: Callable[..., str | None]) -> str | None:
+    """The branch of origin a refspec writes, or None when it may write anything else: a full
+    `<src>:refs/heads/<name>`, or a bare branch of this clone while origin has no push refspec."""
+    src, colon, dst = spec.partition(":")
+    if colon:
+        name = dst.removeprefix("refs/heads/")
+        full = dst.startswith("refs/heads/") and BRANCH_NAME.fullmatch(src) and BRANCH_NAME.fullmatch(name)
+        return name if full else None
+    name = spec.removeprefix("refs/heads/")
+    # RULE: a bare branch is refused while origin has a push refspec of its own
+    if git("config", "--get-all", "remote.origin.push") is not None or not BRANCH_NAME.fullmatch(name):
+        return None
+    branch = git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
+    tag = git("rev-parse", "--verify", "--quiet", f"refs/tags/{name}")
+    return name if branch is not None and tag is None else None
+
+
+def _own_branch_push(
+    command: str, push: Push, upstream: str, remote_url: Callable[[str], str | None], git: Callable[..., str | None]
+) -> str | None:
+    """Why a push in branches mode is refused, or None when it goes with no box."""
+    why = _options_refused(command, push)
+    if why:
+        return why
+    positional = _positional(push.args)
+    if positional[:1] != ["origin"] or len(positional) < 2:
+        return "it does not name origin and a branch"
+    return _origin_refused(remote_url, upstream) or _specs_refused(positional[1:], git)
+
+
+def _options_refused(command: str, push: Push) -> str | None:
+    """Why a branches-mode push carries too much: a git option before `push`, or a push option
+    beyond the few."""
+    # RULE: a push option or git option outside the few is refused
+    if _segments(command)[-1][:2] != ["git", "push"] or any(
+        word.startswith("-") and word not in BRANCH_OPTIONS for word in push.args
+    ):
+        return "it carries an option beyond -u, -q and -v, or a git option before push"
+    return None
+
+
+def _origin_refused(remote_url: Callable[[str], str | None], upstream: str) -> str | None:
+    """Why origin is not the role's own repository, by every address a push to it really uses."""
+    urls = (remote_url("origin") or "").splitlines()
+    # RULE: a clone whose origin is not the role's repository pushes nothing
+    if not urls or not all(same_repository(url, upstream) for url in urls):
+        return f"origin does not push only to {upstream}"
+    return None
+
+
+def _specs_refused(specs: list[str], git: Callable[..., str | None]) -> str | None:
+    """Why a refspec of a branches-mode push may write a ref no builder writes, or None."""
+    kept = _kept(git)
+    if kept is None:
+        return "the clone does not know origin's default branch; run `git remote set-head origin --auto`"
+    for spec in specs:
+        name = _destination(spec, git)
+        # RULE: only a branch of this clone reaches a branch of origin
+        if name is None:
+            return f"{spec} is not a branch of this clone, or `<src>:refs/heads/<name>` in full"
+        # RULE: main master and batch branches are never pushed
+        if name in kept or name.startswith(BATCH):
+            return f"{name} is not a builder's branch"
+    return None
+
+
+def _in_branches(
+    command: str,
+    push: Push,
+    plain: bool,
+    reader: Reader | None,
+    git: Callable[..., str | None] | None,
+    upstream: str,
+) -> tuple[str, str] | None:
+    """A push in branches mode: None for a builder's own branch, and otherwise a refusal."""
+    if not plain or reader is None or git is None:
+        why: str | None = f"it is not a lone push the guard can read, such as {SHAPE}"
+    else:
+        why = _own_branch_push(command, push, upstream, reader[0], git)
+    # RULE: any other push is refused not asked
+    return ("deny", f"This push is refused: {why}. A builder pushes `git push -u origin <branch>`.") if why else None
 
 
 def decide(
@@ -655,8 +795,10 @@ def decide(
     deletes_set_up: Callable[[str | None, str | None], bool] | None = None,
     merges: bool = False,
     merges_only: bool = False,
+    branches: Callable[[str | None], Callable[..., str | None]] | None = None,
 ) -> tuple[str, str] | None:
     """("deny" or "ask", why) for a command with a push or a merge in it, or None when it may run.
+    `branches`, given in branches mode, runs git in the folder a push runs in.
     `in_folder` reads another folder's remotes, or answers None when it cannot; `alias` reads
     what a git alias runs. With `only_deletes`, a readable push is judged only on whether it
     deletes a branch. `deletes_set_up(folder, remote)` says whether the clone's own settings
@@ -678,6 +820,31 @@ def decide(
     if only_deletes:
         # RULE: without the guard a push the guard cannot read is refused
         return None if plain else ("deny", f"This push is not in a plain shape the guard can judge. Run {SHAPE}.")
+    if branches is not None:
+        reader = _reader_for(folder, (remote_url, default_remote), in_folder)
+        return _in_branches(command, pushes[0], plain, reader, branches(folder), upstream)
+    return _by_remotes(pushes[0], plain, folder, upstream, own_clone, (remote_url, default_remote), in_folder)
+
+
+def _reader_for(folder: str | None, own: Reader, in_folder: Callable[[str], Reader | None] | None) -> Reader | None:
+    """How to read the remotes of the folder a push runs in, or None when they cannot be read."""
+    if folder is None:
+        return own
+    return in_folder(folder) if in_folder is not None else None
+
+
+def _by_remotes(
+    push: Push,
+    plain: bool,
+    folder: str | None,
+    upstream: str,
+    own_clone: bool,
+    own: Reader,
+    in_folder: Callable[[str], Reader | None] | None,
+) -> tuple[str, str] | None:
+    """A push judged by where it goes: asked or refused when it is not plain or its folder's
+    remotes cannot be read, and otherwise by the role's push mode. `own` reads the session's
+    own folder, `in_folder` any other."""
     # RULE: only a push in the plain shape is judged by its remotes
     if not plain:
         if own_clone:
@@ -687,10 +854,7 @@ def decide(
             f"This push is refused: the guard can tell whether a push reaches {upstream}, not your own "
             f"fork, only in a plain shape. Run {SHAPE}.",
         )
-    push = pushes[0]
-    reader: Reader | None = (remote_url, default_remote)
-    if folder is not None:
-        reader = in_folder(folder) if in_folder is not None else None
+    reader = _reader_for(folder, own, in_folder)
     if reader is None:
         if own_clone:
             return ("ask", f"This push runs in another folder, {folder}, whose remotes the guard could not read.")
@@ -747,12 +911,78 @@ def answer(
     only_deletes: bool = False,
     merges: bool = False,
     merges_only: bool = False,
+    stay_in: str | None = None,
+    branches: bool = False,
 ) -> dict[str, Any]:
-    """Claude Code's hook answer: a refusal, a question, or nothing so the command runs."""
+    """Claude Code's hook answer: a refusal, a question, or nothing so the command runs.
+    `stay_in` is a builder's own folder: its gh and git stay with the upstream there. With
+    `branches`, a builder's own branch goes to origin and any other push is refused.
+    A guard that fails anywhere while judging refuses, saying what to do."""
     if hook_input.get("tool_name") != "Bash":
         return {}
+    if _LOAD_ERROR is not None:
+        return _crashed(_LOAD_ERROR, hook_input)
+    try:
+        modes = {"merges": merges, "merges_only": merges_only, "branches": branches}
+        return _judged(hook_input, upstream, own_clone, only_deletes, stay_in=stay_in, **modes)
+    except Exception as failed:  # noqa: BLE001 - whatever went wrong, the command is refused with the next step
+        # RULE: a guard that cannot decide refuses and says what to do
+        return _crashed(failed, hook_input)
+
+
+CRASH_REFUSED = (
+    "the push guard failed ({kind}) while checking this command, so it is refused;"
+    " run it in a simpler form, or tell the manager the exact command and this line"
+)
+
+
+def _beside(name: str) -> ModuleType:
+    """A file of the bridge's beside this one that uses the standard library only, loaded by its
+    path from this file's own folder and put in no list of loaded modules."""
+    spec = importlib.util.spec_from_file_location(f"_guard_{name}", Path(__file__).with_name(f"{name}.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"{name}.py is not beside the push guard")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _note_crash(failed: BaseException, hook_input: dict[str, Any]) -> None:
+    """One line in the box log for a crash refusal: when, which session, and what failed where,
+    never the command. The hooks' one writer is loaded here, in a try of its own, so a broken or
+    missing writer costs the line and never the refusal."""
+    session = str(hook_input.get("session_id") or "")
+    # RULE: a guard crash line that cannot be written never undoes the refusal
+    with contextlib.suppress(Exception):
+        writer = _beside("crash_line")
+        # RULE: the push guard hands its crash to the one crash writer
+        writer.write(failed, "push guard", session)
+
+
+def _crashed(failed: BaseException, hook_input: dict[str, Any] | None = None) -> dict[str, Any]:
+    kind = type(failed).__name__
+    # RULE: a push guard crash refusal leaves a line in the box log
+    _note_crash(failed, hook_input or {})
+    return _said(("deny", CRASH_REFUSED.format(kind=kind)))
+
+
+def _judged(
+    hook_input: dict[str, Any],
+    upstream: str,
+    own_clone: bool,
+    only_deletes: bool,
+    *,
+    merges: bool,
+    merges_only: bool,
+    stay_in: str | None,
+    branches: bool,
+) -> dict[str, Any]:
     command = str((hook_input.get("tool_input") or {}).get("command", ""))
     cwd = str(hook_input.get("cwd") or ".")
+    # RULE: only a role that keeps to its own folder is held to its own repository
+    elsewhere = home_repo.refusal(command, upstream, stay_in, cwd) if stay_in else None
+    if elsewhere:
+        return _said(("deny", elsewhere))
 
     def in_folder(folder: str) -> Reader | None:
         path = os.path.join(cwd, os.path.expanduser(folder))
@@ -765,6 +995,9 @@ def answer(
     def deletes_set_up(folder: str | None, remote: str | None) -> bool:
         path = cwd if folder is None else os.path.join(cwd, os.path.expanduser(folder))
         return _configured_deletes(_git_at(path), remote or _reader(path)[1]())
+
+    def git_in(folder: str | None) -> Callable[..., str | None]:
+        return _git_at(cwd if folder is None else os.path.join(cwd, os.path.expanduser(folder)))
 
     remote_url, default_remote = _reader(cwd)
     verdict = decide(
@@ -779,7 +1012,12 @@ def answer(
         deletes_set_up=deletes_set_up,
         merges=merges,
         merges_only=merges_only,
+        branches=git_in if branches else None,
     )
+    return _said(verdict)
+
+
+def _said(verdict: tuple[str, str] | None) -> dict[str, Any]:
     if verdict is None:
         return {}
     return {
@@ -796,20 +1034,27 @@ def main() -> int:
     parser.add_argument("--upstream", required=True)
     parser.add_argument("--push-mode", default="fork-only")
     parser.add_argument("--merges", action="store_true")
+    parser.add_argument("--stay-in", default=None)
     options = parser.parse_args()
     try:
         hook_input = json.load(sys.stdin)
     except ValueError:
         return 0
     mode = options.push_mode
-    out = answer(
-        hook_input,
-        options.upstream,
-        own_clone=mode == OWN_CLONE,
-        only_deletes=mode == NO_DELETES,
-        merges=options.merges,
-        merges_only=mode == MERGES_ONLY,
-    )
+    try:
+        out = answer(
+            hook_input,
+            options.upstream,
+            own_clone=mode == OWN_CLONE,
+            only_deletes=mode == NO_DELETES,
+            merges=options.merges,
+            merges_only=mode == MERGES_ONLY,
+            stay_in=options.stay_in,
+            branches=mode == BRANCHES,
+        )
+    except Exception as failed:  # noqa: BLE001 - the command is refused with the next step
+        # RULE: a guard that fails outside its judges still refuses
+        out = _crashed(failed, hook_input)
     if out:
         sys.stdout.write(json.dumps(out))
     return 0

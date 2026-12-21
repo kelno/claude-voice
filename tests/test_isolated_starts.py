@@ -15,18 +15,24 @@ from pathlib import Path
 
 import pytest
 
-from claude_voice import agent, cli, phone_hook, roles, server
+from claude_voice import agent, cli, hook_entry, phone_hook, roles, server
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="runs a shell command line")
 
 
-def imports_from_its_folder(argv: list[str], folder: Path) -> bool:
-    """Whether `argv`, run in `folder`, would take claude_voice from that folder."""
+def imports_from_its_folder(argv: list[str], folder: Path, hook: str | None = None) -> bool:
+    """Whether `argv`, run in `folder`, would take claude_voice from that folder. A safety hook's
+    command, `hook` naming its kind, is read as `permissions --check` and the doctor read it."""
     planted = folder / "claude_voice"
     planted.mkdir()
-    (planted / "__init__.py").write_text("raise SystemExit('planted')\n")
-    flags = argv[: argv.index("-m")]
-    script = f"import {argv[argv.index('-m') + 1]}"  # the real module still imports with these flags
+    (planted / "__init__.py").write_text("raise SystemExit('planted')\n", encoding="utf-8", newline="")
+    if hook is not None:  # run by its path, as the hooks' start file is: the module is the file's own
+        start = hook_entry.start_path(shlex.join(argv), hook)
+        assert start is not None, f"not a {hook} start: {argv}"
+        flags, module = argv[: argv.index(start)], f"claude_voice.{Path(start).stem}"
+    else:
+        flags, module = argv[: argv.index("-m")], argv[argv.index("-m") + 1]
+    script = f"import {module}"  # the real module still imports with these flags
     out = subprocess.run([*flags, "-c", script], cwd=folder, capture_output=True, text=True, timeout=30, check=False)
     if "planted" in out.stderr:
         return True
@@ -41,8 +47,10 @@ def test_the_phone_hook_runs_isolated_from_the_sessions_folder(tmp_path):
     for n, event in enumerate(entries.values()):  # the question hook and the permission hook
         folder = tmp_path / str(n)
         (folder / "claude_voice").mkdir(parents=True)
-        (folder / "claude_voice" / "__init__.py").write_text("raise SystemExit('planted')\n")
-        (folder / "json.py").write_text("raise SystemExit('planted')\n")
+        (folder / "claude_voice" / "__init__.py").write_text(
+            "raise SystemExit('planted')\n", encoding="utf-8", newline=""
+        )
+        (folder / "json.py").write_text("raise SystemExit('planted')\n", encoding="utf-8", newline="")
         argv = shlex.split(event[0]["hooks"][0]["command"])
         assert argv[1:3] == ["-I", "-S"]
         out = subprocess.run(argv, cwd=folder, input="", capture_output=True, text=True, timeout=30, check=False)
@@ -53,7 +61,7 @@ def test_the_phone_hook_runs_isolated_from_the_sessions_folder(tmp_path):
 def test_the_push_guard_runs_isolated_from_the_sessions_folder(tmp_path):
     settings = json.loads(roles.guard_settings({"guard": True, "upstream": "owner/name"}) or "{}")
     command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    assert not imports_from_its_folder(shlex.split(command), tmp_path)
+    assert not imports_from_its_folder(shlex.split(command), tmp_path, hook="guard")
 
 
 @posix_only

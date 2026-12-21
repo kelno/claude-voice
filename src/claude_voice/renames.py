@@ -15,6 +15,8 @@ import subprocess
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from . import tmuxing
+
 LONGEST = 64
 # Anywhere in a name, marks it as the owner's, in the name Claude Code and the app show, so the
 # owner sees which names are protected (owner, 2026-11-26). Claude Code's own record can't tell:
@@ -192,7 +194,7 @@ class Tmux:
     def pane(self, pid: int) -> tuple[str, str] | None:
         """(tmux session, pane) where process `pid` runs, if it runs directly in a pane."""
         try:
-            listing = self.run(["tmux", "list-panes", "-a", "-F", "#{pane_pid} #{session_name} #{pane_id}"])
+            listing = self.run(tmuxing.argv("list-panes", "-a", "-F", "#{pane_pid} #{session_name} #{pane_id}"))
         except (OSError, subprocess.SubprocessError):
             return None
         for line in listing.splitlines():
@@ -202,8 +204,8 @@ class Tmux:
         return None
 
     def type(self, pane: str, text: str) -> None:
-        self.run(["tmux", "send-keys", "-t", pane, "-l", text])
-        self.run(["tmux", "send-keys", "-t", pane, "Enter"])
+        self.run(tmuxing.argv("send-keys", "-t", pane, "-l", text))
+        self.run(tmuxing.argv("send-keys", "-t", pane, "Enter"))
 
     def rename(self, old: str, new: str) -> None:
-        self.run(["tmux", "rename-session", "-t", f"={old}", new])
+        self.run(tmuxing.argv("rename-session", "-t", f"={old}", new))

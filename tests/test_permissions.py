@@ -7,7 +7,9 @@ never run (deleting history, reading a secret). The owner's own rules are kept.
 """
 
 import json
+import logging
 import os
+import re
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -25,7 +27,7 @@ def settings_file(folder):
 def with_settings(folder, content):
     file = settings_file(folder)
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps(content), encoding="utf-8")
+    file.write_text(json.dumps(content), encoding="utf-8", newline="")
     return file
 
 
@@ -144,7 +146,7 @@ def test_removing_a_retired_rule_keeps_the_backup_already_written(tmp_path):
     first = apply(tmp_path, RULES, backups(tmp_path))
     settings = read(tmp_path)
     settings["permissions"]["allow"].append("Bash(cp * /tmp/*)")
-    file.write_text(json.dumps(settings), encoding="utf-8")
+    file.write_text(json.dumps(settings), encoding="utf-8", newline="")
     outcome = apply(tmp_path, RETIRING, backups(tmp_path))
     assert outcome.removed_allow == 1 and outcome.backup is not None
     assert first.backup is not None and json.loads(first.backup.read_text(encoding="utf-8")) == original
@@ -215,7 +217,7 @@ def test_a_missing_settings_file_is_created_with_the_rules(tmp_path):
 def test_a_settings_file_that_is_not_json_is_left_alone(tmp_path):
     file = settings_file(tmp_path)
     file.parent.mkdir()
-    file.write_text("{ not json", encoding="utf-8")
+    file.write_text("{ not json", encoding="utf-8", newline="")
     with pytest.raises(permissions.PermissionsError, match="not JSON"):
         apply(tmp_path, RULES)
     assert file.read_text(encoding="utf-8") == "{ not json"
@@ -251,12 +253,156 @@ def test_every_command_allowed_to_read_a_file_is_refused_every_secret_file():
             assert f"Bash({reader} {path})" in rules.deny
 
 
+#: One path each secret-file pattern stands for, as the owner's machine has it.
+SECRET_EXAMPLES = {
+    "*.config/claude-voice/env*": "~/.config/claude-voice/env",
+    "*.config/claude-voice/machines/*": "~/.config/claude-voice/machines/laptop.json",
+    "*.config/claude-voice/page-secret*": "~/.config/claude-voice/page-secret",
+    "*.config/dreame*": "~/.config/dreame/session.json",
+    "*.config/tv-mcp*": "~/.config/tv-mcp/keys.json",
+    "*.config/heatpump-mcp*": "~/.config/heatpump-mcp/config.toml",
+    "*.config/xbox-mcp*": "~/.config/xbox-mcp/tokens.json",
+    "*.config/ams-mcp*": "~/.config/ams-mcp/config.toml",
+    "*.config/mister-mcp*": "~/.config/mister-mcp/config.toml",
+    "*.config/garage-door*": "~/.config/garage-door/key",
+    # In another repository than the one the session works in, as the garage door's firmware is.
+    "*secrets.yaml*": "/elsewhere/garage-door/firmware/secrets.yaml",
+    "*.config/gh/hosts.yml*": "~/.config/gh/hosts.yml",
+    "*.claude/.credentials.json*": "~/.claude/.credentials.json",
+    "*.config/messages-mcp/*": "~/.config/messages-mcp/config.toml",
+    "*.config/ntfy/*": "~/.config/ntfy/client.yml",
+    "*.local/share/mautrix-meta/*": "~/.local/share/mautrix-meta/config.yaml",
+    "*.local/share/synapse/*": "~/.local/share/synapse/homeserver.yaml",
+    "*.local/share/sms-bridge/*": "~/.local/share/sms-bridge/token",
+    "*.local/share/ntfy/*": "~/.local/share/ntfy/user.db",
+    "*.local/state/ntfy/*": "~/.local/state/ntfy/cache.db",
+    "*.local/state/messages-mcp/sent.jsonl*": "~/.local/state/messages-mcp/sent.jsonl",
+    "*.config/opencode/*": "~/.config/opencode/web-password",
+    "*.local/share/opencode/auth*": "~/.local/share/opencode/auth.json",
+    "*.local/state/opencode/service.json*": "~/.local/state/opencode/service.json",
+}
+
+
+def _read_rule_covers(rule, path):
+    """Whether a Read rule's path pattern, in Claude Code's gitignore form, takes in this path.
+
+    `//` starts at the root and `~/` at the home folder. Any other pattern counts from the
+    session's own folder, so it never takes in a path outside it.
+    """
+    if rule.startswith("//"):
+        rule = rule[1:]
+    elif not rule.startswith("~/"):
+        rule = f"<the session's folder>/{rule}"
+    pattern = re.escape(rule).replace(r"/\*\*/", "/(.*/)?").replace(r"/\*\*", "/.*")
+    pattern = pattern.replace(r"\*\*/", "(.*/)?").replace(r"\*", "[^/]*")
+    return re.fullmatch(pattern, path) is not None
+
+
+def test_every_secret_file_is_refused_to_the_read_tool():
+    """The Read tool opens a file with no shell command, so each secret needs its own Read rule."""
+    rules = permissions.load()
+    files = json.loads(permissions.TABLE.read_text(encoding="utf-8"))["secrets"]["files"]
+    assert set(SECRET_EXAMPLES) == set(files), "each secret-file pattern needs an example here"
+    reads = [rule[len("Read(") : -1] for rule in rules.deny if rule.startswith("Read(")]
+    for shell_pattern, path in SECRET_EXAMPLES.items():
+        assert re.fullmatch(re.escape(shell_pattern).replace(r"\*", ".*"), path), shell_pattern
+        assert any(_read_rule_covers(read, path) for read in reads), f"no Read rule refuses {path}"
+        deeper = f"{PurePosixPath(path).parent}/more/inside"
+        if shell_pattern.endswith("/*"):
+            assert any(_read_rule_covers(read, deeper) for read in reads), f"no Read rule refuses {deeper}"
+
+
+def test_a_secret_that_may_sit_in_any_folder_is_refused_to_the_read_tool_from_the_root():
+    """A Read rule with neither `~/` nor `//` counts from the session's folder only, so the
+    garage door's firmware secrets in another repository need a rule from the root."""
+    reads = [rule[len("Read(") : -1] for rule in permissions.load().deny if rule.startswith("Read(")]
+    elsewhere = "/home/someone/garage-door/firmware/secrets.yaml"
+    assert any(read.startswith("//") and _read_rule_covers(read, elsewhere) for read in reads)
+
+
+def test_a_secret_read_rule_never_reaches_past_its_file():
+    """A Read rule for `env*` must not refuse the whole claude-voice folder, which a session reads."""
+    reads = [rule[len("Read(") : -1] for rule in permissions.load().deny if rule.startswith("Read(")]
+    for path in ("~/.config/claude-voice/settings.json", "~/.config/tv-notes.md", "/repo/src/secrets.py"):
+        assert not any(_read_rule_covers(read, path) for read in reads), path
+
+
+def test_a_file_kept_from_the_read_tool_only_is_still_left_to_the_shell():
+    """The personal-terms word list is input to a shell check, `grep -F -f`, and is never read
+    into a session. So the Read tool is refused it, and no shell reader is."""
+    rules = permissions.load()
+    table = json.loads(permissions.TABLE.read_text(encoding="utf-8"))["secrets"]
+    assert table["read tool only"][0] == "*.config/personal-terms*"
+    reads = [rule[len("Read(") : -1] for rule in rules.deny if rule.startswith("Read(")]
+    assert any(_read_rule_covers(read, "~/.config/personal-terms") for read in reads)
+    assert not [rule for rule in rules.deny if rule.startswith("Bash(") and "personal-terms" in rule]
+    assert "*.config/personal-terms*" not in table["files"]
+
+
+def test_a_read_tool_only_entry_is_refused_to_the_read_tool(tmp_path):
+    """Any entry of the kind gets the Read tool's rules, as a secret file does."""
+    raw = json.loads(permissions.TABLE.read_text(encoding="utf-8"))
+    raw["secrets"]["read tool only"] = ["*.config/word-list*", "*notes-for-a-check.txt*"]
+    table = tmp_path / "permissions.json"
+    table.write_text(json.dumps(raw), encoding="utf-8", newline="")
+    deny = permissions.load(table).deny
+    assert {"Read(~/.config/word-list*)", "Read(~/.config/word-list*/**)"} <= set(deny)
+    assert "Read(//**/*notes-for-a-check.txt*)" in deny
+    assert not [rule for rule in deny if rule.startswith("Bash(") and "word-list" in rule]
+
+
+def test_each_device_plugins_own_folder_is_a_secret():
+    """The plugin folders hold their keys and sign-ins, as the vacuum's and the TV's do."""
+    files = json.loads(permissions.TABLE.read_text(encoding="utf-8"))["secrets"]["files"]
+    for plugin in ("heatpump-mcp", "xbox-mcp", "ams-mcp", "mister-mcp", "garage-door"):
+        assert f"*.config/{plugin}*" in files
+
+
 def test_copying_or_printing_a_secret_file_is_refused():
     """A copy puts the secret where no rule guards it; these print a file's bytes."""
     rules = permissions.load()
     for reader in ("cp", "rsync", "base64", "xxd", "od"):
         for path in ("*.config/claude-voice/env*", "*secrets.yaml*", "*.claude/.credentials.json*"):
             assert f"Bash({reader} {path})" in rules.deny
+
+
+MESSAGE_ROWS = [
+    "*.config/messages-mcp/*",
+    "*.config/ntfy/*",
+    "*.local/share/mautrix-meta/*",
+    "*.local/share/synapse/*",
+    "*.local/share/sms-bridge/*",
+    "*.local/share/ntfy/*",
+    "*.local/state/ntfy/*",
+    "*.local/state/messages-mcp/sent.jsonl*",
+]
+
+
+def test_every_reader_is_refused_the_message_bridges_files():
+    rules = permissions.load()
+    for path in MESSAGE_ROWS:
+        for reader in ("cat", "head", "grep", "cp", "base64"):
+            assert f"Bash({reader} {path})" in rules.deny, (reader, path)
+
+
+def test_no_session_can_change_who_may_be_messaged_or_the_undo_delay():
+    """door.toml is the door's allow list, send.toml its undo delay and the push server's
+    server.yml its deny-all policy; only the owner edits them. Claude Code checks the Write
+    tool against Edit rules, so the Edit rule holds both."""
+    rules = permissions.load()
+    for path in ("messages-mcp/door.toml", "messages-mcp/send.toml", "ntfy/server.yml"):
+        assert f"Edit(~/.config/{path})" in rules.deny, path
+        assert any(rule.startswith("Bash(tee") and f".config/{path}" in rule for rule in rules.deny), path
+
+
+def test_no_session_can_point_the_message_bridges_login_at_another_server():
+    """matrix-login.json holds a token that sends as the owner, and the server it goes to;
+    a session that could rewrite it could send that token anywhere. The Edit rule holds the
+    Write tool too."""
+    rules = permissions.load()
+    path = ".config/messages-mcp/matrix-login.json"
+    assert f"Edit(~/{path})" in rules.deny
+    assert any(rule.startswith("Bash(tee") and path in rule for rule in rules.deny)
 
 
 def test_the_copy_into_tmp_the_old_installer_allowed_is_retired():
@@ -310,18 +456,31 @@ def test_everything_refused_before_is_still_refused():
     assert [rule for rule in INSTALLED_BEFORE if rule not in rules.deny] == []
 
 
-def test_the_shipped_rules_name_no_person_host_or_home_folder():
-    text = permissions.TABLE.read_text(encoding="utf-8")
+def _private_named(raw: dict) -> str | None:
+    """The first private marker the table names outside its generic home-relative rows."""
+    text = json.dumps(raw, indent=2)
     # The rules about removing folders name everyone's home and state folders the same way and
     # no person's, so those exact rules are taken out before looking for anything private.
-    raw = json.loads(text)
     owner = raw["what later runs as the owner"]
     generic = raw["what cannot be got back"]["targets"] + owner["home"]
-    assert not any(p.startswith(("/", "~")) for p in owner["home"])  # relative to any home folder
+    # Secret rows under any home's .local folder name a folder, not a host ending in .local.
+    generic += [f for f in raw["secrets"]["files"] if f.startswith(("*.local/share/", "*.local/state/"))]
     for rule in generic:
         text = text.replace(json.dumps(rule), "")
-    for private in ("/home/", "/users/", "~/", "roykollensvendsen", "192.168.", "100.", ".local/"):
-        assert private not in text.lower(), private
+    markers = ("/home/", "/users/", "~/", "roykollensvendsen", "192.168.", "100.", ".local/")
+    return next((private for private in markers if private in text.lower()), None)
+
+
+def test_the_shipped_rules_name_no_person_host_or_home_folder():
+    raw = json.loads(permissions.TABLE.read_text(encoding="utf-8"))
+    assert not any(p.startswith(("/", "~")) for p in raw["what later runs as the owner"]["home"])
+    assert _private_named(raw) is None
+
+
+def test_a_host_ending_in_local_is_still_found_past_the_home_folder_rows():
+    raw = json.loads(permissions.TABLE.read_text(encoding="utf-8"))
+    raw["secrets"]["files"].append("*printer.local/share/x")
+    assert _private_named(raw) == ".local/"
 
 
 # -- forced pushes: a session's own branch, never main ---------------------------------
@@ -357,7 +516,7 @@ def test_a_rule_ending_in_a_colon_and_a_star_is_refused(tmp_path):
     table = json.loads(permissions.TABLE.read_text(encoding="utf-8"))
     table["ask"]["pushes that delete a branch or could land on main without naming it"].append("Bash(git push* :*)")
     broken = tmp_path / "permissions.json"
-    broken.write_text(json.dumps(table), encoding="utf-8")
+    broken.write_text(json.dumps(table), encoding="utf-8", newline="")
     with pytest.raises(permissions.PermissionsError, match=r"git push\* :\*"):
         permissions.load(broken)
     permissions.load()  # the shipped table has none
@@ -596,13 +755,12 @@ def test_files_in_the_repository_may_be_edited_but_its_claude_settings_ask_first
 
 
 #: The tools that move something in the house, by the names the bridge gives its plugins' tools.
+#: The tools that carry out a yes are refused outright instead; see PLUGIN_CONFIRMS below.
 DEVICE_ACTIONS = (
     "garage_request",
-    "garage_confirm",
     "garage_switch",
     "garage_press_button",
     "tv_power_request",
-    "tv_power_confirm",
     "vacuum_start",
     "vacuum_stop",
     "vacuum_pause",
@@ -667,14 +825,33 @@ def test_every_machine_in_the_settings_has_its_voice_only_confirms_refused(tmp_p
     repo = tmp_path / "repo"
     repo.mkdir()
     file = tmp_path / "config.toml"
-    file.write_text("[machines.phone-b]\naddress = '100.64.0.9'\n", encoding="utf-8")
+    file.write_text("[machines.phone-b]\naddress = '100.64.0.9'\n", encoding="utf-8", newline="")
     assert main(["permissions", str(repo)], env={"HOME": str(tmp_path), "CLAUDE_VOICE_CONFIG": str(file)}) == 0
     assert "mcp__claude-voice__phone-b_sms_send_confirm" in read(repo)["permissions"]["deny"]
 
 
+def test_a_phone_behind_another_laptop_has_its_confirm_refused_too():
+    """A phone approved on a peer laptop's agent reaches the bridge as <peer>_<phone>_..."""
+    deny = permissions.load(machines=["laptop-b"]).deny
+    for server in BRIDGE_NAMES:
+        assert f"mcp__{server}__laptop-b_phone-a_sms_send_confirm" in deny
+        assert f"mcp__{server}__phone-a_phone-a_sms_send_confirm" not in deny, "no machine sits behind itself"
+
+
+def test_settings_that_cannot_be_read_are_named_with_the_fix(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    file = tmp_path / "config.toml"
+    file.write_text("[machines.phone-b\n", encoding="utf-8", newline="")  # not TOML
+    main(["permissions", str(repo)], env={"HOME": str(tmp_path), "CLAUDE_VOICE_CONFIG": str(file)})
+    err = capsys.readouterr().err
+    assert "settings can't be read" in err and str(file) in err and "claude-voice permissions" in err
+    assert "mcp__claude-voice__phone-a_sms_send_confirm" in read(repo)["permissions"]["deny"], "the table's own stays"
+
+
 def test_a_machine_the_table_does_not_name_is_told_to_re_apply_the_permissions(tmp_path, capsys):
     file = tmp_path / "config.toml"
-    file.write_text("", encoding="utf-8")
+    file.write_text("", encoding="utf-8", newline="")
     env = {"HOME": str(tmp_path), "CLAUDE_VOICE_CONFIG": str(file)}
     assert main(["machines", "add", "phone-b", "100.64.0.9"], env=env) == 0
     out = capsys.readouterr().out
@@ -693,7 +870,7 @@ def config_naming(tmp_path, *folders, plugin=None):
     if plugin:
         lines += ["[plugins.garage]", 'command = "uv"', f"cwd = '{plugin}'", 'tools = ["garage_status"]']
     file = tmp_path / "config.toml"
-    file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    file.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="")
     return {"HOME": str(tmp_path), "CLAUDE_VOICE_CONFIG": str(file)}
 
 
@@ -715,7 +892,7 @@ def test_with_no_folders_named_the_phone_app_clone_next_to_the_bridge_is_used(tm
     for folder in (voice, mobile):
         folder.mkdir()
     file = tmp_path / "config.toml"
-    file.write_text(f"[paths]\nclaude_voice = '{voice}'\n", encoding="utf-8")
+    file.write_text(f"[paths]\nclaude_voice = '{voice}'\n", encoding="utf-8", newline="")
     assert main(["permissions"], env={"HOME": str(tmp_path), "CLAUDE_VOICE_CONFIG": str(file)}) == 0
     assert "Bash(git status*)" in read(mobile)["permissions"]["allow"]
     assert str(mobile.resolve()) in capsys.readouterr().out
@@ -865,6 +1042,72 @@ def test_stopping_one_process_by_its_number_is_not_refused(command):
     assert decision(permissions.load(), command) != "refused", command
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "opencode",
+        "opencode api GET /openapi.json",
+        "opencode --log-level debug api session.create",
+        "opencode2 api session.list",
+        "/h/.opencode/bin/opencode api session.list",
+        "npx opencode-ai api session.list",
+        "npx -y opencode-ai@latest api session.list",
+        "bunx opencode-ai api session.list",
+        "pnpm dlx opencode-ai api session.list",
+        "npm exec opencode-ai -- api session.list",
+        "yarn dlx opencode-ai api session.list",
+        "node_modules/.bin/opencode api session.list",
+        "./node_modules/.bin/opencode api session.list",
+    ],
+)
+def test_no_session_runs_opencode_which_acts_with_the_owners_stored_login(command):
+    """The CLI signs in with the service's stored credentials, so any session could create
+    OpenCode sessions or answer `always`. Forms behind a wrapper, or spelled from `~` or `$HOME`,
+    are the session hook's, which reads the program's base name."""
+    assert decision(_for_home(), command) == "refused", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git grep -n -e opencode", "uv run pytest tests/test_opencode.py", "cat src/claude_voice/harness/opencode.py"],
+)
+def test_a_command_that_only_names_opencode_is_not_refused(command):
+    assert decision(_for_home(), command) != "refused", command
+
+
+def test_the_opencode_rules_reach_every_repo_without_the_owner_typing():
+    from claude_voice import shipped
+
+    raw = json.loads(Path(permissions.__file__).with_name("permissions.json").read_text(encoding="utf-8"))
+    for rule in raw["deny"]["running OpenCode, which acts with the owner's stored login"]:
+        assert not shipped.broad(rule), rule
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ~/.config/opencode/web-password",
+        "cat ~/.config/opencode/service.json",
+        "grep -r x ~/.config/opencode/web.env",
+        "cat ~/.local/share/opencode/auth.json",
+        "cat ~/.local/state/opencode/service.json",
+        "cp ~/.local/share/opencode/auth.json /tmp/x",
+        "cp x ~/.opencode/bin/opencode",
+        "cp x ~/.config/opencode/opencode.jsonc",
+        "tee ~/.local/share/opencode/opencode.db",
+        "cd ~/.local/state/opencode",
+    ],
+)
+def test_opencodes_login_config_and_state_are_refused_to_every_session(command):
+    assert decision(_for_home(), command) == "refused", command
+
+
+def test_opencodes_folders_are_refused_to_every_edit():
+    rules = permissions.load()
+    for path in (".opencode/**", ".config/opencode/**", ".local/share/opencode/**", ".local/state/opencode/**"):
+        assert f"Edit(~/{path})" in rules.deny, path
+
+
 def test_the_by_name_kill_rules_reach_every_repo_without_the_owner_typing():
     """The update writes a rule by itself only when it takes rights away and is not broad (#326)."""
     from claude_voice import shipped
@@ -989,17 +1232,21 @@ def _for_home():
 @pytest.mark.parametrize(
     "command",
     [
-        "git worktree add /h/claude-voice-worktrees/fix-x -b fix/x origin/main",
-        "git worktree add /h/claude-voice-worktrees/fix-x fix/x",
+        "git worktree add .worktrees/fix-x -b fix/x origin/main",
+        "git worktree add .worktrees/fix-x fix/x",
     ],
 )
-def test_a_new_worktree_in_the_shared_worktrees_folder_is_allowed(command):
+def test_a_new_worktree_in_the_clones_own_worktrees_folder_is_allowed(command):
     assert decision(_for_home(), command) == "allowed"
 
 
 @pytest.mark.parametrize(
     "command",
     [
+        "git worktree add /h/claude-voice-worktrees/fix-x -b fix/x",
+        "git worktree add /h/repo/.worktrees/fix-x -b fix/x",
+        "git worktree add .worktrees/../../x",
+        "git worktree add worktrees/x",
         "git worktree add /h/elsewhere -b fix/x",
         "git worktree add /h/claude-voice-worktrees-other/x",
         "git worktree add /h/claude-voice-worktrees/../.claude/x",
@@ -1008,3 +1255,192 @@ def test_a_new_worktree_in_the_shared_worktrees_folder_is_allowed(command):
 )
 def test_a_new_worktree_anywhere_else_asks_first(command):
     assert decision(_for_home(), command) == "asked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 /home/x/claude-voice/src/claude_voice/phone_hook.py --install",
+        "python3 ./src/claude_voice/phone_hook.py --install ~/.claude/settings.json",
+        "python3 -I -S /h/claude-voice/src/claude_voice/phone_hook.py --install",
+        "python3 src/claude_voice/phone_hook.py --install /h/.claude/settings.json",
+        "uv run python src/claude_voice/phone_hook.py --install",
+        "claude-voice phone-hook install",
+        "claude-voice phone-hook install /h/.claude/settings.json",
+    ],
+)
+def test_installing_the_phone_hook_asks_the_owner_even_where_an_allow_rule_matches(command):
+    """The hook runs as the owner on every call, so installing it is the owner's own step.
+    Every command is allowed here, so only a matching ask rule can make it ask."""
+    shipped = permissions.load()
+    everything = permissions.Rules(allow=["Bash(*)"], deny=shipped.deny, ask=shipped.ask)
+    assert decision(everything, command) == "asked"
+
+
+# -- acting in the owner's name through the voice connector ----------------------------
+
+#: Plugin tools that carry out what the owner said yes to. The bridge's own tools are read
+#: from its registry below; these come from plugins, which this repository does not hold.
+PLUGIN_CONFIRMS = (
+    "garage_confirm",
+    "tv_power_confirm",
+    "heatpump_set_confirm",
+    "mister_launch_confirm",
+    "xbox_home_confirm",
+    "xbox_launch_confirm",
+    "xbox_power_confirm",
+)
+
+
+def _acts_for_the_owner(tool: str) -> bool:
+    return tool in ("approve", "deny", "answer_question") or tool.endswith("_confirm")
+
+
+def _bridge_tools(tmp_path) -> set[str]:
+    import asyncio
+
+    from mcp.client import Client
+
+    from claude_voice.server import build_server
+    from claude_voice.sessions import SessionManager
+    from claude_voice.store import Store
+
+    async def offered() -> set[str]:
+        m = SessionManager(Store(tmp_path / "b.db"), project_root=tmp_path)
+        async with Client(build_server(m)) as client:
+            return {t.name for t in (await client.list_tools()).tools}
+
+    return asyncio.run(offered())
+
+
+@pytest.mark.parametrize("server", ["claude-voice", "claude_ai_claude-voice"])
+def test_a_session_can_never_answer_or_confirm_for_the_owner_through_the_connector(server, tmp_path):
+    """A session holding the connector could approve its own prompt, or confirm a device action."""
+    denied = permissions.load().deny
+    owners = {tool for tool in _bridge_tools(tmp_path) if _acts_for_the_owner(tool)}
+    assert {"approve", "deny", "answer_question", "plugin_approve_confirm", "developer_mode_confirm"} <= owners
+    missing = [t for t in sorted(owners | set(PLUGIN_CONFIRMS)) if f"mcp__{server}__{t}" not in denied]
+    assert missing == []
+
+
+DEAD = ["Bash(git push* :*)", "Bash(git push --force-with-lease* :*)", "Bash(a*b:*)"]
+WORKING = ["Bash(git push --delete:*)", "Bash(ls:*)"]
+
+
+def test_a_rule_in_the_settings_that_can_never_match_is_dropped(tmp_path):
+    """A rule ending in ':*' is read as a plain prefix, so a star earlier in it is a literal star."""
+    with_settings(tmp_path, {"permissions": {"allow": [*DEAD, *WORKING], "ask": DEAD, "deny": [*WORKING, *DEAD]}})
+    outcome = apply(tmp_path, RULES)
+    got = read(tmp_path)["permissions"]
+    assert got["allow"] == [*WORKING, *RULES.allow] and got["ask"] == [] and got["deny"] == [*WORKING, *RULES.deny]
+    assert outcome.removed_dead == 9 and outcome.removed_allow == 0 and outcome.removed_ask == 0
+    assert "removed 9 rules that match nothing" in outcome.line()
+    again = apply(tmp_path, RULES)
+    assert again.removed_dead == 0 and again.line() == f"{tmp_path}: already has every rule"
+
+
+def test_a_write_rule_beside_the_same_edit_rule_is_dropped_as_matching_nothing(tmp_path):
+    """Claude Code checks a file write against Edit rules, so a Write rule never applies."""
+    owner = permissions.Rules(allow=[], deny=["Edit(~/.bashrc)"])
+    twin, lone = "Write(~/.bashrc)", "Write(~/notes.txt)"
+    with_settings(tmp_path, {"permissions": {"deny": [twin, lone, "Edit(~/.profile)", "Write(~/.profile)"]}})
+    outcome = apply(tmp_path, owner)
+    got = read(tmp_path)["permissions"]["deny"]
+    assert got == [lone, "Edit(~/.profile)", "Edit(~/.bashrc)"]
+    assert outcome.removed_dead == 2 and "removed 2 rules that match nothing" in outcome.line()
+
+
+def test_each_rule_dropped_as_matching_nothing_is_logged_with_its_text_and_the_version_it_was_judged_on(
+    tmp_path, caplog
+):
+    """A later Claude Code may read rules otherwise, so the log keeps what went and on which reading."""
+    owner = permissions.Rules(allow=[], deny=["Edit(~/.bashrc)"])
+    with_settings(tmp_path, {"permissions": {"allow": ["Bash(a*b:*)"], "deny": ["Write(~/.bashrc)"]}})
+    with caplog.at_level(logging.INFO, logger="claude_voice.permissions"):
+        apply(tmp_path, owner)
+    said = [r.getMessage() for r in caplog.records if r.name == "claude_voice.permissions"]
+    version = permissions.RULES_JUDGED_ON
+    assert any("allow Bash(a*b:*)" in line and f"Claude Code {version}" in line for line in said)
+    assert any("deny Write(~/.bashrc)" in line and f"Claude Code {version}" in line for line in said)
+    assert version.count(".") == 2
+
+
+def test_a_dry_run_logs_no_dropped_rule(tmp_path, caplog):
+    with_settings(tmp_path, {"permissions": {"allow": ["Bash(a*b:*)"]}})
+    with caplog.at_level(logging.INFO, logger="claude_voice.permissions"):
+        outcome = apply(tmp_path, RULES, dry_run=True)
+    assert outcome.removed_dead == 1
+    assert not [r for r in caplog.records if "matches nothing" in r.getMessage()]
+
+
+#: The file-tool rule kinds Claude Code never checks a path against: a write is judged by Edit
+#: rules and a search by Read rules, so such a rule with a path in it never applies.
+UNCHECKED_KINDS = re.compile(r"(Write|Glob|Grep|NotebookEdit)\((.*)\)")
+#: The Write asks on guide files that shipped beside their Edit twins until #620.
+OLD_GUIDE_WRITE_ASKS = [
+    "Write(**/.claude/skills/**)",
+    "Write(//**/.claude/skills/**)",
+    "Write(**/CLAUDE.md)",
+    "Write(//**/CLAUDE.md)",
+    "Write(**/AGENTS.md)",
+    "Write(//**/AGENTS.md)",
+]
+
+
+def test_the_shipped_rules_hold_no_write_rule():
+    rules = permissions.load()
+    found = [
+        rule
+        for rule in rules.allow + rules.ask + rules.deny
+        if (kind := UNCHECKED_KINDS.fullmatch(rule)) and kind.group(2) not in ("", "*")
+    ]
+    assert found == []
+
+
+def test_a_second_update_with_the_shipped_rules_changes_nothing(tmp_path):
+    """The first update writes the rules; the next must leave the file byte for byte as it was."""
+    with_settings(tmp_path, {"permissions": {}})
+    apply(tmp_path, permissions.load())
+    before = settings_file(tmp_path).read_bytes()
+    again = apply(tmp_path, permissions.load())
+    assert settings_file(tmp_path).read_bytes() == before
+    assert again.line() == f"{tmp_path}: already has every rule"
+
+
+def test_settings_holding_the_old_guide_write_asks_lose_them_once(tmp_path):
+    with_settings(tmp_path, {"permissions": {"ask": list(OLD_GUIDE_WRITE_ASKS)}})
+    first = apply(tmp_path, permissions.load())
+    asks = read(tmp_path)["permissions"]["ask"]
+    assert [rule for rule in asks if rule in OLD_GUIDE_WRITE_ASKS] == []
+    assert first.removed_dead == len(OLD_GUIDE_WRITE_ASKS)
+    before = settings_file(tmp_path).read_bytes()
+    second = apply(tmp_path, permissions.load())
+    assert second.removed_dead == 0 and settings_file(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "<the session's folder>/CLAUDE.md",
+        "<the session's folder>/docs/AGENTS.md",
+        "<the session's folder>/.claude/skills/write-commit/SKILL.md",
+        "/home/u/other-clone/CLAUDE.md",
+        "/home/u/other-clone/AGENTS.md",
+        "/home/u/other-clone/.claude/skills/x/SKILL.md",
+    ],
+)
+def test_each_guide_file_edit_ask_still_covers_a_write_to_it(path):
+    """Claude Code judges the Write tool by Edit rules, so the Edit asks alone must take in each
+    guide file, in the session's own folder and by an absolute path elsewhere."""
+    asks = [rule[len("Edit(") : -1] for rule in permissions.load().ask if rule.startswith("Edit(")]
+    assert any(_read_rule_covers(rule, path) for rule in asks), path
+
+
+def test_written_settings_hold_no_write_rule_and_every_edit_deny(tmp_path):
+    shipped, _, _ = for_a_folder()
+    with_settings(tmp_path, {"permissions": {}})
+    apply(tmp_path, shipped)
+    deny = read(tmp_path)["permissions"]["deny"]
+    assert not [rule for rule in deny if rule.startswith("Write(")]
+    edits = [rule for rule in shipped.deny if rule.startswith("Edit(")]
+    assert "Edit(~/.bashrc)" in edits and [rule for rule in deny if rule.startswith("Edit(")] == edits

@@ -56,6 +56,36 @@ and main's tree after the merges matched it exactly.
 - A main run stopped by a later push keeps no levels. The ratchet then measures
   the base itself, as it already does for a missing run.
 
+## Amended 2026-12-03: every slower job runs once, on the batch
+
+On the owner's yes to batch-only-checks v1, the batch carries more than
+`quality`. Nothing above is edited in place; this replaces what it names.
+
+- **Two kinds of run.** The owner's own pull request from this repository is a
+  member and runs the quick checks only. Windows, the clean install, Python
+  3.13, the template and `quality` run on its batch. A batch, a fork's pull
+  request, dependabot, a push to main and the nightly run are full, and run
+  every job whatever the paths. The kind is read from who wrote the pull
+  request and where its branch is, never from who pushed last.
+- **The gate.** A member run may skip only those jobs; a full run may skip none.
+- **One merge.** The batch lands as one pull request, rebased, in place of one
+  merge per member. The `batch` status goes on the batch head only, so no member
+  can be merged alone. That replaces "the consequences" of the per-member
+  status above: one push now means one main run.
+- **Proved from git.** The merge list works out each member's patch again from
+  the batch branch and refuses when it differs from the body or a stamp. So a
+  commit the batch owner adds between members is refused.
+- **The required checks** become `gate` and `batch`, the owner's step after one
+  batch has gone green under this.
+
+### Amended: main's own list of a batch's jobs (#605)
+
+The workflow and the gate's needs live in files a member can change. A member
+could take a job out of both, and the batch's run would be green with nothing
+skipped. So the merge list keeps its own list of the jobs every batch must
+report as passed, on main, beside the short list of jobs it may skip. A test
+holds that list to the workflows, so a new job is added to it on purpose.
+
 ## Related
 
 - [ADR-CV-009](ADR-CV-009-main-keeps-the-quality-levels.md)

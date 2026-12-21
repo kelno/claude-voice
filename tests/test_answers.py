@@ -8,6 +8,7 @@ import httpx
 import pytest
 from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
+from live_files import live_session
 from mcp.client import Client
 
 from claude_voice import answers, prompts
@@ -54,7 +55,7 @@ def build(tmp_path, switched_off):
         "status": "waiting",
         "cwd": str(tmp_path / "home"),
     }
-    (live / "1.json").write_text(json.dumps({**row, "waitingFor": "input needed"}))
+    live_session(live, {**row, "waitingFor": "input needed"})
     store = Store(tmp_path / "b.db")
     oauth = OAuthProvider(store, SECRET, HOST, static_token=SECRET)
     m = SessionManager(store, project_root=tmp_path / "home", client_factory=FakeClaude())
@@ -155,7 +156,9 @@ async def test_a_question_no_hook_waits_on_is_refused_as_on_the_screen(server):
     with book.waiting(prompt):
         answers.answer(book, "q1", "1", None)
         again = answers.answer(book, "q1", "2", None)
+        unfit = answers.answer(book, "q1", "not an option", None)  # refused before the choice is read
     assert again[0] == 410 and prompt["answer"] == {"answer": "Red"}
+    assert unfit == (410, {"answered": False, "status": 410, "say": answers.ON_THE_SCREEN})
 
 
 async def test_an_answered_question_is_not_listed_again(server):
@@ -304,7 +307,9 @@ def test_a_box_no_hook_holds_is_read_from_the_transcript_and_a_busy_session_wait
     }
     path = tmp_path / project_key_for_directory("/w") / "q.jsonl"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"type": "assistant", "message": {"content": [tool]}}) + "\n")
+    path.write_text(
+        json.dumps({"type": "assistant", "message": {"content": [tool]}}) + "\n", encoding="utf-8", newline=""
+    )
     scanned = answers.waiting_on(row, book, tmp_path)
     approval = answers.waiting_on({**row, "waitingFor": "permission prompt"}, book, tmp_path)
     busy = answers.waiting_on({**row, "status": "busy"}, book, tmp_path)
@@ -328,3 +333,119 @@ def test_a_wait_goes_on_and_is_counted_off_when_its_news_fails():
     with book.waiting(prompt):
         inside = prompt["hook"]["waiting"]
     assert inside == 1 and prompt["hook"]["waiting"] == 0
+
+
+# -- a terminal session's approval box: read out by voice, answered on the screen or the page ---
+
+
+def approval(command="pytest -q tests/test_x.py", session="c-1"):
+    return {"session_id": session, "kind": "approval", "tool": "Bash", "input": {"command": command}, "cwd": "/w"}
+
+
+async def answered_on_the_page(h, pid, wait):
+    await h.post(f"/api/v1/prompts/{pid}", json={"decision": "deny"}, headers=BEARER)
+    return (await wait).json()
+
+
+async def test_an_approval_box_a_hook_waits_on_is_listed_for_the_voice(server):
+    async with http(server) as h, Client(server) as c:
+        unwaited = (await h.post("/api/v1/prompts", json=approval("ls"), headers=BEARER)).json()["id"]
+        pid, wait = await opened_and_waiting(h, approval())
+        listed = await call(c, "list_pending_approvals")
+        await answered_on_the_page(h, pid, wait)
+        after = await call(c, "list_pending_approvals")
+    (box,) = listed["boxes"]
+    assert box["id"] == pid != unwaited and box["session_name"] == "painter"
+    assert box["tool"] == "Bash" and box["input"] == "pytest -q a path"
+    assert listed["approvals"] == [] and listed["questions"] == []
+    assert after["boxes"] == []
+
+
+@pytest.mark.parametrize("tool", ["approve", "deny"])
+async def test_the_voice_never_answers_a_box_a_terminal_sessions_hook_holds(server, tool):
+    async with http(server) as h, Client(server) as c:
+        pid, wait = await opened_and_waiting(h, approval())
+        tried = await c.call_tool(tool, {"approval_id": pid})
+        still = await call(c, "list_pending_approvals")
+        answered = await answered_on_the_page(h, pid, wait)
+    assert tried.is_error and tried.content[0].text.endswith(answers.READ_ONLY)
+    assert [b["id"] for b in still["boxes"]] == [pid]  # the voice's try left it waiting
+    assert answered == {"decision": "deny"}  # the page's answer is the one that reached it
+
+
+#: Commands carrying a made-up secret, each with the secret's text.
+SECRETS = [
+    ("aws s3 ls --key AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+    ("git clone https://someone:pa55word@git.example.test/r.git", "pa55word"),
+    ("mysql -pHunter2 -h db", "Hunter2"),
+    ("""curl -d '{"token":"tok3n-value"}' https://x.test""", "tok3n-value"),
+    ("curl -u admin:Pa55word! https://x.test", "Pa55word"),
+    ("aws configure set secret wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "bPxRfiCYEXAMPLEKEY"),
+    ("psql postgres://app:hunter2@db/main", "hunter2"),
+    ("unlock --passphrase 'correct horse battery staple'", "battery"),
+    ("curl -H 'Authorization: Bearer abc123def456' https://x.test", "abc123def456"),
+    ("gh auth login --with-token ghp_aaaaBBBBccccDDDDeeeeFFFFgggg1234", "ghp_aaaa"),
+    ("API_KEY=abc123 make", "abc123"),
+    ("deploy --password hunter2 --host x", "hunter2"),
+    ("vault login s3cr3tpass", "s3cr3tpass"),
+    ("echo hunter2", "hunter2"),
+    ("echo hunter", "hunter"),
+    ("unlock correct-horse-battery", "correct-horse-battery"),
+    ("not 'closed", "closed"),
+]
+
+
+@pytest.mark.parametrize(("command", "secret"), SECRETS)
+def test_a_box_read_to_the_voice_carries_only_words_known_to_be_plain(command, secret):
+    line = answers.spoken("Bash", command)
+    assert secret not in line and "more words" in line
+
+
+def test_a_path_is_read_to_the_voice_by_its_kind_never_its_name():
+    assert answers.spoken("Bash", "cat ./hunter2") == "cat a path"
+    assert answers.spoken("Bash", "ls -l /home/someone/hunter2/") == "ls -l a path"
+    assert answers.spoken("Bash", "./hunter2 --help") == "a program --help"
+    assert answers.spoken("Read", "./hunter2") == "Read a file"
+    assert "hunter2" not in answers.spoken("Write", "/tmp/hunter2.txt")
+
+
+def test_a_program_run_by_its_path_is_named_only_when_known():
+    assert answers.spoken("Bash", "/usr/bin/hunter2") == "a program"
+    assert answers.spoken("Bash", "/usr/local/bin/hunter2 -v") == "a program -v"
+    assert answers.spoken("Bash", "/usr/bin/git") == "git"
+
+
+def test_a_program_run_by_a_path_is_named_only_from_a_system_folder():
+    assert answers.spoken("Bash", "./git push origin main") == "a program and 3 more words"
+    assert answers.spoken("Bash", "/home/someone/bin/git status") == "a program and 1 more words"
+    assert answers.spoken("Bash", "/usr/local/bin/git status") == "git status"
+    assert answers.spoken("Bash", "/bin/git log") == "git log"
+
+
+def test_only_a_known_program_shows_the_words_after_it():
+    assert answers.spoken("Bash", "/usr/bin/git status") == "git status"
+    assert answers.spoken("Bash", "docker compose up") == "docker compose up"
+    assert answers.spoken("Bash", "echo hunter") == "echo and 1 more words"
+    assert answers.spoken("Bash", "unlock correct-horse-battery") == "unlock and 1 more words"
+
+
+def test_a_plain_command_is_read_out_whole_and_a_long_one_is_cut():
+    path = "/home/someone/projects/a-long-folder-name-for-work/src/module_name.py"
+    assert answers.spoken("Bash", f"uv run pytest -q {path}") == "uv run pytest -q a path"
+    assert answers.spoken("Bash", "git status --short") == "git status --short"
+    long = answers.spoken("Bash", "cat " + " ".join(f"./f{i}.py" for i in range(40)))
+    assert len(long) <= answers.SPOKEN_INPUT + 1 and long.endswith("…")
+
+
+def test_a_file_tool_is_read_out_by_its_kind_and_any_other_tool_by_its_name():
+    assert answers.spoken("Read", "./notes/plan.md") == "Read a file"
+    assert answers.spoken("Edit", "./src/app.py") == "Edit a file"
+    assert answers.spoken("Edit", "./src/app.py", cut=True) == "Edit"
+    assert answers.spoken("WebFetch", '{"url": "https://u:p@x.test"}') == "WebFetch"
+
+
+def test_an_approval_box_is_news_once_a_hook_waits_on_it():
+    prompt = {"id": "p1", "session": "c-1", "kind": "approval", "tool": "Bash", "input": "rm -rf build"}
+    who, kind, text = answers.news(prompt, [{"sessionId": "c-1", "name": "painter"}])
+    assert (who, kind) == ("painter", "needs_answer")
+    assert text == "painter asks to run Bash" and "rm" not in text

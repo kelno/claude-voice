@@ -50,7 +50,7 @@ def queuing(box, world):
     async def deliver(target, text):
         out = await handed(target, text)
         if box.queues and (out or {}).get("delivered"):
-            path = transcripts.transcript_path(target["sessionId"], str(root / "billing"), tmp_path / "projects")
+            path = transcripts.transcript_path(tmp_path / "projects", str(root / "billing"), target["sessionId"])
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"type": "queue-operation", "operation": "enqueue", "content": text}) + "\n")

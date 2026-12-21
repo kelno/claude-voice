@@ -69,6 +69,17 @@ what to add on the hub. Then:
   run in a plain terminal, such as `claude-voice plugins approve <name>`. Never
   run it for them, and never pipe an answer into it.
 
+## Answering the voice
+
+The voice asks a session something through `ask_active_session`, or as a message
+that ends "Your reply is read by the voice".
+
+- **Answer in the reply text of that same turn.** The voice reads it from there.
+- **Never send the answer by a separate SendMessage.** The name it goes to can
+  belong to a relay session that has already moved on, and then nobody hears it.
+- **Answer first, and keep that turn short.** The person is listening, often
+  while driving. Other work goes in a later turn.
+
 ## When something fails
 
 - **`check` is not ready:** do its `fix`.
@@ -125,6 +136,25 @@ here is that line in full (rule-packs v1 notes, 4a51663e38be):
 > folder per job. *Why: the gate and the permission rules judge one plain command;
 > anything else, and any rule word inside a body, stops at the owner's box.*
 
+## Working without stopping the owner
+
+These habits keep a session from raising boxes. The line quoted above has the
+full form.
+
+- **One plain command per shell call.** No `&&`, `;` or `|`, and no awk or sed
+  programs. Read files with Read, and change them with Edit or Write. Search
+  with one plain grep per call: a fixed word, no backslashes, and `-e` before a
+  pattern that starts with a dash. Or use the Grep tool where the session has
+  one. This is a habit; nothing enforces it.
+- **gh commands carry literal values only.** No `$` and no loops, and one gh
+  command per call. Text that holds a `$` goes in a file, passed with
+  `--body-file`. The session hook refuses a gh command that breaks this.
+- **Workers never write under a `.claude/` folder**, memory included. A note
+  worth keeping goes to the manager as a message. Such a write always raises a
+  box, so it is caught but not refused.
+- **When a box or a refusal comes anyway**, tell the manager the exact command.
+  Never try it again in another form. This is a habit; nothing enforces it.
+
 ## When you are changing claude-voice itself
 
 If you are the session working in this repository on the owner's own machine,
@@ -143,7 +173,8 @@ If you are a session working on this repository, rather than installing it:
 - Keep the quality ratchet: `uv run python scripts/ratchet.py check --base origin/main`
   must hold. Never make a measure worse without a `Ratchet-Exception:` line in
   the pull request saying why. Main keeps the levels, and the time the suite
-  takes is shown, never judged.
+  takes is shown, never judged. Before every push, run its quick form, `--fast`, and
+  `scripts/mutate.py --changed-since origin/main`; never a throwaway script of your own.
 - Push only to your owner's fork; a pull request goes to
   `roykollensvendsen/claude-voice` with `gh pr create --repo`.
 - You may rebase your own pull-request branch and push it again, with

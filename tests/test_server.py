@@ -276,6 +276,7 @@ async def test_status_tools_are_marked_read_only_so_clients_need_no_confirmation
         "update_status",
         "session_tree",
         "org_chart",
+        "claims_list",
         "health",
         "check_dependencies",
         "digest_session",
@@ -287,6 +288,7 @@ async def test_status_tools_are_marked_read_only_so_clients_need_no_confirmation
         "wait_for_session",
         "developer_mode_request",  # a question only; the confirm is what switches
         "plugin_approve_request",
+        "use_read_tool",  # reaches only plugin tools that only read (#405)
     }
     for name in read_only & set(tools):  # a tool the fork switched off is not listed
         ann = tools[name].annotations
@@ -378,7 +380,9 @@ def live_entry(directory, pid, sid, cwd, name, status="busy", minutes_ago=2):
                 "kind": "interactive",
                 "updatedAt": now - minutes_ago * 60000,
             }
-        )
+        ),
+        encoding="utf-8",
+        newline="",
     )
 
 
@@ -389,7 +393,7 @@ async def test_active_sessions_are_the_running_claude_code_processes(tmp_path, r
     live.mkdir()
     live_entry(live, os.getpid(), "c-1", str(root / "app"), "app-fix", "busy")
     live_entry(live, 2**22 + 12345, "c-2", str(root / "lib"), "dead-one", "idle")
-    (live / "garbage.json").write_text("{not json")
+    (live / "garbage.json").write_text("{not json", encoding="utf-8", newline="")
     convs = FakeConversations([conversation("c-1", str(root / "app"), "Fix")])
     m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
     async with Client(build_server(m, conversations=convs, live_dir=live)) as client:

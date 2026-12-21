@@ -17,6 +17,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from . import hook_entry
+
 logger = logging.getLogger(__name__)
 
 BUILT_IN = Path(__file__).with_name("roles.toml")
@@ -25,6 +27,9 @@ USER_FILE = Path("~/.config/claude-voice/roles.toml")
 SETTINGS_DIR = Path("~/.local/state/claude-voice/roles")
 #: Permission modes that would let a role's session skip the checks, never accepted from a role's file.
 SKIPS = ("bypassPermissions", "acceptEdits", "dontAsk")
+#: The one mode a role's entry in the owner's roles file may start its session in: it never
+#: shows a box, and refuses what would ask.
+DONT_ASK = "dontAsk"
 #: The rule lists in a settings file's permissions.
 RULE_LISTS = ("allow", "ask", "deny")
 WAITING = "Wait for the owner to say what they want changed."
@@ -34,6 +39,13 @@ MERGE_DENIES = ("Bash(gh pr merge*)", "Bash(gh -R * pr merge*)", "Bash(gh --repo
 #: Upstreams whose approved pull requests land in batches, merged by the manager alone
 #: (ADR-CV-023). Today that is only the bridge's own.
 BATCHED = ("roykollensvendsen/claude-voice",)
+#: The organisation the bridge's own roles belong to, unless a role names another.
+ORG = "voice"
+#: The fingerprints of the installed rule packs; only the owner's install writes it.
+PINS = Path("~/.config/claude-voice/orgs/pins.json")
+#: The packs and their install records, refused to every role's writes (org-rules v1.2 §2).
+PACK_FOLDERS = (".config/claude-voice/orgs/**", ".local/state/claude-voice/orgs/**")
+PERMISSIONS = Path(__file__).with_name("permissions.json")
 
 
 def denies_merges(role: dict[str, Any]) -> bool:
@@ -84,7 +96,24 @@ def _built_in() -> dict[str, dict[str, Any]]:
         # RULE: merges is honoured only from the owners own roles file
         if role.pop("merges", None) is not None:
             logger.warning("the built-in role %s says it merges; it is ignored", name)
+        # RULE: a permission mode is honoured only from the owners own roles file
+        if role.pop("permission_mode", None) is not None:
+            logger.warning("the built-in role %s names a permission mode; it is ignored", name)
     return found
+
+
+def permission_mode(role: dict[str, Any]) -> str | None:
+    """The mode the role's session starts in: "dontAsk", the one value accepted, or None to
+    start as before. Any other value is a LookupError naming the field, so the role does not
+    start. A looser mode would let the session act where the owner should be asked."""
+    mode = role.get("permission_mode")
+    # RULE: a role permission mode other than dont ask refuses the start
+    if mode is not None and mode != DONT_ASK:
+        raise LookupError(
+            f'The role\'s permission_mode is {mode!r}; the only value it takes is "{DONT_ASK}". '
+            "Set that, or remove permission_mode from the role."
+        )
+    return mode
 
 
 def own_clone() -> Path | None:
@@ -109,11 +138,21 @@ def first_message(role: dict[str, Any], folder: Path, task: str | None) -> str:
     return text.replace("{task}", task.strip() if task and task.strip() else WAITING).strip()
 
 
+def issue_task(issue: str, task: str | None) -> str:
+    """The task a start for `issue` (owner/name#number) carries: the issue's number and the
+    caller's own words. The issue's text is anyone's to write, so it is never fetched into it."""
+    words = task.strip() if task else ""
+    # RULE: a start for an issue names its number and the caller's words in the first message
+    return f"Issue {issue}. {words}".strip()
+
+
 def guard_settings(role: dict[str, Any]) -> str | None:
     """Claude Code settings that run the guard before every shell command of a role's session.
     A role that asks for the guard gets the push check; a role with its own settings file and no
     guard gets the guard's check on deletes; a role denied merges with neither gets only the check
     on merges, and any other role gets no hook at all. See `denies_merges` for who may merge."""
+    # Nothing reads this guard slot back today. Anything that ever does must read its start file
+    # through hook_entry.start_path(command, "guard"), so a session hook written here names none.
     upstream = str(role.get("upstream") or "")
     only_deletes = bool(role.get("settings")) and not role.get("guard")
     denied = denies_merges(role)
@@ -122,7 +161,10 @@ def guard_settings(role: dict[str, Any]) -> str | None:
     out: dict[str, Any] = {
         "hooks": {
             "PreToolUse": [
-                {"matcher": "Bash", "hooks": [{"type": "command", "command": _guard_command(role, upstream)}]}
+                {
+                    "matcher": "Bash",
+                    "hooks": [{"type": "command", "command": _guard_command(role, upstream, only_deletes, denied)}],
+                }
             ]
         }
     }
@@ -132,15 +174,15 @@ def guard_settings(role: dict[str, Any]) -> str | None:
     return json.dumps(out)
 
 
-def _guard_command(role: dict[str, Any], upstream: str) -> str:
-    """The guard's command line for a role, with the checks `guard_settings` describes."""
-    only_deletes = bool(role.get("settings")) and not role.get("guard")
-    denied = denies_merges(role)
+def _guard_command(role: dict[str, Any], upstream: str, only_deletes: bool, denied: bool) -> str:
+    """The guard's command line for a role, with the checks `guard_settings` describes. It takes
+    that function's own reading of the role, so the two can't disagree on which checks apply."""
     # RULE: the push guard runs isolated from the sessions folder
-    command = f"{shlex.quote(sys.executable)} -I -m claude_voice.guard --upstream {shlex.quote(upstream)}"
+    entry = shlex.quote(str(Path(hook_entry.__file__).resolve()))
+    command = f"{shlex.quote(sys.executable)} -I {entry} guard --upstream {shlex.quote(upstream)}"
     # RULE: own-clone mode is on only when the role entry names it exactly
-    if role.get("push_mode") == "own-clone" and not only_deletes:
-        command += " --push-mode own-clone"
+    if role.get("push_mode") in ("own-clone", "branches") and not only_deletes:
+        command += f" --push-mode {role['push_mode']}"
     # RULE: a role with its own settings and no guard gets the delete check
     if only_deletes:
         command += " --push-mode no-deletes"
@@ -149,19 +191,75 @@ def _guard_command(role: dict[str, Any], upstream: str) -> str:
         command += " --push-mode merges-only"
     if not denied:
         command += " --merges"
+    # RULE: a role with the guard is held to its own folder and repository
+    if role.get("guard"):
+        command += f" --stay-in {shlex.quote(str(folder_for(role)))}"
     return command
 
 
-def settings_for(role: dict[str, Any], name: str = "") -> str | None:
-    """A role session's whole settings: the role's own file, if it names one, with the guard laid
-    over it. The merge only adds: every hook and deny of either side is kept."""
+def _pins(path: Path, org: str) -> tuple[str, str] | None:
+    """The installed shared and organisation pack shas, or None before both are installed."""
+    try:
+        found = json.loads(path.expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, dict):
+        return None
+    shared, own = found.get("_shared"), found.get(org)
+    # RULE: before the packs are installed a lane gets no hook
+    return (shared, own) if isinstance(shared, str) and isinstance(own, str) else None
+
+
+def _rules_hooks(org: str, pinned: tuple[str, str]) -> dict[str, Any]:
+    """The start hooks that read a session its organisation's rules, run isolated as the bridge."""
+    from .org_rules import COMMAND
+
+    def hook(event: str) -> list[dict[str, Any]]:
+        words = [*COMMAND, "emit", org, "--event", event, "--shared-sha", pinned[0], "--sha", pinned[1]]
+        return [{"matcher": "*", "hooks": [{"type": "command", "command": shlex.join(words)}]}]
+
+    return {event: hook(event) for event in ("SessionStart", "SubagentStart")}
+
+
+def _pack_denies(home: Path) -> list[str]:
+    """Edit, Write and the shell's writing commands, refused on the packs and their records."""
+    from . import owner_rules
+
+    with PERMISSIONS.open(encoding="utf-8") as f:
+        writers = json.load(f)["what later runs as the owner"]["writers"]
+    rules = owner_rules.runs_as_owner({"home": list(PACK_FOLDERS), "writers": writers})
+    return [rule.replace("{home}", str(home)) for rule in rules]
+
+
+def bridge_settings(role: dict[str, Any], pins_file: Path = PINS, home: Path | None = None) -> dict[str, Any]:
+    """What the bridge lays over every role: the guard of `guard_settings`; for a role that is
+    not a manager, the hooks that read it its rules once the packs are installed; and for every
+    role, no writes to the packs."""
     guard = guard_settings(role)
+    out: dict[str, Any] = json.loads(guard) if guard else {}
+    org = str(role.get("org") or ORG)
+    pinned = _pins(pins_file, org)
+    # RULE: a manager is not told the lanes rules
+    if pinned is not None and not role.get("manager"):
+        out["hooks"] = {**out.get("hooks", {}), **_rules_hooks(org, pinned)}
+    denies = [*out.get("permissions", {}).get("deny", [])]
+    # RULE: no role may write the packs or their records
+    denies += _pack_denies(home or Path.home())
+    # RULE: the pack denies are added beside the guards other permissions
+    out["permissions"] = {**out.get("permissions", {}), "deny": denies}
+    return out
+
+
+def settings_for(role: dict[str, Any], name: str = "", pins_file: Path = PINS, home: Path | None = None) -> str:
+    """A role session's whole settings: the role's own file, if it names one, with what
+    `bridge_settings` adds laid over it. The merge only adds: every hook and deny of either
+    side is kept."""
+    extra = bridge_settings(role, pins_file, home)
     if not role.get("settings"):
-        return guard
+        return json.dumps(extra)
     path, own, digest = _read_settings(str(role["settings"]), str(role.get("settings_sha256") or ""))
     # RULE: each launch logs the settings files fingerprint
     logger.info("role %s starts with settings %s (sha256 %s)", name, path, digest)
-    extra = json.loads(guard) if guard else {}
     hooks = {**own.get("hooks", {})}
     for event, entries in extra.get("hooks", {}).items():
         # RULE: the guard hook is kept beside the files own hooks

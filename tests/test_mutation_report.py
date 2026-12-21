@@ -9,6 +9,8 @@ import importlib.util
 import json
 import pathlib
 
+from fresh_runner import fresh_runner
+
 ROOT = pathlib.Path(__file__).parent.parent
 
 
@@ -26,8 +28,8 @@ RESULTS = [
 ]
 
 
-def test_the_report_counts_only_rules_whose_own_test_went_red():
-    figures = _mutate().figures(RESULTS)
+def test_the_mutation_report_counts_only_rules_whose_own_test_went_red():
+    figures = fresh_runner().figures(RESULTS)
     assert (figures["killed"], figures["total"]) == (1, 3)
 
 
@@ -41,14 +43,14 @@ def test_the_report_is_written_where_the_checks_ask(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     to = tmp_path / "mutations.json"
     _mutate().publish(to, RESULTS)
-    assert json.loads(to.read_text())["total"] == 3
+    assert json.loads(to.read_text(encoding="utf-8"))["total"] == 3
 
 
 def test_in_a_check_the_readable_table_goes_to_the_runs_summary(tmp_path, monkeypatch):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     _mutate().publish(None, RESULTS)
-    assert "| a lucky rule | 1 | `test_a_lucky_rule` | NO |" in summary.read_text()
+    assert "| a lucky rule | 1 | `test_a_lucky_rule` | NO |" in summary.read_text(encoding="utf-8")
 
 
 def test_the_ratchet_asks_the_mutation_run_for_its_report(tmp_path, monkeypatch):

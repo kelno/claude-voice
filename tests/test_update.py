@@ -2,14 +2,18 @@
 
 import json
 import os
+import pathlib
+import shlex
 import subprocess
 import sys
 import time
 from types import SimpleNamespace
 
 import pytest
+from homes import point_home
+from test_runs_as_owner import PACKAGE, loaded_by
 
-from claude_voice import updater
+from claude_voice import hook_entry, updater
 
 
 def git(folder, *args):
@@ -17,7 +21,7 @@ def git(folder, *args):
 
 
 def commit(folder, name):
-    (folder / name).write_text(name)
+    (folder / name).write_text(name, encoding="utf-8")
     git(folder, "add", name)
     git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"Add {name}")
     return git(folder, "rev-parse", "HEAD")
@@ -66,7 +70,7 @@ def run(clone, tmp_path, service, tests_pass=True, tested=True):
         healthy=service.health,
         note=service.note,
     )
-    steps = [s["step"] for s in json.loads(log.read_text())["steps"]]
+    steps = [s["step"] for s in json.loads(log.read_text(encoding="utf-8"))["steps"]]
     return outcome, steps
 
 
@@ -84,19 +88,317 @@ def test_a_newer_version_is_pulled_tested_and_started(install, tmp_path):
     service = Service()
     outcome, steps = run(clone, tmp_path, service)
     assert outcome["result"] == "updated" and git(clone, "rev-parse", "HEAD") == new
-    assert steps == ["check", "fetch", "pull", "install", "test", "restart", "verify", "rules", "done"]
+    assert steps == ["check", "fetch", "start file", "pull", "install", "test", "restart", "verify", "rules", "done"]
     assert service.restarts == 1
+
+
+START = "src/claude_voice/hook_entry.py"
+#: Every file both hooks load from the start file, as the full walk over the bridge's code finds
+#: them: the session hook and its helpers, the push guard and what it imports, the package's start.
+LOADED = sorted(f"src/claude_voice/{name}.py" for name in loaded_by(PACKAGE, "hook_entry") - {"hook_entry"})
+
+
+def _with_start_file(tmp_path, checkout=()):
+    """A project holding the bridge's own start file and every file it loads, and a real clone
+    whose settings start it. `checkout` is given to git for the clone alone, as a system setting
+    would be: the update's own git never sees it."""
+    origin, clone = (os.path.realpath(tmp_path) / pathlib.Path(name) for name in ("origin", "clone"))
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    (origin / START).parent.mkdir(parents=True)
+    for path in (START, *LOADED):
+        (origin / path).write_bytes((PACKAGE / pathlib.Path(path).name).read_bytes())
+    # The copies hold real lines. Kept as bytes, they check out the same under any line-ending
+    # setting, so a clone made with one the update's git leaves out still reads as clean.
+    (origin / ".gitattributes").write_bytes(b"* -text\n")
+    git(origin, "add", "-A")
+    git(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "Add the hook files")
+    subprocess.run(["git", *checkout, "clone", "-q", str(origin), str(clone)], check=True)
+    return origin, clone
+
+
+def _hook_starts(clone, start):
+    # Quoted as the bridge writes it, so a Windows path keeps its backslashes when read back.
+    _hook_written(clone, f"python3 -I {shlex.quote(str(start))} session --repos a/b")
+
+
+def _hook_written(clone, command):
+    (clone / ".claude").mkdir(exist_ok=True)
+    settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]}}
+    (clone / ".claude" / "settings.local.json").write_text(json.dumps(settings), encoding="utf-8")
+
+
+def _stopped_untouched(clone, before, outcome, steps, check):
+    assert outcome["result"] == "stopped" and f"start file's {check} check failed" in outcome["detail"]
+    assert steps == ["check", "fetch", "start file"]
+    assert git(clone, "rev-parse", "HEAD") == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a folder link needs extra rights on Windows")
+def test_an_update_stops_before_the_merge_when_the_start_file_lies_in_a_bad_place(tmp_path):
+    origin, clone = _with_start_file(tmp_path)
+    (clone.parent / "link").symlink_to(clone, target_is_directory=True)
+    _hook_starts(clone, clone.parent / "link" / START)
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    service = Service()
+    outcome, steps = run(clone, tmp_path, service)
+    _stopped_untouched(clone, before, outcome, steps, "place")
+    assert f"symlink at {clone.parent / 'link'}" in outcome["detail"]
+    # The place is judged before the start file's path is made relative to the clone, which a
+    # linked path is not: the update names the place and its fix, never a path error.
+    assert hook_entry.WRITTEN_FIX in outcome["detail"] and service.restarts == 0
+
+
+def test_an_update_stops_before_the_merge_when_the_new_version_has_no_start_file_there(tmp_path):
+    origin, clone = _with_start_file(tmp_path)
+    _hook_starts(clone, clone / START)
+    before = git(clone, "rev-parse", "HEAD")
+    git(origin, "mv", START, "src/claude_voice/moved.py")
+    git(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "Move the start file")
+    service = Service()
+    outcome, steps = run(clone, tmp_path, service)
+    _stopped_untouched(clone, before, outcome, steps, "presence")
+    assert START in outcome["detail"] and (clone / START).exists()
+
+
+def test_an_update_stops_before_the_merge_when_the_start_file_lies_outside_this_checkout(tmp_path):
+    """The update can only vouch for a start file inside the clone it changes; one elsewhere,
+    in a real place, is not checked, so the update stops rather than go ahead unchecked."""
+    origin, clone = _with_start_file(tmp_path)
+    elsewhere = pathlib.Path(os.path.realpath(tmp_path)) / "elsewhere" / START
+    elsewhere.parent.mkdir(parents=True)
+    elsewhere.write_text("x", encoding="utf-8")
+    _hook_starts(clone, elsewhere)
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    service = Service()
+    outcome, steps = run(clone, tmp_path, service)
+    _stopped_untouched(clone, before, outcome, steps, "outside")
+    assert "outside this checkout" in outcome["detail"] and str(elsewhere) in outcome["detail"]
+    assert hook_entry.WRITTEN_FIX in outcome["detail"] and service.restarts == 0
+
+
+def test_an_update_stops_before_the_merge_when_the_settings_cannot_be_read(tmp_path):
+    """Settings that cannot be read leave the session hook's start file unknown; going ahead
+    would be a guess, so the update stops and names the file."""
+    origin, clone = _with_start_file(tmp_path)
+    (clone / ".claude").mkdir()
+    settings = clone / ".claude" / "settings.local.json"
+    settings.write_text("{ not json", encoding="utf-8")
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    service = Service()
+    outcome, steps = run(clone, tmp_path, service)
+    _stopped_untouched(clone, before, outcome, steps, "settings")
+    assert str(settings) in outcome["detail"] and service.restarts == 0
+
+
+def test_an_update_whose_settings_name_no_session_hook_goes_ahead(tmp_path):
+    origin, clone = _with_start_file(tmp_path)
+    _hook_written(clone, "echo another tool's own hook")
+    new = commit(origin, "b")
+    outcome, _ = run(clone, tmp_path, Service())
+    assert outcome["result"] == "updated" and git(clone, "rev-parse", "HEAD") == new
+
+
+def test_an_update_stops_before_the_merge_when_it_finds_no_start_file_its_session_hook_names(tmp_path, monkeypatch):
+    """The bridge's own session hook is there, yet no start file can be read from it; going
+    ahead would leave that hook unchecked, so the update stops and gives the fix."""
+    origin, clone = _with_start_file(tmp_path)
+    _hook_starts(clone, clone / START)
+    monkeypatch.setattr(hook_entry, "start_path", lambda command, kind: None)
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    service = Service()
+    outcome, steps = run(clone, tmp_path, service)
+    _stopped_untouched(clone, before, outcome, steps, "unknown")
+    assert "claude-voice permissions" in outcome["detail"] and service.restarts == 0
+
+
+@pytest.mark.parametrize(
+    ("check", "written", "fix"),
+    [
+        ("old-form", "python3 -I {clone}/src/claude_voice/session_hook.py --repos a/b", "write it again"),
+        ("misplaced", "python3 -I {clone}/src/claude_voice/hook_entry.py guard", "remove that hook"),
+        ("unknown", "python3 {clone}/src/claude_voice/hook_entry.py session --repos a/b", "write it again"),
+    ],
+)
+def test_an_update_stops_before_the_merge_when_the_session_slot_holds_no_hook_it_can_judge(
+    tmp_path, check, written, fix
+):
+    """Only the exact command the bridge writes names a start file the update can check; the
+    old form, a guard in the session's place, or a command of another shape would be a guess."""
+    origin, clone = _with_start_file(tmp_path)
+    _hook_written(clone, written.format(clone=clone))
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    service = Service()
+    outcome, steps = run(clone, tmp_path, service)
+    _stopped_untouched(clone, before, outcome, steps, check)
+    assert fix in outcome["detail"] and "claude-voice permissions" in outcome["detail"]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "python3 -m claude_voice.hook_entry session --repos a/b",
+        "claude-voice hook session",
+        "python3 {link}/tools/run.py session",
+        "python3 ./tools/run.py session",
+        "python3 ~/clone/tools/run.py session",
+        "python3 $HOME/clone/tools/run.py session",
+    ],
+    ids=["module", "console-script", "link", "relative", "tilde", "home-variable"],
+)
+def test_an_update_stops_before_the_merge_when_the_session_slot_reaches_the_bridge_another_way(
+    tmp_path, monkeypatch, written
+):
+    """A command is the bridge's own when it names the bridge, or a path in it reaches this
+    checkout by any spelling; only a command with neither is another tool's hook."""
+    origin, clone = _with_start_file(tmp_path)
+    (tmp_path / "link").symlink_to(clone)
+    point_home(monkeypatch, tmp_path)
+    _hook_written(clone, written.format(link=tmp_path / "link"))
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    outcome, steps = run(clone, tmp_path, Service())
+    _stopped_untouched(clone, before, outcome, steps, "unknown")
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["tool --path=/opt/lib:~/clone/src session", "tool /opt/lib:${HOME}/clone/src session"],
+    ids=["equals-then-list", "list-with-braced-home"],
+)
+def test_a_path_in_a_list_or_after_an_equals_sign_is_read_on_its_own(tmp_path, monkeypatch, written):
+    """A search path or an option's value can carry a path into this checkout after a ":" or
+    an "="; each piece is a path of its own, and ${HOME} reads the same as $HOME."""
+    origin, clone = _with_start_file(tmp_path)
+    point_home(monkeypatch, tmp_path)
+    _hook_written(clone, written)
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    outcome, steps = run(clone, tmp_path, Service())
+    _stopped_untouched(clone, before, outcome, steps, "unknown")
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "python3 $TOOLS/run.py session",
+        "python3 $CLAUDE_PROJECT_DIR/tools/run.py session",
+        "python3 ${CLAUDE_PROJECT_DIR}/tools/run.py session",
+        "python3 `pwd`/tools/run.py session",
+        "python3 /opt/${TOOLS}/run.py session",
+    ],
+    ids=["other-variable", "project-dir", "braced-project-dir", "backtick", "variable-inside-a-full-path"],
+)
+def test_a_path_behind_any_variable_but_home_is_the_bridge_s_own(tmp_path, monkeypatch, written):
+    """The update cannot know what a variable holds when the hook runs; Claude Code points
+    CLAUDE_PROJECT_DIR at this checkout. Going ahead on a guess is wrong, so it stops."""
+    origin, clone = _with_start_file(tmp_path)
+    monkeypatch.setenv("TOOLS", str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    _hook_written(clone, written)
+    before = git(clone, "rev-parse", "HEAD")
+    commit(origin, "b")
+    outcome, steps = run(clone, tmp_path, Service())
+    _stopped_untouched(clone, before, outcome, steps, "unknown")
+
+
+def _turn_into(path, kind):
+    """Put a link or a folder where a committed file was, as a new version might."""
+    path.unlink()
+    if kind == "link":
+        path.symlink_to("elsewhere.py")
+    else:
+        path.mkdir()
+        (path / "inside.py").write_text("x", encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a committed link needs extra rights on Windows")
+@pytest.mark.parametrize("kind", ["link", "folder"])
+@pytest.mark.parametrize("name", [START, *LOADED])
+def test_an_update_stops_before_the_merge_when_a_hook_file_in_the_new_version_is_not_a_plain_file(tmp_path, name, kind):
+    """Presence alone would pass a link or a folder; after the merge every shell command would
+    be refused, since a hook could not load it. Each file either hook loads is checked."""
+    origin, clone = _with_start_file(tmp_path)
+    _hook_starts(clone, clone / START)
+    before = git(clone, "rev-parse", "HEAD")
+    _turn_into(origin / name, kind)
+    git(origin, "add", "-A")
+    git(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"Make {name} a {kind}")
+    service = Service()
+    outcome, steps = run(clone, tmp_path, service)
+    _stopped_untouched(clone, before, outcome, steps, "mode")
+    assert name in outcome["detail"] and service.restarts == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a committed link needs extra rights on Windows")
+def test_an_update_checks_a_file_a_hook_starts_to_load_in_the_new_version(tmp_path):
+    """A file the new version's guard starts to import is found from the code itself, and checked."""
+    origin, clone = _with_start_file(tmp_path)
+    _hook_starts(clone, clone / START)
+    before = git(clone, "rev-parse", "HEAD")
+    guard = origin / "src/claude_voice/guard.py"
+    guard.write_text(guard.read_text(encoding="utf-8") + "\nfrom claude_voice import added\n", encoding="utf-8")
+    (origin / "src/claude_voice/added.py").symlink_to("elsewhere.py")
+    git(origin, "add", "-A")
+    git(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "Load a new file")
+    outcome, steps = run(clone, tmp_path, Service())
+    _stopped_untouched(clone, before, outcome, steps, "mode")
+    assert "src/claude_voice/added.py" in outcome["detail"]
+
+
+def test_an_update_whose_start_file_stays_in_a_real_place_goes_ahead(tmp_path):
+    origin, clone = _with_start_file(tmp_path)
+    _hook_starts(clone, clone / START)
+    new = commit(origin, "b")
+    outcome, steps = run(clone, tmp_path, Service())
+    assert outcome["result"] == "updated" and git(clone, "rev-parse", "HEAD") == new
+    assert "start file" in steps
+
+
+def test_a_clone_checked_out_with_crlf_endings_is_not_taken_for_local_changes(tmp_path):
+    """Git for Windows turns on CRLF endings in its system settings, which the update's own git
+    leaves out. The test project keeps its files' bytes as they are, so its clone reads as clean
+    under that setting. This proves the test project, not a real clone of the bridge."""
+    origin, clone = _with_start_file(tmp_path, checkout=("-c", "core.autocrlf=true"))
+    _hook_starts(clone, clone / START)
+    new = commit(origin, "b")
+    outcome, steps = run(clone, tmp_path, Service())
+    assert outcome["result"] == "updated" and git(clone, "rev-parse", "HEAD") == new
+    assert "start file" in steps
+
+
+def test_an_update_merges_exactly_the_commit_it_checked(tmp_path):
+    """A newer commit that reaches the clone after the check is not merged: it was never checked."""
+    origin, clone = _with_start_file(tmp_path)
+    checked_one = commit(origin, "b")
+    git(clone, "fetch", "-q")
+    checked = []
+
+    def place(repo, target):
+        checked.append(target)
+        commit(origin, "c")
+        git(clone, "fetch", "-q")  # the project's branch moves on while the update runs
+        return None
+
+    stopped = updater._merge(clone, updater.Log(tmp_path / "update.json"), place)
+    assert stopped is None and checked == [checked_one]
+    assert git(clone, "rev-parse", "HEAD") == checked_one
 
 
 def test_local_changes_stop_the_update_before_anything_is_touched(install, tmp_path):
     origin, clone = install
     commit(origin, "b")
-    (clone / "a").write_text("my own change")
+    (clone / "a").write_text("my own change", encoding="utf-8")
     before = git(clone, "rev-parse", "HEAD")
     service = Service()
     outcome, steps = run(clone, tmp_path, service)
     assert outcome["result"] == "stopped" and "local changes" in outcome["detail"]
-    assert git(clone, "rev-parse", "HEAD") == before and (clone / "a").read_text() == "my own change"
+    assert git(clone, "rev-parse", "HEAD") == before and (clone / "a").read_text(encoding="utf-8") == "my own change"
     assert service.restarts == 0
 
 
@@ -159,9 +461,9 @@ def test_an_update_whose_tests_fail_notes_nothing(install, tmp_path):
 def test_only_one_update_runs_at_a_time(install, tmp_path):
     _, clone = install
     log = tmp_path / "update.json"
-    log.write_text(json.dumps({"running": True, "pid": __import__("os").getpid(), "steps": []}))
+    log.write_text(json.dumps({"running": True, "pid": __import__("os").getpid(), "steps": []}), encoding="utf-8")
     assert updater.running(log) is True
-    log.write_text(json.dumps({"running": True, "pid": 999999999, "steps": []}))  # a run that died
+    log.write_text(json.dumps({"running": True, "pid": 999999999, "steps": []}), encoding="utf-8")  # a run that died
     assert updater.running(log) is False
 
 
@@ -242,7 +544,9 @@ async def test_a_second_update_is_refused_while_one_runs(tmp_path):
     import os
 
     launcher = Launcher()
-    (tmp_path / "update.json").write_text(json.dumps({"running": True, "pid": os.getpid(), "steps": []}))
+    (tmp_path / "update.json").write_text(
+        json.dumps({"running": True, "pid": os.getpid(), "steps": []}), encoding="utf-8"
+    )
     _, app = bridge_with_update(tmp_path, launcher)
     async with client(app) as c:
         again = await c.post("/api/v1/update", headers=BEARER)
@@ -258,7 +562,8 @@ async def test_each_step_of_an_update_reaches_open_streams(tmp_path):
             log.write_text(
                 json.dumps(
                     {"running": True, "pid": 1, "steps": [{"step": "check", "ok": True, "detail": "", "at": "t"}]}
-                )
+                ),
+                encoding="utf-8",
             )
             await c.get("/api/v1/update", headers=BEARER)
             log.write_text(
@@ -272,7 +577,8 @@ async def test_each_step_of_an_update_reaches_open_streams(tmp_path):
                             {"step": "done", "ok": True, "detail": "", "at": "t"},
                         ],
                     }
-                )
+                ),
+                encoding="utf-8",
             )
             await c.get("/api/v1/update", headers=BEARER)
         seen = []
@@ -296,7 +602,7 @@ async def test_the_update_runs_in_the_clone_the_settings_name(tmp_path):
     clone = tmp_path / "my-cv"
     clone.mkdir()
     settings = tmp_path / "config.toml"
-    settings.write_text(f"[paths]\nclaude_voice = '{clone}'\n")
+    settings.write_text(f"[paths]\nclaude_voice = '{clone}'\n", encoding="utf-8")
     (tmp_path / "home").mkdir(exist_ok=True)
     store = Store(tmp_path / "b.db")
     m = SessionManager(store, project_root=tmp_path / "home", client_factory=FakeClaude())
@@ -452,16 +758,16 @@ def test_a_failing_update_names_the_tests_that_failed(suite, tmp_path):
 def test_an_update_keeps_everything_its_tests_printed(suite, tmp_path):
     """The whole run is kept in a file, replaced by the next run."""
     kept = tmp_path / "update-test.log"
-    kept.write_text("an older run")
+    kept.write_text("an older run", encoding="utf-8")
     updater.run_tests(tmp_path, kept)
-    assert kept.read_text() == FAILING_RUN + WARNING
+    assert kept.read_text(encoding="utf-8") == "cap 540 s, no record\n" + FAILING_RUN + WARNING
     assert [p.name for p in tmp_path.iterdir()] == ["update-test.log"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_the_kept_test_run_is_readable_by_its_owner_alone(suite, tmp_path):
     kept = tmp_path / "update-test.log"
-    kept.write_text("an older run")
+    kept.write_text("an older run", encoding="utf-8")
     kept.chmod(0o644)
     updater.run_tests(tmp_path, kept)
     assert kept.stat().st_mode & 0o777 == 0o600
@@ -488,7 +794,7 @@ def test_the_failing_tests_names_fit_in_the_update_s_log(install, tmp_path):
         restart=lambda: None,
         healthy=lambda: True,
     )
-    steps = json.loads((tmp_path / "update.json").read_text())["steps"]
+    steps = json.loads((tmp_path / "update.json").read_text(encoding="utf-8"))["steps"]
     assert next(s for s in steps if s["step"] == "test")["detail"] == said
 
 
@@ -506,9 +812,97 @@ def test_a_stopped_test_run_keeps_what_it_printed_and_says_why_it_was_stopped(mo
     kept = tmp_path / "update-test.log"
     ok, detail = updater.run_tests(tmp_path, kept)
     assert not ok
-    assert kept.read_text() == f"..F\nFAILED tests/t.py::test_x\n{why}\n"
+    assert kept.read_text(encoding="utf-8") == f"cap 540 s, no record\n..F\nFAILED tests/t.py::test_x\n{why}\n"
     assert detail.splitlines() == ["FAILED tests/t.py::test_x", why]
     assert seen == [{"cap": updater.TESTS_CPU_CAP}]
+
+
+def recorded(tmp_path, body):
+    """A record of earlier test runs holding `body` as written, and the reader over it."""
+    path = tmp_path / "update-test-runs.json"
+    path.write_text(body, encoding="utf-8")
+    return updater.TestRuns(path)
+
+
+def test_with_no_record_the_test_run_cap_is_540(tmp_path):
+    assert updater.TestRuns(tmp_path / "none.json").cap() == (540.0, "cap 540 s, no record")
+
+
+def test_the_test_run_cap_is_three_times_the_largest_of_the_newest_five_good_runs_and_never_below_540(tmp_path):
+    assert recorded(tmp_path, "[100, 100, 100]").cap()[0] == 540.0
+    assert recorded(tmp_path, "[250]").cap() == (750.0, "cap 750 s = 3 × 250 s, from 1 run")
+    assert recorded(tmp_path, "[400, 100, 120, 110, 130, 204]").cap() == (612.0, "cap 612 s = 3 × 204 s, from 5 runs")
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["", "garbage", '{"runs": [250]}', '[NaN, Infinity, -Infinity, -5, 0, true, null, "250", [250]]'],
+)
+def test_a_recorded_run_that_is_not_a_finite_number_above_0_is_dropped(tmp_path, body):
+    assert recorded(tmp_path, body).cap() == (540.0, "cap 540 s, no record")
+
+
+def test_a_good_run_beside_dropped_ones_still_counts(tmp_path):
+    assert recorded(tmp_path, "[NaN, 250, -1]").cap()[0] == 750.0
+
+
+@pytest.fixture
+def timed(monkeypatch):
+    """Each test run takes 200 CPU-seconds and ends as the test says; returns the setter."""
+    ends = {"code": 0, "note": ""}
+    clock = iter(range(0, 10_000, 200))
+    monkeypatch.setattr(updater.procs, "find", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(updater, "_children_cpu", lambda: float(next(clock)))
+    monkeypatch.setattr(
+        updater.cpu_watch,
+        "run",
+        lambda command, cwd, **kw: updater.cpu_watch.Finished(ends["code"], "1 passed\n", ends["note"]),
+    )
+    return ends
+
+
+@pytest.mark.parametrize(("code", "note"), [(0, ""), (1, ""), (None, "Stopped: the tests had hung.")])
+def test_only_a_test_run_that_passed_and_was_not_stopped_is_recorded(timed, tmp_path, code, note):
+    timed.update(code=code, note=note)
+    runs = updater.TestRuns(tmp_path / "update-test-runs.json")
+    updater.run_tests(tmp_path, tmp_path / "update-test.log", runs)
+    runs.keep()
+    assert runs.seconds() == ([200.0] if code == 0 else [])
+
+
+def test_a_sixth_recorded_run_pushes_out_the_oldest(timed, tmp_path):
+    runs = recorded(tmp_path, "[1, 2, 3, 4, 5]")
+    updater.run_tests(tmp_path, tmp_path / "update-test.log", runs)
+    runs.keep()
+    assert runs.seconds() == [2.0, 3.0, 4.0, 5.0, 200.0]
+
+
+def test_the_kept_test_run_names_its_cap_and_where_it_came_from(timed, tmp_path):
+    kept = tmp_path / "update-test.log"
+    updater.run_tests(tmp_path, kept, recorded(tmp_path, "[250]"))
+    assert kept.read_text(encoding="utf-8").splitlines()[0] == "cap 750 s = 3 × 250 s, from 1 run"
+
+
+@pytest.mark.parametrize("healthy", [True, False])
+def test_only_the_test_run_of_an_update_that_ends_updated_is_recorded(install, tmp_path, healthy):
+    origin, clone = install
+    commit(origin, "b")
+    kept = []
+    outcome = updater.run(
+        clone,
+        tmp_path / "update.json",
+        install=lambda folder: (True, "installed"),
+        tests=lambda folder: (True, "1 passed"),
+        restart=lambda: None,
+        healthy=lambda: healthy,
+        kept=lambda: kept.append(True),
+    )
+    assert outcome["result"] == ("updated" if healthy else "rolled_back")
+    assert kept == ([True] if healthy else [])
+
+
+def test_the_record_of_test_runs_is_the_bridge_s_own():
+    assert updater.TEST_RUNS == updater.STATE_DIR / "update-test-runs.json"
 
 
 def test_an_install_has_no_cpu_cap_and_says_why_it_was_stopped(monkeypatch, tmp_path):
@@ -546,7 +940,7 @@ def test_an_update_brings_the_shipped_rules_to_the_repositories_once_the_bridge_
         healthy=service.health,
         rules=rules,
     )
-    steps = json.loads(log.read_text())["steps"]
+    steps = json.loads(log.read_text(encoding="utf-8"))["steps"]
     assert asked == [new]
     assert [s["step"] for s in steps][-3:] == ["verify", "rules", "done"]
     assert next(s for s in steps if s["step"] == "rules")["detail"] == "garage: written"
@@ -573,22 +967,53 @@ def test_a_shipped_rules_step_that_runs_too_long_is_stopped_with_everything_it_s
     """The step's own uv may start children; on a time-out the whole group goes."""
     marker = tmp_path / "child.pid"
     fake = tmp_path / "uv"
-    fake.write_text(f"#!/bin/sh\nsleep 60 &\necho $! > {marker}\nwait\n")
+    fake.write_text(f"#!/bin/sh\nsleep 60 &\necho $! > {marker}\nwait\n", encoding="utf-8")
     fake.chmod(0o755)
     monkeypatch.setattr(updater.procs, "find", lambda name: str(fake))
     monkeypatch.setattr(updater, "SHIPPED_SECONDS", 1.0)
     began = time.monotonic()
     said = updater.shipped_rules(tmp_path)
     assert "stopped" in said and time.monotonic() - began < 10
-    child = int(marker.read_text())
+    child = int(marker.read_text(encoding="utf-8"))
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and os.path.exists(f"/proc/{child}") and "Z" not in _state(child):
         time.sleep(0.1)
     assert not os.path.exists(f"/proc/{child}") or "Z" in _state(child)
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc and names a process with prctl")
+def test_a_process_whose_name_holds_a_space_and_a_bracket_still_shows_its_state(tmp_path):
+    """The name sits in brackets in the status line, and may hold either; the state follows it."""
+    ready = tmp_path / "ready"
+    name = "a) b c"
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import ctypes, sys, time\n"
+            f"ctypes.CDLL(None).prctl(15, {name.encode()!r}, 0, 0, 0)\n"
+            "open(sys.argv[1], 'w', encoding='utf-8').close()\n"
+            "time.sleep(30)\n",
+            str(ready),
+        ]
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not ready.exists():
+            time.sleep(0.05)
+        with open(f"/proc/{child.pid}/comm", encoding="utf-8") as comm:
+            assert comm.read().strip() == name
+        assert _state(child.pid) in {"S", "R"}
+    finally:
+        child.kill()
+        child.wait()
+
+
 def _state(pid):
     try:
-        return open(f"/proc/{pid}/stat", encoding="utf-8").read().split()[2]
+        # A process's name sits in this line as raw bytes, in whatever encoding it was given.
+        # It is bracketed and may hold spaces or a ")" of its own, so the state is read after the last ")".
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as stat:
+            return stat.read().rpartition(")")[2].split()[0]
     except OSError:
         return "Z"

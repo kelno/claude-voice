@@ -16,11 +16,25 @@ takes as long again. The time the suite takes is shown, never judged (ADR-CV-021
     uv run python scripts/ratchet.py check --base REF   # measure and compare with REF
     uv run python scripts/ratchet.py check --base REF --levels FILE --out FILE
     uv run python scripts/ratchet.py measure --out FILE  # measure only
+    uv run python scripts/ratchet.py check --base origin/main --fast   # before every push
+
+`--fast` compares only what the code shows (the most tangled function per module, the layers,
+import circles and copied code) and checks the mutation rows, in seconds. It runs neither the
+suite nor the mutations, so continuous integration still has the last word.
 
 `check` reads exceptions from the environment variable RATCHET_EXCEPTIONS (continuous
 integration passes the pull request's text). `--skip-mutation`, for a quick local look,
 runs no mutation on either side: it keeps the figures in `--levels` when given, and
 otherwise leaves mutation out of the comparison. Continuous integration never skips it.
+
+`--mutation selected` is what continuous integration runs (batch-only-checks v1.3). The
+mutation run takes only the rules the change since `--base` reaches, and each of them must
+be killed. Its total is then a part of the table, so no total is compared. Every other
+measure is compared as before. A full local `check` still compares the whole total.
+
+`--mutation merged --mutations FILE` judges the same way, but runs no mutation itself. CI
+splits the selected rows into parallel shards and merges their results into FILE first
+(mutation-shards-v1); the merge writes FILE only when every shard passed it.
 """
 
 from __future__ import annotations
@@ -55,12 +69,26 @@ BLOCK = 6  # lines in a row that count as a copied block
 LAYERS = {
     # below the foundations: how the bridge runs git, which some of them use
     "safe_git": -1,
+    # what steers the next session, judged in the session hook, which loads it by its path
+    "steering": -1,
+    # the shell's own quoting, read the same way by the push guard and the session hook
+    "shell_text": -1,
+    # the line both safety hooks leave in the box log when they refuse because they failed
+    "crash_line": -1,
+    # the phone page's own secret, whose mark the store keeps
+    "page_secret": -1,
+    # how the bridge builds every tmux command, so each one names its server
+    "tmuxing": -1,
+    # the start file both safety hooks run through, which may import nothing of the bridge's
+    "hook_entry": -1,
     # foundations
     **dict.fromkeys(
         (
             "procs",
             "claude_binary",
             "lineage",
+            "listen_log",
+            "listing_copy",
             "held_folder",
             "config",
             "store",
@@ -87,11 +115,21 @@ LAYERS = {
             "never_touch",
             "cpu_watch",
             "uvlock",
+            "role_lock",
+            "worker_cap",
+            "binding_gap",
             "session_hook",
             "literal_gh",
             "org_rules",
             "access",
             "redact",
+            "transcript_files",
+            "known_plugins",
+            "denials",
+            # a builder's own repository, which the push guard holds it to
+            "home_repo",
+            # how the hub may answer an OpenCode approval
+            "opencode_answers",
         ),
         0,
     ),
@@ -121,6 +159,7 @@ LAYERS = {
             "devmode",
             "terminals",
             "permissions",
+            "boxes",
             "hints",
             "prompts",
             "manifest",
@@ -134,12 +173,21 @@ LAYERS = {
             "routing",
             "calllog",
             "activity",
-            "boxed",
-            "approver_token",
             "decisions",
             "backlog",
             "stalled",
             "start_blocked",
+            "temp_disk",
+            "plugin_tip",
+            "stuck",
+            "role_stall",
+            # how often a role's conversation was compacted, and how old it is
+            "conversation_wear",
+            "grants",
+            "claims",
+            "opencode_floor",
+            # the short private note a role's old conversation leaves for its fresh start
+            "handover",
         ),
         1,
     ),  # parts, each about one thing
@@ -148,20 +196,18 @@ LAYERS = {
         (
             "events",
             "mailbox",
-            "tree",
             "history",
             "approvals",
             "session_modes",
             "machines",
             "plugin_desk",
+            "plugin_status",
             "org",
             "connectors",
             "app_sync",
             "answers",
             "jobs",
             "handles",
-            "approver",
-            "approver_pane",
             "install",
             "setup",
             "shipped",
@@ -171,14 +217,29 @@ LAYERS = {
             "most_recent",
             "newer_namesake",
             "board",
+            "role_start",
+            "opencode_doctor",
         ),
         2,
     ),
-    **dict.fromkeys(("api", "phone_hook", "agent", "fleet"), 3),  # the doors in from outside
-    "server": 4,  # where it is all put together
-    **dict.fromkeys(
-        ("cli", "cv", "texts", "approver_start"), 5
-    ),  # the command lines: the bridge, its texts, the approver
+    **dict.fromkeys(("api", "phone_hook", "agent", "fleet", "hook_records"), 3),  # the doors in from outside
+    "claims_door": 3,  # the door a role claims an issue through
+    "rebind": 3,  # binds a role woken by cv up to its new process, from the kernel's word
+    "plugin_tools": 3,  # writes the settings file through settings_edit, for the command line
+    "role_up": 3,  # brings an ended role back through role_start's checks, for the command line
+    "quiet": 3,  # the silent-manager look, built on idle's episode memory
+    "tree": 3,  # the session tree, which reads the running sessions through events
+    # the project board's sync, which the command line loads when it runs
+    "tracker.verdicts": 1,
+    "tracker.flow": 2,
+    "tracker.github": 3,
+    # the workflow gate's core, which nothing in the bridge loads yet
+    **dict.fromkeys(("workflow.core.event", "workflow.core.protocol"), 1),
+    "workflow.core.gate": 2,
+    "serve": 4,  # every module in serve/: a part taken out of server whole, given what it needs
+    "server": 5,  # where it is all put together
+    "hook_install": 5,  # installs the phone hook from the clone the settings name, for the command line
+    **dict.fromkeys(("cli", "cv", "texts"), 6),  # the command lines: the bridge and its texts
 }
 EXCEPTION = re.compile(r"^\s*ratchet-exception:\s*([a-z_]+)", re.IGNORECASE | re.MULTILINE)
 
@@ -220,29 +281,63 @@ def complexity(folder: Path) -> dict[str, int]:
     return out
 
 
-def _imports(path: Path, package: str, names: set[str]) -> set[str]:
-    """The package's modules `path` imports when it is loaded (not inside a function)."""
-    found = set()
+def _modules(package_dir: Path) -> dict[str, Path]:
+    """Every module in the package, in its sub-packages too, by its dotted name inside it."""
+    return {
+        ".".join(p.relative_to(package_dir).with_suffix("").parts): p
+        for p in sorted(package_dir.rglob("*.py"))
+        if p.stem != "__init__"
+    }
+
+
+def _module_named(target: str, names: set[str]) -> str | None:
+    """The module a dotted name inside the package points into: the longest of its starts that is one."""
+    parts = target.split(".")
+    starts = (".".join(parts[:i]) for i in range(len(parts), 0, -1))
+    return next((start for start in starts if start in names), None)
+
+
+def _import_targets(node: ast.ImportFrom | ast.Import, here: list[str], package: str) -> list[str]:
+    """What one import names, each as a dotted name inside the package; `here` is the
+    importing module's own sub-package, as parts."""
+    if isinstance(node, ast.Import):
+        return [a.name.removeprefix(package + ".") for a in node.names if a.name.startswith(package + ".")]
+    base = node.module or ""
+    if node.level:
+        origin = here[: len(here) - (node.level - 1)] if node.level - 1 <= len(here) else None
+        if origin is None:
+            return []
+        base = ".".join([*origin, *([base] if base else [])])
+    elif base == package or base.startswith(package + "."):
+        base = base.removeprefix(package).removeprefix(".")
+    else:
+        return []
+    return [f"{base}.{a.name}".lstrip(".") for a in node.names] + ([base] if base else [])
+
+
+def _imports(path: Path, package: str, names: set[str], name: str = "") -> set[str]:
+    """The package's modules `path` imports when it is loaded (not inside a function).
+    `name` is the module's own dotted name inside the package, for its relative imports."""
+    here = name.split(".")[:-1]
+    found: set[str] = set()
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                found.update(alias.name for alias in node.names if not base and alias.name in names)
-                if base:
-                    found.add(base.split(".")[0])
-            elif base.startswith(package + "."):
-                found.add(base.split(".")[1])
-            elif base == package:
-                found.update(alias.name for alias in node.names if alias.name in names)
-        elif isinstance(node, ast.Import):
-            found.update(a.name.split(".")[1] for a in node.names if a.name.startswith(package + "."))
-    return found & names
+        if isinstance(node, (ast.ImportFrom, ast.Import)):
+            hits = (_module_named(t, names) for t in _import_targets(node, here, package))
+            found.update(hit for hit in hits if hit)
+    return found
+
+
+def _layer(name: str, layers: dict[str, int]) -> int | None:
+    """A module's layer: its own entry, or else its top sub-package's, which covers every module in it."""
+    # RULE: a module in a sub-package is held to its sub-package's layer
+    return layers.get(name, layers.get(name.split(".")[0]))
 
 
 def cycles(package_dir: Path) -> int:
     """How many groups of modules import each other in a circle when they load."""
-    names = {p.stem for p in package_dir.glob("*.py") if p.stem != "__init__"}
-    graph = {n: _imports(package_dir / f"{n}.py", package_dir.name, names) - {n} for n in names}
+    modules = _modules(package_dir)
+    names = set(modules)
+    graph = {n: _imports(modules[n], package_dir.name, names, n) - {n} for n in names}
     index: dict[str, int] = {}
     low: dict[str, int] = {}
     on_stack: set[str] = set()
@@ -278,15 +373,17 @@ def cycles(package_dir: Path) -> int:
 
 def layer_breaches(package_dir: Path, layers: dict[str, int]) -> list[str]:
     """Every load-time import that reaches up or sideways, and every module with no layer."""
-    names = {p.stem for p in package_dir.glob("*.py") if p.stem != "__init__"}
+    modules = _modules(package_dir)
     found = []
-    for name in sorted(names):
-        if name not in layers:
+    for name, path in modules.items():
+        own = _layer(name, layers)
+        if own is None:
             found.append(f"{name} has no layer")
             continue
-        for used in sorted(_imports(package_dir / f"{name}.py", package_dir.name, names) - {name}):
-            if used in layers and layers[used] >= layers[name]:
-                found.append(f"{name} (layer {layers[name]}) imports {used} (layer {layers[used]})")
+        for used in sorted(_imports(path, package_dir.name, set(modules), name) - {name}):
+            theirs = _layer(used, layers)
+            if theirs is not None and theirs >= own:
+                found.append(f"{name} (layer {own}) imports {used} (layer {theirs})")
     return found
 
 
@@ -318,6 +415,8 @@ def children_cpu() -> float | None:
     through it counts. So does the `uv run pytest` it runs: pytest counts because uv waits
     for it, and uv because `_run` waits for uv. A process left running is not counted.
     """
+    if sys.platform == "win32":  # so the type checker, run for Windows, skips what follows
+        return None
     try:
         import resource
     except ImportError:
@@ -334,23 +433,67 @@ def timed[T](run: Callable[[], T]) -> tuple[T, float, float | None]:
     return result, wall, (round(after - before, 1) if before is not None and after is not None else None)
 
 
-def mutation_command(report: Path | None) -> list[str]:
-    """The mutation run, asked to write its report rule by rule where the checks keep it."""
-    return ["uv", "run", "python", "scripts/mutate.py", *(["--json", str(report)] if report else [])]
+def mutation_command(report: Path | None, since: str | None = None) -> list[str]:
+    """The mutation run, asked to write its report rule by rule where the checks keep it.
+
+    With `since`, only the rules a change since that commit reaches (batch-only-checks v1.3)."""
+    selection = ["--files-changed-since", since] if since else []
+    return ["uv", "run", "python", "scripts/mutate.py", *selection, *(["--json", str(report)] if report else [])]
+
+
+#: What a check says when the mutation run stopped before any rule, on removed rows the
+#: pull request's body gives no reason for. No count of rules is reported: none ran.
+STOPPED = "mutation run stopped: removed rows not named in the body"
+
+
+def merged_figures(mutations: Path | None) -> dict[str, int]:
+    """The figures CI's sharded mutation run merged into one file; no mutation runs here.
+
+    The merge writes the file only when every shard passed it, so a missing one is a failure."""
+    try:
+        found = json.loads(mutations.read_text(encoding="utf-8")) if mutations else None
+    except (OSError, ValueError):
+        found = None
+    # RULE: a check given merged figures runs no mutation and fails when they are missing
+    if not isinstance(found, dict):
+        print("mutation: no merged figures from the mutation shards; the merge step's log says why", file=sys.stderr)
+        return {"killed": 0, "total": 1}
+    return {"killed": int(found["killed"]), "total": int(found["total"])}
 
 
 def mutation_figures(
-    skip_mutation: bool, recorded: dict[str, Any] | None, mutations: Path | None
+    skip_mutation: bool,
+    recorded: dict[str, Any] | None,
+    mutations: Path | None,
+    since: str | None = None,
+    merged: bool = False,
 ) -> dict[str, int] | None:
     """How many rules the mutation run saw guarded. A quick look keeps the recorded figures,
     or has none when nothing was recorded: then mutation is left out of the comparison."""
     if skip_mutation:
         # RULE: a quick measure with no recorded figures runs no mutation
         return recorded.get("mutation") if recorded else None
-    mutate = _run(*mutation_command(mutations))
-    tally = re.search(r"(\d+)/(\d+) rules turned off", mutate.stdout)
+    if merged:
+        return merged_figures(mutations)
+    mutate = _run(*mutation_command(mutations, since))
+    tally = re.search(r"(\d+)/(\d+) rules turned off.*$", mutate.stdout, re.MULTILINE)
+    removed = re.findall(r"^REMOVED  (.+)$", mutate.stdout, re.MULTILINE)
+    # RULE: a mutation run stopped on unnamed removed rows says so and names them
+    if tally is None and removed:
+        for line in (STOPPED, *removed):
+            print(f"mutation: {line}", file=sys.stderr)
+        return {"killed": 0, "total": 0, "stopped": 1}
     killed, total = (int(tally[1]), int(tally[2])) if tally else (0, 1)
+    if mutate.returncode:
+        # RULE: a mutation run that is not clean names its weak rules in the log
+        for line in weak_rows(mutate.stdout[tally.end() :] if tally else mutate.stderr[-2000:]):
+            print(f"mutation: {line}", file=sys.stderr)
     return {"killed": killed if mutate.returncode == 0 else min(killed, total - 1), "total": total}
+
+
+def weak_rows(summary: str) -> list[str]:
+    """The runner's closing lines after its tally: each kind of weak rule, with their names."""
+    return [line for line in summary.splitlines() if line.strip()]
 
 
 #: What a measure run says when the tree's own suite fails, and how a check knows it.
@@ -379,25 +522,36 @@ class BaseUnmeasured(SystemExit):
 
 
 def measure(
-    skip_mutation: bool = False, recorded: dict[str, Any] | None = None, mutations: Path | None = None
+    skip_mutation: bool = False,
+    recorded: dict[str, Any] | None = None,
+    mutations: Path | None = None,
+    since: str | None = None,
+    failed: list[str] | None = None,
+    merged: bool = False,
 ) -> dict[str, Any]:
-    """Every measure, from the tree as it is."""
+    """Every measure, from the tree as it is. A red suite stops it, unless `failed` is given and
+    there are base levels: then the failure is added there, the measures the suite gives keep the
+    base's figures, and every other measure is still taken. With `merged`, the mutation figures
+    are read from `mutations`, where CI's sharded run merged them."""
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "coverage.json"
         suite, seconds, cpu = timed(
             lambda: _run("uv", "run", "pytest", "-q", "-p", "no:cacheprovider", "--cov", f"--cov-report=json:{report}")
         )
+        passed = re.search(r"(\d+) passed", suite.stdout)
+        tests = int(passed[1]) if passed else 0
         if suite.returncode:
-            raise SystemExit(f"{SUITE_RED}\n" + suite.stdout[-2000:])
-        coverage = round(json.loads(report.read_text())["totals"]["percent_covered"], 2)
-    passed = re.search(r"(\d+) passed", suite.stdout)
+            coverage, tests, seconds, cpu = suite_red(suite.stdout, failed, recorded)
+            skip_mutation = True  # with a red suite every rule turned off would look caught
+        else:
+            coverage = round(json.loads(report.read_text(encoding="utf-8"))["totals"]["percent_covered"], 2)
     lint = _run("uv", "run", "ruff", "check", ".", "--output-format", "json")
-    types = _run("uv", "run", "mypy", "src")
+    types = _run("uv", "run", "mypy", "src", "scripts")
     type_errors = re.search(r"Found (\d+) errors?", types.stdout)
     return {
         "coverage": coverage,
-        "mutation": mutation_figures(skip_mutation, recorded, mutations),
-        "tests": int(passed[1]) if passed else 0,
+        "mutation": mutation_figures(skip_mutation, recorded, mutations, since, merged),
+        "tests": tests,
         "lint_errors": len(json.loads(lint.stdout or "[]")),
         "type_errors": int(type_errors[1]) if type_errors else 0,
         "cycles": cycles(PACKAGE),
@@ -407,6 +561,52 @@ def measure(
         "test_seconds": seconds,
         "test_cpu_seconds": cpu,
     }
+
+
+def suite_red(out: str, failed: list[str] | None, recorded: dict[str, Any] | None) -> tuple[Any, Any, Any, Any]:
+    """A red suite stops the measure, unless `failed` is given and there are base levels: then the
+    failure is added there, and the measures only a green suite gives keep the base's figures."""
+    why = f"{SUITE_RED}\n" + out[-2000:]
+    # RULE: a red suite is listed with every other check that fails
+    if failed is None or recorded is None:
+        raise SystemExit(why)
+    failed.append(why)
+    return recorded["coverage"], recorded["tests"], recorded["test_seconds"], recorded.get("test_cpu_seconds")
+
+
+def static_measures(source: Path) -> dict[str, Any]:
+    """The measures read from the code alone, with no suite and no mutation run: seconds."""
+    package = source / PACKAGE.name
+    return {
+        "cycles": cycles(package),
+        "layer_violations": len(layer_breaches(package, LAYERS)),
+        "duplication": duplication(source),
+        "complexity": complexity(source),
+    }
+
+
+def static_at(ref: str) -> dict[str, Any]:
+    """The code-only measures of `ref`, read in a copy of it that is removed afterwards."""
+    held = hold()
+    try:
+        copy = held.path / "base"
+        copy_of(ref, copy)
+        return static_measures(copy / "src")
+    finally:
+        held.remove()
+
+
+def rule_rows() -> list[str]:
+    """What is wrong with the mutation rows, by their own tests alone."""
+    checked = _run("uv", "run", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_rules_have_evidence.py")
+    return [] if checked.returncode == 0 else ["the rule rows do not match the code:\n" + checked.stdout[-2000:]]
+
+
+def fast(ref: str) -> list[str]:
+    """A quick check before a push: the code-only measures against `ref`, and the rule rows."""
+    allowed = exceptions(os.environ.get("RATCHET_EXCEPTIONS", ""))
+    # RULE: a fast check compares only what the code shows, and the rule rows
+    return compare(static_at(ref), static_measures(SOURCE), allowed) + rule_rows()
 
 
 # -- comparing ---------------------------------------------------------------------------
@@ -430,12 +630,30 @@ def _differs(metric: str, recorded: Any, now: Any) -> bool:
     return abs(_score(now) - _score(recorded)) > wobble
 
 
-def compare(base: dict[str, Any], now: dict[str, Any], allowed: set[str], skip_mutation: bool = False) -> list[str]:
+def not_killed(figures: dict[str, int] | None) -> list[str]:
+    """What a selected mutation run left unguarded: every rule it took must be killed."""
+    if figures is None:
+        return ["mutation has no figure from the selected run"]
+    if figures.get("stopped"):
+        return [STOPPED]
+    missed = figures["total"] - figures["killed"]
+    return [f"mutation: {missed} of {figures['total']} selected rules not killed"] if missed else []
+
+
+def compare(
+    base: dict[str, Any], now: dict[str, Any], allowed: set[str], skip_mutation: bool = False, selected: bool = False
+) -> list[str]:
     """What is wrong: a measure worse than the base without an exception, or a measure one side
     has no figure for. The time the suite takes is never one of them. Better levels need no
-    recording: main measures its own. Only a check asked to skip the mutation run may lack it."""
+    recording: main measures its own. Only a check asked to skip the mutation run may lack it.
+
+    A `selected` check ran only the rules its change reaches, so it compares no mutation total."""
     found = []
     for metric in (*HIGHER, *LOWER):
+        if metric == "mutation" and selected:
+            # RULE: a selected mutation run fails on any rule not killed and compares no total
+            found += not_killed(now["mutation"])
+            continue
         if metric not in base:
             continue  # a measure added since the base: nothing to compare with yet
         if base[metric] is None or now[metric] is None:
@@ -448,11 +666,19 @@ def compare(base: dict[str, Any], now: dict[str, Any], allowed: set[str], skip_m
         # RULE: a measure that gets worse fails the check
         if _worse(metric, base[metric], now[metric]) and metric not in allowed:
             found.append(f"{metric} got worse: {base[metric]} -> {now[metric]}")
-    for module, score in now["complexity"].items():
-        before = base["complexity"].get(module)
-        if before is not None and score > before and "complexity" not in allowed:
+    if "complexity" not in allowed:
+        found += complexity_found(base["complexity"], now["complexity"])
+    return found
+
+
+def complexity_found(base: dict[str, int], now: dict[str, int]) -> list[str]:
+    """Each module whose most tangled function got worse, or a new module past the ceiling."""
+    found = []
+    for module, score in now.items():
+        before = base.get(module)
+        if before is not None and score > before:
             found.append(f"complexity of {module} got worse: {before} -> {score}")
-        if before is None and score > NEW_MODULE_CEILING and "complexity" not in allowed:
+        if before is None and score > NEW_MODULE_CEILING:
             found.append(f"{module} is new and has a function of complexity {score}; keep it at {NEW_MODULE_CEILING}")
     return found
 
@@ -472,13 +698,13 @@ def exceptions(text: str) -> set[str]:
 
 def write_levels(path: Path, now: dict[str, Any]) -> None:
     """Write the measured levels, for main to keep with its run."""
-    path.write_text(json.dumps(now, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(now, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="")
 
 
 def base_levels(kept: Path | None, measure_base: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Main's kept levels for the base, or, when they are missing, the base measured."""
     try:
-        levels = json.loads(kept.read_text()) if kept else None
+        levels = json.loads(kept.read_text(encoding="utf-8")) if kept else None
     except (OSError, ValueError):
         levels = None
     if isinstance(levels, dict) and "coverage" in levels:
@@ -532,7 +758,7 @@ def forget_the_callers_repository() -> None:
 
 
 def copy_of(ref: str, copy: Path) -> None:
-    """Check `ref` out into `copy`, a repository of its own holding that one commit and no ref.
+    """Check `ref` out into `copy`, a repository of its own holding that commit's history and no ref.
 
     A worktree would share every branch of this clone, and git keeps a record of it that a
     killed run leaves behind. `ref` may be any commit this clone has, a branch tip or not:
@@ -546,7 +772,9 @@ def copy_of(ref: str, copy: Path) -> None:
     steps = (
         ("git", "init", "-q"),
         # RULE: the base may be a commit no branch points at
-        (*ANY_COMMIT, "fetch", "-q", "--depth", "1", str(ROOT), sha.stdout.strip()),
+        # some of main's own tests read its history, so the copy carries it too
+        # RULE: the copy of the base carries its history
+        (*ANY_COMMIT, "fetch", "-q", str(ROOT), sha.stdout.strip()),
         ("git", "checkout", "-q", "--detach", "FETCH_HEAD"),
     )
     for step in steps:
@@ -578,7 +806,7 @@ def measure_at(ref: str, skip_mutation: bool = False) -> dict[str, Any]:
             raise BaseUnmeasured(ref, measured.stdout + measured.stderr)
         if measured.returncode:
             raise SystemExit(f"Measuring {ref} failed:\n{measured.stdout[-2000:]}{measured.stderr[-2000:]}")
-        return dict(json.loads(out.read_text()))
+        return dict(json.loads(out.read_text(encoding="utf-8")))
     finally:
         held.remove()
 
@@ -603,7 +831,7 @@ def stop_cleanly() -> None:
             signal.signal(getattr(signal, name), stop)
 
 
-def main() -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("check", "measure"))
     parser.add_argument("--base", help="the git ref to compare with, usually main")
@@ -611,31 +839,90 @@ def main() -> int:
     parser.add_argument("--out", type=Path, help="where to write the levels measured now")
     parser.add_argument("--skip-mutation", action="store_true")
     parser.add_argument("--mutations", type=Path, help="where the mutation run writes its report, rule by rule")
+    parser.add_argument("--fast", action="store_true", help="only what the code shows, and the rule rows: no suite")
+    parser.add_argument(
+        "--mutation",
+        choices=("all", "selected", "merged"),
+        default="all",
+        help="selected: mutate only the rules the change since --base reaches, each must be killed, no total;"
+        " merged: read those figures from --mutations, where CI's mutation shards merged them",
+    )
+    return parser
+
+
+def _refuse_contradictions(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Stop, as argparse does, on settings that cannot hold together."""
+    if args.mutation != "all" and args.skip_mutation:
+        parser.error(f"--mutation {args.mutation} judges the selected rules; it cannot also skip the mutation run")
+    if args.mutation == "merged" and args.mutations is None:
+        parser.error("--mutation merged reads the merged figures from --mutations")
+    # RULE: a fast measure never writes levels
+    if args.action == "measure" and args.fast and args.out:
+        parser.error("--fast measures only what the code shows; levels written from it would read as a full record")
+
+
+def _measure_here(args: argparse.Namespace) -> int:
+    """Measure this tree and print the levels; write them too when asked."""
+    if args.action == "measure" and args.fast:
+        # RULE: a fast measure gives only what the code shows
+        print(json.dumps(static_measures(SOURCE), indent=2, sort_keys=True))
+        return 0
+    now = measure(args.skip_mutation)
+    if args.out:
+        write_levels(args.out, now)
+    print(json.dumps(now, indent=2, sort_keys=True))
+    return 0
+
+
+def main() -> int:
+    parser = _parser()
     args = parser.parse_args()
     forget_the_callers_repository()
+    _refuse_contradictions(parser, args)
     stop_cleanly()
     if args.action == "measure":
-        now = measure(args.skip_mutation)
-        if args.out:
-            write_levels(args.out, now)
-        print(json.dumps(now, indent=2, sort_keys=True))
-        return 0
+        return _measure_here(args)
     sweep()  # only when checking: a measure run is inside a check that has swept
     if not args.base:
         print("check needs --base, the ref to compare with (usually origin/main).", file=sys.stderr)
         return 1
+    if args.fast:
+        # RULE: a fast check never runs the suite or the mutations
+        return said(fast(args.base))
+    return _full_check(args, args.mutation != "all", args.mutation == "merged")
+
+
+def _full_check(args: argparse.Namespace, selected: bool, merged: bool) -> int:
+    """Measure this tree in full and compare it with the base's levels. A merged check is a
+    selected one whose figures CI's mutation shards gathered."""
     try:
-        base = base_levels(args.levels, lambda: measure_at(args.base, args.skip_mutation))
+        # a selected check compares no mutation total, so the base needs no mutation run
+        base = base_levels(args.levels, lambda: measure_at(args.base, args.skip_mutation or selected))
     except BaseUnmeasured as red:
         # RULE: the check names mains red suite and not the pull request
         print(str(red), file=sys.stderr)
         return BASE_UNMEASURED
-    now = measure(args.skip_mutation, base, args.mutations)
-    if args.out:
+    failed: list[str] = []
+    since = commit_of(args.base) if selected else None
+    now = measure(args.skip_mutation, base, args.mutations, since, failed, merged)
+    # RULE: a red suite never writes new levels
+    if args.out and not failed:
         write_levels(args.out, now)
-    found = compare(base, now, exceptions(os.environ.get("RATCHET_EXCEPTIONS", "")), args.skip_mutation)
     for note in notes(now):
         print(note)
+    allowed = exceptions(os.environ.get("RATCHET_EXCEPTIONS", ""))
+    return said(failed + compare(base, now, allowed, args.skip_mutation, selected))
+
+
+def commit_of(ref: str) -> str:
+    """`ref` as a commit id, for the mutation run's selection; as given when this clone lacks it,
+    and the mutation run then takes every rule."""
+    sha = _run("git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}", cwd=ROOT)
+    return sha.stdout.strip() if sha.returncode == 0 else ref
+
+
+def said(found: list[str]) -> int:
+    """Print what got worse, or that nothing did, and give the exit code."""
     for problem in found:
         print(problem, file=sys.stderr)
     if not found:

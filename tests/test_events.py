@@ -1,17 +1,13 @@
 """'Has anything happened since I last asked?' — a cheap delta for polling voice clients."""
 
-import json
-import os
-
 import pytest
 from fakes import FakeClaude
+from live_files import live_session, session_file, session_pid
 
 from claude_voice.events import LiveWatcher
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
-
-ALIVE = os.getpid()
 
 
 @pytest.fixture
@@ -28,18 +24,10 @@ def live(tmp_path):
     return d
 
 
-def put(live, name, status, cwd, pid=ALIVE, sid=None):
-    (live / f"{name}.json").write_text(
-        json.dumps(
-            {
-                "pid": pid,
-                "sessionId": sid or f"id-{name}",
-                "cwd": cwd,
-                "name": name,
-                "status": status,
-            }
-        )
-    )
+def put(live, name, status, cwd, sid=None):
+    """A running session's record, in the file Claude Code names after the session's process."""
+    record = {"pid": session_pid(live, name), "sessionId": sid or f"id-{name}", "cwd": cwd, "name": name}
+    live_session(live, {**record, "status": status})
 
 
 @pytest.fixture
@@ -79,7 +67,7 @@ def test_a_session_that_goes_away_is_reported_as_ended(store, live, root):
     put(live, "app-1", "idle", str(root / "app"))
     w = LiveWatcher(store, live, root)
     w.check()
-    (live / "app-1.json").unlink()
+    session_file(live, "app-1").unlink()
     assert kinds(w.check()) == [("app-1", "ended")]
 
 

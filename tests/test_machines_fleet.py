@@ -4,17 +4,30 @@ approved machine, named with the machine in front, and never wait long for one."
 import time
 
 import httpx
+import pytest
 from test_agent_sessions import laptop_bridge
 from test_machines import SPEC, Laptop, approve, call
 from test_plugins import bridge_with
 
-from claude_voice import machines
+from claude_voice import fleet, machines
 from claude_voice.server import RELAYED_MESSAGE_NOTE
 
 
 def words(sent):
     """What was sent, without the note the fork's bridge adds after a relayed message."""
     return [(name, text.split("\n\n" + RELAYED_MESSAGE_NOTE)[0]) for name, text in sent]
+
+
+@pytest.fixture
+def patient(monkeypatch):
+    """A hub that waits for the laptop however slow the runner is.
+
+    The laptop here answers in-process, so its speed is the runner's. A loaded Windows runner
+    once took past the hub's two seconds, the laptop was reported as not answering, and its
+    sessions were left out of the list (#520). Only the tests about those limits keep them.
+    """
+    monkeypatch.setattr(machines.Machine, "start_seconds", 600.0)
+    monkeypatch.setattr(fleet, "ASK_SECONDS", 600.0)
 
 
 async def hub_with_laptop(tmp_path, http=None):
@@ -34,7 +47,7 @@ def the_hub(tmp_path, laptop, http=None, **options):
     )
 
 
-async def test_the_sessions_on_every_machine_are_in_one_list(tmp_path):
+async def test_the_sessions_on_every_machine_are_in_one_list(tmp_path, patient):
     laptop, _ = await hub_with_laptop(tmp_path)
     async with laptop:
         await approve(laptop, tmp_path / "hub")
@@ -46,7 +59,7 @@ async def test_the_sessions_on_every_machine_are_in_one_list(tmp_path):
     assert listed["machines"][0]["name"] == "laptop-a" and listed["machines"][0]["reachable"] is True
 
 
-async def test_a_session_on_another_machine_is_reached_by_the_machine_name_in_front(tmp_path):
+async def test_a_session_on_another_machine_is_reached_by_the_machine_name_in_front(tmp_path, patient):
     laptop, deliver = await hub_with_laptop(tmp_path)
     async with laptop:
         await approve(laptop, tmp_path / "hub")
@@ -81,6 +94,24 @@ async def test_a_machine_that_does_not_answer_is_reported_with_its_state(tmp_pat
     assert health["machines"][0]["name"] == "laptop-a"
 
 
+async def test_a_machine_that_turns_away_the_hub_s_key_shows_as_key_refused_with_the_next_step(
+    tmp_path, patient, monkeypatch
+):
+    """A fresh install answers the old key with 401: not offline, not agent_down."""
+    from claude_voice import invocation
+
+    monkeypatch.setattr(invocation, "command", lambda: "claude-voice")
+    async with Laptop(tmp_path / "first") as first:
+        await approve(first, tmp_path / "hub")
+    async with Laptop(tmp_path / "reinstalled") as reinstalled:
+        hub = the_hub(tmp_path, reinstalled)
+        listed = (await call(hub, "list_active_sessions")).structured_content
+    row = listed["machines"][0]
+    assert row["state"] == "key_refused" and row["reachable"] is False
+    assert "laptop-a refused this hub's key" in row["error"]
+    assert "run `claude-voice machines approve laptop-a`" in row["error"]
+
+
 class Hanging:
     """A machine that connected, then never answers."""
 
@@ -90,6 +121,9 @@ class Hanging:
         self.machine = MachineSpec(name=name, address="100.64.0.2")
         self.approval, self.last_failure = {"seen_as": name}, None
         self.spec = type("Spec", (), {"tools": ["list_active_sessions"]})()
+
+    def turned_away(self):
+        return None
 
     async def call(self, tool, arguments):
         import asyncio
@@ -108,7 +142,7 @@ async def test_looking_across_machines_never_waits_long_for_one():
     assert [m["error"] for m in across.rows()] == ["did not answer", "did not answer"]
 
 
-async def test_a_session_on_another_machine_gets_its_number_from_the_same_pool_as_the_hub(tmp_path):
+async def test_a_session_on_another_machine_gets_its_number_from_the_same_pool_as_the_hub(tmp_path, patient):
     laptop, deliver = await hub_with_laptop(tmp_path)
     async with laptop:
         await approve(laptop, tmp_path / "hub")
@@ -132,7 +166,7 @@ def _numbers_in(body):
     return []
 
 
-async def test_a_session_number_from_another_machine_is_never_passed_on(tmp_path):
+async def test_a_session_number_from_another_machine_is_never_passed_on(tmp_path, patient):
     laptop, _ = await hub_with_laptop(tmp_path)
     async with laptop:
         await approve(laptop, tmp_path / "hub")
@@ -146,7 +180,7 @@ async def test_a_session_number_from_another_machine_is_never_passed_on(tmp_path
     assert _numbers_in([listed, tree, recap, page]) == []
 
 
-async def test_a_session_on_another_machine_is_made_the_active_one_by_its_number(tmp_path):
+async def test_a_session_on_another_machine_is_made_the_active_one_by_its_number(tmp_path, patient):
     laptop, _ = await hub_with_laptop(tmp_path)
     async with laptop:
         await approve(laptop, tmp_path / "hub")

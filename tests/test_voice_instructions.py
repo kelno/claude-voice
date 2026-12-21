@@ -27,7 +27,7 @@ OWN = "Proposals go to the session called manager.\nAsk one question at a time."
 
 def settings(tmp_path, line=""):
     file = tmp_path / "config.toml"
-    file.write_text(line)
+    file.write_text(line, encoding="utf-8", newline="")
     return config.load(file, own_clone=None, env={"HOME": str(tmp_path)})
 
 
@@ -40,7 +40,7 @@ async def said_to_the_voice(tmp_path, repos):
 
 
 async def test_the_owners_own_rules_file_reaches_the_voice(tmp_path):
-    (tmp_path / "rules.md").write_text(OWN)
+    (tmp_path / "rules.md").write_text(OWN, encoding="utf-8", newline="")
     repos = settings(tmp_path, "voice_instructions_file = '~/rules.md'\n")
     assert repos.voice_instructions_file == tmp_path / "rules.md"
     said = await said_to_the_voice(tmp_path, repos)
@@ -75,7 +75,7 @@ def test_an_owners_rules_file_that_cannot_be_read_is_logged_and_the_bridge_runs_
 
 def test_an_owners_rules_file_over_eight_kilobytes_is_cut(tmp_path, caplog):
     file = tmp_path / "rules.md"
-    file.write_text("a" * OWN_RULES_BYTES + "TAIL")
+    file.write_text("a" * OWN_RULES_BYTES + "TAIL", encoding="utf-8", newline="")
     with caplog.at_level(logging.WARNING, logger="claude_voice"):
         said = voice_instructions(file)
     assert OWN_RULES_BYTES == 8 * 1024
@@ -114,6 +114,7 @@ def test_the_default_rules_are_named_and_each_reaches_the_voice_on_a_line_of_its
     """A later setting switches each one by name, so the names are part of the design."""
     assert set(DEFAULT_RULES) == {
         "read_next_step",
+        "wait_for_yes",
         "follow_next",
         "plain_terminal",
         "delegate_unable",
@@ -131,3 +132,10 @@ def test_the_voice_follows_a_next_at_once_and_stops_without_one():
     assert "When an answer carries `next`, call that tool with its args at once, without asking" in said
     assert "read each answer's say; stop when there is no `next`." in said
     assert DEFAULT_RULES["read_next_step"] in said  # a step in plain words is still read out
+
+
+def test_after_a_question_that_asks_for_a_yes_the_voice_ends_its_turn():
+    """A tool that asks before it acts gets its answer only if the voice stops talking."""
+    said = INSTRUCTIONS
+    assert "When a tool returns a question to confirm before it acts" in said
+    assert "end your turn at once. Say nothing else until the owner answers." in said

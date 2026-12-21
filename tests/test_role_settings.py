@@ -11,8 +11,9 @@ from __future__ import annotations
 import json
 
 import pytest
+from homes import point_home
 
-from claude_voice import guard, roles
+from claude_voice import guard, hook_entry, roles
 
 UPSTREAM = "roykollensvendsen/claude-voice"
 OWNERS = f"https://github.com/{UPSTREAM}"
@@ -170,15 +171,14 @@ def test_a_role_with_its_own_settings_and_no_guard_gets_the_delete_check(tmp_pat
     _file(home, "b.json", {"permissions": {"allow": ["Bash(git push:*)"]}})
     merged = json.loads(roles.settings_for(_role(home, "b.json", guard=False)))
     commands = [h["command"] for e in merged["hooks"]["PreToolUse"] for h in e["hooks"]]
-    assert any("claude_voice.guard" in c and "--push-mode no-deletes" in c for c in commands)
+    assert any(hook_entry.start_kind(c) == "guard" and "--push-mode no-deletes" in c for c in commands)
 
 
 # -- where the file may come from (c1) ---------------------------------------------------------
 
 
 def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # where Windows looks for `~`
+    point_home(monkeypatch, tmp_path)
     (tmp_path / ".local/state/claude-voice/roles").mkdir(parents=True)
     return tmp_path
 
@@ -246,7 +246,8 @@ def test_a_roles_own_settings_file_reaches_its_session(tmp_path, monkeypatch):
     _file(home, "b.json", {"permissions": {"allow": ["Bash(git status)"], "deny": ["Bash(gh pr merge:*)"]}})
     merged = json.loads(roles.settings_for(_role(home, "b.json")))
     assert merged["permissions"]["allow"] == ["Bash(git status)"]
-    assert merged["permissions"]["deny"] == ["Bash(gh pr merge:*)", *roles.MERGE_DENIES]
+    own_and_merges = ["Bash(gh pr merge:*)", *roles.MERGE_DENIES]
+    assert merged["permissions"]["deny"][: len(own_and_merges)] == own_and_merges  # the packs' denies follow
 
 
 def test_a_roles_settings_file_is_honoured_only_from_the_owners_own_roles_file(tmp_path, monkeypatch):
@@ -308,7 +309,7 @@ def test_the_guard_hook_is_kept_beside_the_files_own_hooks(tmp_path, monkeypatch
     merged = json.loads(roles.settings_for(_role(home, "b.json")))
     commands = [h["command"] for e in merged["hooks"]["PreToolUse"] for h in e["hooks"]]
     assert "/usr/bin/true" in commands
-    assert any("claude_voice.guard" in c and "own-clone" in c for c in commands)
+    assert any(hook_entry.start_kind(c) == "guard" and "own-clone" in c for c in commands)
 
 
 def test_an_allow_in_the_file_never_removes_a_deny(tmp_path, monkeypatch):

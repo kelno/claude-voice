@@ -26,7 +26,7 @@ def last_active(d: dict[str, Any], projects_dir: Path) -> float:
     if sid and cwd:
         try:
             # RULE: a session was last active when its transcript last changed
-            return transcript_path(str(sid), str(cwd), projects_dir).stat().st_mtime
+            return transcript_path(projects_dir, str(cwd), str(sid)).stat().st_mtime
         except OSError:
             pass  # no transcript there: its record says
     return recorded(d)

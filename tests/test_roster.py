@@ -22,8 +22,9 @@ def solo(d):
 
 
 def test_a_running_session_is_written_as_a_row():
-    rows = roster.seen([], [live("shop", "id-1")], solo, NOW)
-    assert rows == [roster.Row("solo", "shop", "/work/shop", "id-1", "shop:@1.%1", NOW)]
+    (row,) = roster.seen([], [live("shop", "id-1")], solo, NOW)
+    assert [getattr(row, f) for f in roster.REQUIRED] == ["solo", "shop", "/work/shop", "id-1", "shop:@1.%1", NOW]
+    assert (row.state, row.checked) == ("running", "")  # with no look of its own, nothing is checked
 
 
 def test_a_session_is_listed_under_its_programme():
@@ -43,7 +44,10 @@ def test_a_background_or_unnamed_session_is_not_a_role():
 
 def test_a_role_that_has_gone_stays_in_the_sessions_file():
     before = roster.seen([], [live("shop", "id-1")], solo, NOW)
-    assert roster.seen(before, [], solo, LATER) == before
+    after = roster.seen(before, [], solo, LATER)
+    assert [(r.role, r.conversation, r.last_seen) for r in after] == [
+        (r.role, r.conversation, r.last_seen) for r in before
+    ]
 
 
 def test_a_new_conversation_replaces_the_role_s_old_one():
@@ -69,7 +73,7 @@ def test_the_file_is_read_back_as_it_was_written(tmp_path):
     rows = roster.seen([], [live("shop", "id-1"), live("store", "id-2", tmux=None)], solo, NOW)
     assert roster.write(path, rows) is True
     assert roster.read(path) == rows
-    assert tomllib.loads(path.read_text())["session"][0]["role"] == "shop"
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["session"][0]["role"] == "shop"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
@@ -96,13 +100,13 @@ def test_a_missing_file_has_no_rows(tmp_path):
 def test_a_row_missing_a_field_is_skipped(tmp_path):
     path = tmp_path / "sessions.toml"
     whole = roster.dump(roster.seen([], [live("store", "id-2")], solo, NOW))
-    path.write_text('[[session]]\nrole = "shop"\n\n' + whole)
+    path.write_text('[[session]]\nrole = "shop"\n\n' + whole, encoding="utf-8", newline="")
     assert [r.role for r in roster.read(path)] == ["store"]
 
 
 def test_a_file_that_is_not_toml_says_what_to_do(tmp_path):
     path = tmp_path / "sessions.toml"
-    path.write_text("not = [toml")
+    path.write_text("not = [toml", encoding="utf-8", newline="")
     try:
         roster.read(path)
     except roster.Unreadable as exc:

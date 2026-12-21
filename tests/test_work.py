@@ -19,7 +19,7 @@ HOST = "http://127.0.0.1:8811"
 
 
 def write_waiting(path, items):
-    path.write_text(json.dumps(items), encoding="utf-8")
+    path.write_text(json.dumps(items), encoding="utf-8", newline="")
     return path
 
 
@@ -56,7 +56,7 @@ def test_an_item_keeps_the_prompt_it_answers_as_the_manager_wrote_it(tmp_path):
 
 def test_a_missing_or_unreadable_list_is_an_empty_one(tmp_path):
     assert work.waiting(tmp_path / "nothing.json") == []
-    (tmp_path / "broken.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "broken.json").write_text("{not json", encoding="utf-8", newline="")
     assert work.waiting(tmp_path / "broken.json") == []
 
 
@@ -262,7 +262,7 @@ def test_the_sign_in_date_is_read_from_claude_code_without_a_secret(monkeypatch)
         return subprocess.CompletedProcess(command, 0, stdout=out)
 
     monkeypatch.setattr(work.subprocess, "run", run)
-    monkeypatch.setattr(work, "_claude", lambda: "/bin/claude")
+    monkeypatch.setattr(work.procs, "claude", lambda: "/bin/claude")
     assert READ_LOGIN_EXPIRY() == datetime(2026, 12, 9, 10, 33, 47, 475000, tzinfo=UTC)
     assert seen == [["/bin/claude", "auth", "status"]]
     monkeypatch.setattr(work.subprocess, "run", lambda c, **k: subprocess.CompletedProcess(c, 1, stdout="no"))

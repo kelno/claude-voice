@@ -2,9 +2,11 @@
 
 import asyncio
 import http.server
+import io
 import json
 import logging
 import shlex
+import sys
 import threading
 from pathlib import Path
 
@@ -73,6 +75,15 @@ async def test_a_prompt_waits_for_the_phone_only_while_the_app_is_open(app):
         with api.HUB.subscribe():
             open_ = (await c.post("/api/v1/prompts", json=QUESTION, headers=BEARER)).json()
     assert closed["wait"] is False and open_["wait"] is True
+
+
+async def test_an_approval_goes_straight_to_the_owner_with_the_approver_retired(app):
+    """Nothing waits for an approver: at the laptop, with the app closed, the box shows at once."""
+    async with client(app) as c:
+        opened = (await c.post("/api/v1/prompts", json={**APPROVAL, "session_id": "a-role"}, headers=BEARER)).json()
+        listed = (await c.get("/api/v1/prompts", headers=BEARER)).json()["prompts"]
+    assert opened["wait"] is False
+    assert [p["id"] for p in listed] == [opened["id"]]
 
 
 async def test_a_question_waits_for_the_phone_only_while_the_owner_is_away_from_the_laptop(tmp_path):
@@ -176,7 +187,9 @@ async def test_a_prompt_answered_at_the_screen_or_timed_out_is_gone_from_the_pho
         made = (await c.post("/api/v1/prompts", json=APPROVAL, headers=BEARER)).json()
         await c.post(f"/api/v1/prompts/{made['id']}/close", json={"how": "timeout"}, headers=BEARER)
         late = await c.post(f"/api/v1/prompts/{made['id']}", json={"decision": "allow"}, headers=BEARER)
-    assert late.status_code == 404
+        listed = (await c.get("/api/v1/prompts", headers=BEARER)).json()["prompts"]
+    # The box now shows on the screen: still read to the voice (#628), never answered from here.
+    assert late.status_code == 410 and listed == []
 
 
 # -- the hook, as Claude Code runs it ----------------------------------------------------
@@ -263,6 +276,60 @@ def test_a_broken_bridge_never_stops_a_session():
     assert phone_hook.handle(question_input(), Broken(), timeout=5) == {}
 
 
+APPROVAL_INPUT = {
+    "hook_event_name": "PermissionRequest",
+    "session_id": "s1",
+    "tool_name": "Bash",
+    "tool_input": {"command": "deploy --password made-up-secret"},
+}
+
+
+def test_a_box_that_cannot_reach_the_bridge_leaves_a_line_in_the_log():
+    class Broken(Bridge):
+        def open(self, body):
+            raise OSError("bridge down")
+
+    noted = []
+    assert phone_hook.handle(APPROVAL_INPUT, Broken(), timeout=5, missed=lambda b, why: noted.append((b, why))) == {}
+    assert [(body["session_id"], body["tool"], why) for body, why in noted] == [("s1", "Bash", "OSError")]
+    noted.clear()
+    phone_hook.handle(APPROVAL_INPUT, Bridge(wait=False), timeout=5, missed=lambda b, why: noted.append(why))
+    assert noted == []  # a bridge that answered was reached
+
+
+def test_the_log_of_unreached_boxes_never_holds_their_input(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    phone_hook.unreached(phone_hook._prompt(APPROVAL_INPUT, ""), "OSError")
+    log = tmp_path / "claude-voice" / "hook-unreached.jsonl"
+    [line] = log.read_text(encoding="utf-8").splitlines()
+    assert set(json.loads(line)) == {"at", "session", "kind", "tool", "why"}
+    assert "made-up-secret" not in line and "deploy" not in line
+    assert log.stat().st_mode & 0o777 == 0o600 or sys.platform == "win32"
+
+
+def test_the_log_of_unreached_boxes_keeps_two_files_at_most(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(phone_hook, "UNREACHED_BYTES", 300)
+    log = tmp_path / "claude-voice" / "hook-unreached.jsonl"
+    for _ in range(20):
+        phone_hook.unreached(phone_hook._prompt(APPROVAL_INPUT, ""), "OSError")
+    older = log.with_name(log.name + ".1")
+    assert sorted(p.name for p in log.parent.iterdir()) == [log.name, older.name]
+    assert older.stat().st_size <= 300 + 200 and log.stat().st_size <= 300 + 200  # one line past the bound at most
+    assert json.loads(log.read_text(encoding="utf-8").splitlines()[-1])["why"] == "OSError"
+
+
+def test_a_box_the_hook_has_no_token_for_leaves_a_line_in_the_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_VOICE_TOKEN", raising=False)
+    monkeypatch.setattr(phone_hook, "ENV_FILE", tmp_path / "no-env")
+    monkeypatch.setattr(phone_hook.sys, "argv", ["phone_hook.py"])
+    monkeypatch.setattr(phone_hook.sys, "stdin", io.StringIO(json.dumps(APPROVAL_INPUT)))
+    assert phone_hook.main() == 0
+    [line] = (tmp_path / "claude-voice" / "hook-unreached.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(line)["why"] == "no token"
+
+
 def test_the_hook_leaves_every_other_tool_and_event_alone():
     bridge = Bridge(answer={"answer": "blue"})
     for hook_input in (
@@ -319,11 +386,11 @@ def test_the_session_the_voice_talks_to_is_read_from_its_target_file(tmp_path, m
     assert phone_hook.spoken_to() == ""
     (tmp_path / "voice-bridge").mkdir()
     target = tmp_path / "voice-bridge" / "target.json"
-    target.write_text("not json")
+    target.write_text("not json", encoding="utf-8", newline="")
     assert phone_hook.spoken_to() == ""
-    target.write_text(json.dumps({"kind": "project", "claude_session_id": "s1"}))
+    target.write_text(json.dumps({"kind": "project", "claude_session_id": "s1"}), encoding="utf-8", newline="")
     assert phone_hook.spoken_to() == ""
-    target.write_text(json.dumps({"kind": "session", "claude_session_id": "s1"}))
+    target.write_text(json.dumps({"kind": "session", "claude_session_id": "s1"}), encoding="utf-8", newline="")
     assert phone_hook.spoken_to() == "s1"
 
 
@@ -401,11 +468,11 @@ def test_a_wait_the_bridge_refuses_goes_back_to_the_screen_at_once(status):
         server.shutdown()
 
 
-def test_the_hook_is_given_to_claude_code_only_for_questions_and_permission_prompts():
+def test_the_hook_is_given_to_claude_code_before_every_call_and_for_permission_prompts():
     entries = phone_hook.settings_entries("/usr/bin/python3")
     assert set(entries) == {"PreToolUse", "PermissionRequest"}
-    assert entries["PreToolUse"][0]["matcher"] == "AskUserQuestion"
-    assert json.dumps(entries).count("phone_hook.py") == 3  # questions, approver calls, permission prompts
+    assert [m["matcher"] for m in entries["PreToolUse"]] == ["*"]  # one entry, so a question asks once
+    assert json.dumps(entries).count("phone_hook.py") == 2  # every call, permission prompts
 
 
 SCRIPT = str(Path(phone_hook.__file__).resolve())
@@ -420,17 +487,19 @@ def test_installing_the_hook_keeps_every_other_setting_and_hook_and_can_run_twic
     settings = tmp_path / "settings.json"
     other = {"type": "command", "command": "$HOME/.claude/hooks/no_choice_box_while_spoken_to.py"}
     settings.write_text(
-        json.dumps({"model": "opus", "hooks": {"PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [other]}]}})
+        json.dumps({"model": "opus", "hooks": {"PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [other]}]}}),
+        encoding="utf-8",
+        newline="",
     )
     phone_hook.install(settings, "/opt/cv/bin/python")
     phone_hook.install(settings, "/opt/cv/bin/python")
-    after = json.loads(settings.read_text())
+    after = json.loads(settings.read_text(encoding="utf-8"))
     assert after["model"] == "opus"
     pre = after["hooks"]["PreToolUse"]
     commands = [h["command"] for m in pre for h in m["hooks"]]
     assert (
-        other["command"] in commands and commands.count(shlex.join(["/opt/cv/bin/python", "-I", "-S", SCRIPT])) == 2
-    )  # once for questions, once for approver calls
+        other["command"] in commands and commands.count(shlex.join(["/opt/cv/bin/python", "-I", "-S", SCRIPT])) == 1
+    )  # once, before every call
     assert len(after["hooks"]["PermissionRequest"]) == 1
     assert (tmp_path / "settings.json.bak").exists()  # the file as it was, kept beside it
 
@@ -448,14 +517,32 @@ def test_installing_the_hook_again_replaces_an_older_phone_hook_line(tmp_path):
                     "PermissionRequest": [{"matcher": "*", "hooks": [dict(moved)]}],
                 }
             }
-        )
+        ),
+        encoding="utf-8",
+        newline="",
     )
     phone_hook.install(settings, "/opt/cv/bin/python")
-    hooks = json.loads(settings.read_text())["hooks"]
+    hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]
     commands = {event: [h["command"] for m in hooks[event] for h in m["hooks"]] for event in hooks}
     new = shlex.join(["/opt/cv/bin/python", "-I", "-S", SCRIPT])
-    assert commands["PreToolUse"] == [other["command"], new, new]  # questions, then approver calls
+    assert commands["PreToolUse"] == [other["command"], new]  # every call
     assert commands["PermissionRequest"] == [new]
+
+
+def test_installing_the_hook_again_drops_the_retired_approver_entry(tmp_path):
+    settings = tmp_path / "settings.json"
+    hook = {"type": "command", "command": "python3 -I -S /old/claude-voice/src/claude_voice/phone_hook.py"}
+    settings.write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": r"mcp__.+__approver_[a-z_]+", "hooks": [hook]}]}}),
+        encoding="utf-8",
+        newline="",
+    )
+    phone_hook.install(settings, "/opt/cv/bin/python")
+    pre = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert [m["matcher"] for m in pre] == ["*"]
+
+
+# Installing the hook from the clone the settings name, and every refusal: test_hook_install.py.
 
 
 # -- prompts nobody waits on any more ----------------------------------------------------
@@ -528,3 +615,24 @@ async def test_the_phone_no_longer_lists_a_prompt_whose_hook_went_away(tmp_path)
         server.sweep_prompts()
         listed = (await c.get("/api/v1/prompts", headers=BEARER)).json()["prompts"]
     assert listed == []
+
+
+def _opened(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "claude_voice" and " opened for " in r.getMessage()]
+
+
+async def test_an_opened_question_is_logged_with_its_id_session_and_kind_never_its_text(app, caplog):
+    async with client(app) as c:
+        with caplog.at_level(logging.DEBUG):
+            made = (await c.post("/api/v1/prompts", json=QUESTION, headers=BEARER)).json()
+    assert _opened(caplog) == [f"prompt {made['id']} opened for s1: question"]
+    assert not any(word in caplog.text for word in ("Which colour", "Colour", "red", "blue", "warm", "cool"))
+
+
+async def test_a_logged_question_names_its_session_on_one_line(app, caplog):
+    """The session id comes from the hook's input, so a line break in it can't forge a second log line."""
+    body = {**QUESTION, "session_id": "s1\nprompt x opened for s2: approval"}
+    async with client(app) as c:
+        with caplog.at_level(logging.INFO, logger="claude_voice"):
+            made = (await c.post("/api/v1/prompts", json=body, headers=BEARER)).json()
+    assert _opened(caplog) == [f"prompt {made['id']} opened for s1 prompt x opened for s2: approval: question"]

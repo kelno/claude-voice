@@ -20,13 +20,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from claude_agent_sdk import list_subagents, project_key_for_directory
+from claude_agent_sdk import list_subagents
 
-from . import procs, renames
-from .transcripts import PROJECTS_DIR
+from . import events, procs, renames, transcripts
+from .transcript_files import PROJECTS_DIR, project_folder, transcript_path
+from .transcripts import is_courier, is_courier_name
 
 BRIDGE_NODE = "claude-voice"
-COURIER_PREFIX = "claude-voice-msg-"
 WINDOW_SECONDS = 24 * 3600
 SUBAGENT_SECONDS = 3600
 CHUNK = 1 << 20  # bytes of a transcript read at a time
@@ -80,7 +80,6 @@ class _Transcript:
         self.offset = 0
         self.rest = bytearray()  # an unfinished last line; grown in place, so a long one costs its length once
         self.seen: list[tuple[float | None, str, str, str]] = []
-        self.moved_to: str | None = None  # set by a continued-in line, cleared by later talk
 
     def update(self) -> None:
         # A transcript can pass a gigabyte, so it is read a chunk at a time: reading it whole
@@ -108,10 +107,6 @@ class _Transcript:
             entry = json.loads(line)
         except ValueError:
             return
-        if entry.get("type") == "continued-in":
-            self.moved_to = str(entry.get("continuedInSessionId") or "") or None
-        elif entry.get("type") in ("user", "assistant"):
-            self.moved_to = None
         when = _timestamp(entry)
         self.seen.extend((when, kind, who, address) for kind, who, address in _messages(entry))
 
@@ -154,16 +149,10 @@ class SessionTree:
         out = []
         pids: set[int] = set()
         names: set[str] = set()
-        for f in sorted(self.live_dir.glob("*.json")) if self.live_dir.is_dir() else []:
-            try:
-                d = json.loads(f.read_text(encoding="utf-8"))
-                pid = int(d["pid"])
-            except (ValueError, KeyError, TypeError, OSError):
-                continue
-            # A courier is known by its working folder; its name is whatever the owner chose.
-            if Path(str(d.get("cwd"))).name.startswith(COURIER_PREFIX) or str(d.get("name", "")).startswith(
-                COURIER_PREFIX
-            ):
+        for d in events.read_registry(self.live_dir):
+            pid = int(d["pid"])
+            # RULE: a courier counts as the bridge even after its process ended
+            if is_courier(d):
                 pids.add(pid)
                 names.add(str(d.get("name", "")))
                 continue
@@ -174,7 +163,7 @@ class SessionTree:
         return self.rename(out)
 
     def _transcript(self, sid: str, cwd: str) -> _Transcript:
-        path = self.projects_dir / project_key_for_directory(cwd) / f"{sid}.jsonl"
+        path = transcript_path(self.projects_dir, cwd, sid)
         if path not in self._transcripts:
             self._transcripts[path] = _Transcript(path)
         transcript = self._transcripts[path]
@@ -183,7 +172,7 @@ class SessionTree:
 
     def _recent_subagent(self, sid: str, cwd: str, agent: str) -> bool:
         name = agent if agent.startswith("agent-") else f"agent-{agent}"
-        path = self.projects_dir / project_key_for_directory(cwd) / sid / "subagents" / f"{name}.jsonl"
+        path = project_folder(self.projects_dir, cwd) / sid / "subagents" / f"{name}.jsonl"
         try:
             return path.stat().st_mtime >= self.clock() - SUBAGENT_SECONDS
         except OSError:
@@ -228,7 +217,7 @@ class SessionTree:
         def resolve(who: str, address: str = "") -> str | None:
             pid_match = SOCKET_PID.search(address)
             if (
-                who.startswith(COURIER_PREFIX)
+                is_courier_name(who)
                 or who in courier_names
                 or (pid_match is not None and int(pid_match.group(1)) in courier_pids)
             ):
@@ -250,9 +239,11 @@ class SessionTree:
         for d in live:
             sid = str(d["sessionId"])
             transcript = self._transcript(sid, str(d.get("cwd")))
-            if transcript.moved_to:
+            # The bridge's tools read a hand-over the same way, so the two never disagree.
+            moved_to = transcripts.continued_in(sid, str(d.get("cwd")), self.projects_dir)
+            if moved_to:
                 nodes[sid]["status"] = "moved"
-                nodes[sid]["moved_to"] = transcript.moved_to
+                nodes[sid]["moved_to"] = moved_to
             for when, kind, who, address in transcript.seen:
                 if when is not None and when < cutoff:
                     continue

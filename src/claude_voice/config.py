@@ -29,22 +29,34 @@ runs from, so the file is only needed to change something:
     remote_control = true                       # a session the bridge starts is reachable from the Claude app
     launch = "background"                       # or "terminal": where a started session runs
     terminal_command = "kitty --directory {cwd}"  # default: the first of gnome-terminal, kgx, konsole, xterm
+    model = "claude-opus-5-5"                   # the full model id start_role starts roles on; default: none passed
 
     [work]
     board_url = "https://github.com/users/you/projects/1"  # the board the work page links to;
                                                 # https only; default: no link
 
     [budgets]                                   # seconds each client is answered within
-    claude_app = 10                             # the Claude app drops a call after about 30 s
+    claude_app = 8                              # the Claude app drops a call after about 30 s
     voice_app = 120
     default = 60
 
-    [approver]
-    on = false                                  # true: the approver session answers routine boxes
-                                                # from started roles (src/claude_voice/approver.py)
     [stalled_prompt]                            # a question left waiting while nobody is at the laptop
     enabled = true                              # whether the bridge says so (docs/event-api.md)
     after_min = 5                               # minutes it waits first
+
+    [stuck]                                     # a session that can't ask, stuck (#414)
+    enabled = true
+    wait_s = 90                                 # seconds waiting before it counts as a question
+    refusals = 3                                # the same call refused this many times...
+    refusal_window_min = 10                     # ...within this many minutes
+    quiet_min = 10                              # minutes busy with nothing new in its conversation
+
+    [voice]                                     # the voice call's own tools (#405)
+    dispatcher = true                           # false drops use_read_tool from the list
+
+    [refused]                                   # a refused call, run once (docs/event-api.md)
+    yes_from_phone = false                      # whether the page's yes is taken; on only once the
+                                                # phone app shows every field of the call
 """
 
 from __future__ import annotations
@@ -55,12 +67,21 @@ import subprocess
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from logging import getLogger
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+log = getLogger(__name__)
 FILE = Path("~/.config/claude-voice/config.toml")
 STATE_DIR = Path("~/.local/state/claude-voice")  # what the bridge keeps between runs
+#: Said under every message the voice carries, so the session words its answer for the person
+#: listening and puts it where the voice reads it: a separate SendMessage can reach a relay that
+#: no longer listens. The manager's check of a spoken yes strips it again (decisions.py).
+READ_BY_VOICE = (
+    "Your reply is read by the voice. Answer first, in this turn's reply text, and keep this "
+    "turn short; never send the answer by SendMessage. Other work goes in a later turn."
+)
 REPO = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
 UPSTREAM = "roykollensvendsen/claude-voice"
 UPSTREAM_UI = "roykollensvendsen/claude-voice-ui"
@@ -97,6 +118,13 @@ class Sessions:
     # PC; the owner's choice for all new work.
     launch: str = "background"
     terminal_command: str | None = None
+    model: str | None = None  # the full model id the bridge starts roles on; None passes none (#609)
+    max_workers: int | None = None  # how many Claude Code sessions may run before a builder start is refused
+
+
+#: A full model id, such as claude-opus-5-5. An alias ("opus") names other models over time.
+#: The one suffix allowed, [1m], picks the context size of that same model, so it is kept on purpose.
+MODEL_ID = re.compile(r"claude(?:-[a-z0-9]+)*-[0-9]+(?:-[a-z0-9]+)*(?:\[1m\])?")
 
 
 PLUGIN_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -173,13 +201,14 @@ def _agent(raw: dict[str, Any] | None, home: str) -> tuple[bool, Path]:
     return sessions, _path(raw.get("root"), home) or Path(home)
 
 
-BUDGETS = {"claude_app": 10.0, "voice_app": 120.0, "default": 60.0}
+BUDGETS = {"claude_app": 8.0, "voice_app": 120.0, "default": 60.0}
 
 
 class Budgets:
     """How long each client is answered within, in seconds: the Claude app drops a tool call
-    after about 30 seconds, counted from before a reconnect, so it gets a third of that. The
-    voice app waits longer. Slow work goes on in the background."""
+    after about 30 seconds, counted from before a reconnect, so it gets well under a third of
+    that, with room for its own round trip. The voice app waits longer. Slow work goes on in
+    the background."""
 
     def __init__(self, seconds: Mapping[str, float] | None = None) -> None:
         self._seconds = {**BUDGETS, **(seconds or {})}
@@ -216,6 +245,69 @@ def _stalled_prompt(raw: dict[str, Any] | None) -> StalledPrompt:
     return StalledPrompt(enabled, after)
 
 
+@dataclass(frozen=True)
+class Stuck:
+    """Whether the bridge says a session that can't ask is stuck, and its three thresholds."""
+
+    enabled: bool = True
+    wait_s: float = 90
+    refusals: int = 3
+    refusal_window_min: float = 10
+    quiet_min: float = 10
+
+    def limits(self) -> Any:
+        """The thresholds as stuck.Limits; imported here, so the settings import nothing of the bridge."""
+        from .stuck import Limits
+
+        return Limits(self.wait_s, self.refusals, self.refusal_window_min, self.quiet_min)
+
+
+def _positive(name: str, value: Any, whole: bool = False) -> None:
+    number = isinstance(value, int | float) and not isinstance(value, bool) and not (whole and isinstance(value, float))
+    # RULE: a stuck setting that is not a positive number is refused
+    if not number or value <= 0:
+        kind = "whole number" if whole else "number"
+        raise ConfigError(f"[stuck] {name} = {value!r} is not a positive {kind}")
+
+
+def _stuck(raw: dict[str, Any] | None) -> Stuck:
+    raw = raw or {}
+    default = Stuck()
+    enabled = raw.get("enabled", default.enabled)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"[stuck] enabled = {enabled!r} is not true or false")
+    values = {name: raw.get(name, getattr(default, name)) for name in ("wait_s", "refusal_window_min", "quiet_min")}
+    for name, value in values.items():
+        _positive(name, value)
+    refusals = raw.get("refusals", default.refusals)
+    _positive("refusals", refusals, whole=True)
+    return Stuck(enabled, values["wait_s"], refusals, values["refusal_window_min"], values["quiet_min"])
+
+
+@dataclass(frozen=True)
+class Voice:
+    """The voice call's own tools: whether use_read_tool is offered. Off only narrows."""
+
+    dispatcher: bool = True
+
+
+def _voice(raw: dict[str, Any] | None) -> Voice:
+    dispatcher = (raw or {}).get("dispatcher", Voice.dispatcher)
+    # RULE: a voice dispatcher that is not true or false is refused
+    if not isinstance(dispatcher, bool):
+        raise ConfigError(f"[voice] dispatcher = {dispatcher!r} is not true or false")
+    return Voice(dispatcher)
+
+
+def _refused_yes(raw: Any) -> bool:
+    """[refused] yes_from_phone: whether the page's yes for a refused call is taken. Off unless
+    the owner turns it on, since a yes is fair only from a screen that shows the whole call."""
+    value = raw.get("yes_from_phone", False) if isinstance(raw, dict) else False
+    if not isinstance(value, bool):
+        raise ConfigError(f"[refused] yes_from_phone = {value!r} is not true or false")
+    return value
+
+
 @dataclass
 class Config:
     repos: Repos
@@ -232,9 +324,32 @@ class Config:
     personal_terms_file: Path | None = None  # words an issue a session files must never hold
     activity_orgs: tuple[str, ...] = ()  # the programmes the activity view reads (docs/activity.md)
     activity_phone_orgs: tuple[str, ...] = ()  # of those, the ones served beyond this computer
-    approver_on: bool = False  # whether the approver session may answer routine boxes
     board_url: str | None = None  # [work] board_url: the project board the work page links to
     stalled_prompt: StalledPrompt = field(default_factory=StalledPrompt)
+    stuck: Stuck = field(default_factory=Stuck)
+    voice: Voice = field(default_factory=Voice)
+    refused_yes: bool = False  # [refused] yes_from_phone: whether the page's yes is taken
+    recovery: Recovery = field(default_factory=lambda: Recovery())  # [recovery]: cv up --all (#627)
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """[recovery]: what `cv up --all` may bring back after a crash."""
+
+    skip: tuple[str, ...] = ()  # sessions the owner retired, by name; never brought back
+    home: bool = False  # whether a session working in the home folder may be brought back
+
+
+def _recovery(raw: Any) -> Recovery:
+    if raw is None:
+        return Recovery()
+    skip, home = (raw.get("skip", []), raw.get("home", False)) if isinstance(raw, dict) else (None, None)
+    # RULE: a recovery skip list that is not a list of names is refused
+    if not isinstance(skip, list) or not all(isinstance(s, str) for s in skip):
+        raise ConfigError(f"[recovery] skip = {skip!r} is not a list of session names")
+    if not isinstance(home, bool):
+        raise ConfigError(f"[recovery] home = {home!r} is not true or false")
+    return Recovery(tuple(skip), home)
 
 
 def _repo(value: Any, key: str) -> str:
@@ -253,14 +368,26 @@ def _path(value: Any, home: str) -> Path | None:
     return Path(text)
 
 
+def _read(file: Path) -> dict[str, Any]:
+    """The settings file's tables, or one plain refusal naming where the TOML breaks."""
+    with file.open("rb") as f:
+        try:
+            return tomllib.load(f)
+        except tomllib.TOMLDecodeError as exc:
+            # RULE: a settings file that is not valid TOML is refused naming where to fix it
+            raise ConfigError(f"{file} is not valid TOML: {exc}; fix the TOML there, or restore the file") from None
+
+
 def load(path: Path | None = FILE, own_clone: Path | None = None, env: Mapping[str, str] = os.environ) -> Config:
     """The settings: the file laid over the defaults."""
     home = env.get("HOME") or str(Path.home())
     raw: dict[str, Any] = {}
     file = _path(env.get("CLAUDE_VOICE_CONFIG"), home) or (_path(str(path), home) if path else None)
     if file is not None and file.is_file():
-        with file.open("rb") as f:
-            raw = tomllib.load(f)
+        raw = _read(file)
+    if "approver" in raw:
+        # RULE: an old approver block is ignored with a warning
+        log.warning("%s: [approver] is no longer read, since the approver is retired; remove the block", file)
     return Config(
         _repos(raw.get("repos") or {}),
         _paths(raw.get("paths") or {}, own_clone, env, home),
@@ -274,9 +401,12 @@ def load(path: Path | None = FILE, own_clone: Path | None = None, env: Mapping[s
         _path(raw.get("profile"), home),
         _path(raw.get("personal_terms_file"), home),
         *_activity(raw.get("activity")),
-        _approver(raw.get("approver")),
         _board_url(raw.get("work")),
         _stalled_prompt(raw.get("stalled_prompt")),
+        _stuck(raw.get("stuck")),
+        _voice(raw.get("voice")),
+        _refused_yes(raw.get("refused")),
+        _recovery(raw.get("recovery")),
     )
 
 
@@ -297,15 +427,6 @@ def _codes(raw: dict[str, Any], key: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
         raise ConfigError(f"[activity] {key} = {value!r} is not a list of programme codes")
     return tuple(value)
-
-
-def _approver(raw: Any) -> bool:
-    """[approver] on: off unless the owner writes true."""
-    on = (raw if isinstance(raw, dict) else {}).get("on", False)
-    # RULE: the approver is off unless the config says true
-    if not isinstance(on, bool):
-        raise ConfigError(f"[approver] on = {on!r} is not true or false")
-    return on
 
 
 def _activity(raw: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -349,7 +470,26 @@ def _sessions(raw: dict[str, Any]) -> Sessions:
     if not isinstance(remote, bool):
         raise ConfigError(f"[sessions] remote_control = {remote!r} is not true or false")
     command = raw.get("terminal_command")
-    return Sessions(remote, launch, str(command) if command else None)
+    model, cap = _model(raw.get("model")), _max_workers(raw.get("max_workers"))
+    return Sessions(remote, launch, str(command) if command else None, model, cap)
+
+
+def _max_workers(value: Any) -> int | None:
+    if value is None:
+        return None
+    # RULE: a worker cap that is not a positive whole number is refused
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"[sessions] max_workers = {value!r} is not a positive whole number")
+    return value
+
+
+def _model(value: Any) -> str | None:
+    if value is None:
+        return None
+    # RULE: a model setting that is not a full model id is refused
+    if not isinstance(value, str) or not MODEL_ID.fullmatch(value):
+        raise ConfigError(f"[sessions] model = {value!r} is not a full model id, such as claude-opus-5-5")
+    return value
 
 
 def _remotes(folder: Path) -> list[str]:

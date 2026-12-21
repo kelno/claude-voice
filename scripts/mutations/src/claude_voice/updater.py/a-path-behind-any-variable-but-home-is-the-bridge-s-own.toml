@@ -1,0 +1,5 @@
+[[rule]]
+name = "a path behind any variable but home is the bridge's own"
+file = "src/claude_voice/updater.py"
+find = '^    if "\$" in part or "`" in part:$'
+replace = '    if False:'

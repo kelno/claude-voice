@@ -41,7 +41,7 @@ class Recorder:
 
 @pytest.fixture
 def root(tmp_path):
-    (tmp_path / "src" / "math-quest").mkdir(parents=True)
+    (tmp_path / "src" / "word-garden").mkdir(parents=True)
     return tmp_path / "src"
 
 
@@ -54,7 +54,7 @@ def write(live, pid, sid, name, root, status="idle", kind="interactive"):
 def live(tmp_path, root):
     d = tmp_path / "live"
     d.mkdir()
-    write(d, os.getpid(), "mq-id", "math-quest", root)
+    write(d, os.getpid(), "wg-id", "word-garden", root)
     return d
 
 
@@ -107,9 +107,9 @@ async def test_a_renamed_session_is_listed_by_its_new_name(tmp_path, root, live,
         assert await names(c) == ["math-quest-curriculum"]
         fleet = await call(c, "fleet_recap")
         tree = await call(c, "session_tree")
-    assert out["name"] == "math-quest-curriculum" and out["was"] == "math-quest"
-    assert [s["name"] for s in fleet["sessions"]] == ["math-quest-curriculum"]
-    assert "math-quest-curriculum" in [n["name"] for n in tree["nodes"]]
+    assert out["name"] == "word-garden-curriculum" and out["was"] == "word-garden"
+    assert [s["name"] for s in fleet["sessions"]] == ["word-garden-curriculum"]
+    assert "word-garden-curriculum" in [n["name"] for n in tree["nodes"]]
 
 
 async def test_a_message_to_an_old_name_reaches_the_renamed_session(tmp_path, root, live, jobs):

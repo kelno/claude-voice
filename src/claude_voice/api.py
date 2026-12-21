@@ -21,22 +21,27 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import answers, approver, prompts
+from . import answers, boxes, calllog, prompts
+from .page_secret import PageSecret
 
 COOKIE = "cv_ui"
+#: The mark a bridge built without a page secret signs in under: a test bridge only.
+TOKEN_MARK = "the-bridges-token"
 SIGN_IN_SECONDS = 30 * 24 * 3600
 MAX_FAILURES = 5
 FAILURE_WINDOW = 600.0
 KEEP_ALIVE_SECONDS = 15.0
 NEWS_SECONDS = 2.0
+#: What a choice of session with no session named is told: how to ask, and how to clear instead.
+NO_SESSION_NAMED = 'send {"session": "<id or name>"}; DELETE clears the choice'
 RECHECK = 5.0  # seconds a waiting prompt waits before it asks again whether the owner is away
 
 # Tools that talk to a session, by its `session`, `session_id` or `name` argument: they
@@ -134,6 +139,8 @@ class TailnetOnly:
 
 
 LOCAL_NAMES = ("127.0.0.1", "localhost")
+#: The bridge's local port, bound to 127.0.0.1 only and never forwarded (ADR-CV-012).
+LOCAL_PORT = 8812
 FORWARDING = (b"x-forwarded-for", b"forwarded")
 
 
@@ -159,13 +166,17 @@ def _own(port: Any, scheme: str = "") -> set[str]:
     return {f"{scheme}{name}:{port}" for name in LOCAL_NAMES}
 
 
-def from_here(scope: Scope) -> bool:
-    """Whether a request comes from this computer itself (ADR-CV-012). Tailscale and a
-    preview server forward the phone's requests from this computer too, so the peer alone
-    is not enough: nothing may have forwarded it, it must be addressed to the bridge's own
-    local address, and a page that sent it must be the bridge's own."""
+def from_here(scope: Scope, local_port: int) -> bool:
+    """Whether a request comes from this computer itself (ADR-CV-012). It must have arrived
+    on the bridge's local port, which is bound to 127.0.0.1 and never forwarded: the socket
+    says so, never a header. Tailscale and a preview server forward the phone's requests from
+    this computer too, so after that nothing may have forwarded it, it must be addressed to
+    the bridge's own local address, and a page that sent it must be the bridge's own."""
+    # RULE: a request counts as from here only on the local socket
+    if tuple(scope.get("server") or ()) != ("127.0.0.1", local_port):
+        return False
     peer = str((scope.get("client") or ("", 0))[0])
-    port = (scope.get("server") or ("", None))[1]
+    port = local_port
     headers = scope.get("headers") or []
     # RULE: a request from another computer is not from here
     if not _loopback(peer):
@@ -189,6 +200,14 @@ def _scheme(request: Request) -> str:
 
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def _json_or_none(request: Request) -> Any:
+    """The request's JSON body, or None when it is not JSON."""
+    try:
+        return await request.json()
+    except ValueError:
+        return None
 
 
 def now_iso() -> str:
@@ -249,12 +268,26 @@ STARTED_AT = datetime.now(UTC).isoformat(timespec="seconds")
 log = logging.getLogger("claude_voice")
 
 
+def _or_else[T](given: T | None, fallback: T) -> T:
+    """`given`, or `fallback` when none was given."""
+    return given or fallback
+
+
 def session_of(tool: str, arguments: Any) -> str | None:
     """The session a tool call is aimed at, if it is aimed at one."""
     if tool not in SESSION_TOOLS or not isinstance(arguments, dict):
         return None
     session = arguments.get("session") or arguments.get("session_id") or arguments.get("name")
     return str(session) if session else None
+
+
+def session_named(body: Any) -> str | None:
+    """The session a page's choice names, or None when its body names none."""
+    name = body.get("session") if isinstance(body, dict) else None
+    # RULE: a choice that names no session is a bad request, not a missing session
+    if not isinstance(name, str) or not name:
+        return None
+    return name
 
 
 def publish_focus(tool: str, arguments: Any, client: str | None = None) -> None:
@@ -311,14 +344,23 @@ class EventApi:
         away: Callable[[bool], bool] | None = None,
         route: Callable[[str, Any, str], dict[str, Any]] | None = None,
         activity: Any = None,
-        duty: approver.Duty | None = None,
         decide: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] = _undecided,
+        triage: Callable[[str, str, boxes.Box], str] | None = None,
+        calls: Callable[[], Any] | None = None,
+        offered: Callable[[], list[str]] | None = None,
+        local_port: int = LOCAL_PORT,
+        refused: Callable[[str, bool, str], tuple[int, dict[str, Any]]] | None = None,
+        offers: Callable[[], list[dict[str, Any]]] | None = None,
+        page_secret: PageSecret | None = None,
     ) -> None:
         self.store = store
         # The fork's: the hook's answer to a background session's approval, given at once, or None
         # for a prompt that isn't the fork's to answer (blocked_calls.py).
         self.decide = decide
+        self.local_port = local_port  # the only port a request may count as from here on
         self.login_secret = login_secret
+        # The page's own secret (#623); without one, only a test bridge signs in with the token.
+        self.page_secret = page_secret
         self.public_url = public_url.rstrip("/")
         self.check_token = check_token
         self.sessions, self.get_active, self.set_active = sessions, get_active, set_active
@@ -327,7 +369,7 @@ class EventApi:
         self.usage = usage
         self.update_state, self.start_update, self.bridge = update_state, start_update, bridge
         self.output, self.pending, self.prs, self.news = output, pending, prs, news
-        self.roles = roles or (lambda: {"roles": []})
+        self.roles = _or_else(roles, lambda: {"roles": []})
         self.start_role = start_role
         self.ui_origins = [o.rstrip("/") for o in ui_origins or []]
         self.settings = settings  # how new sessions start: launch.Settings
@@ -338,21 +380,27 @@ class EventApi:
         # Open questions and approvals; the bridge sweeps out the ones no hook waits on.
         self.book = book or prompts.Book(HUB.publish)
         self.prompts = self.book.items  # by id
-        self.away = away or (lambda app_open: app_open)  # whether a question waits for the phone
+        self.away = _or_else(away, lambda app_open: app_open)  # whether a question waits for the phone
         # Questions on other machines, and how to answer one (fleet.Fleet); none without machines.
-        self.remote_prompts = remote_prompts or (lambda: [])
+        self.remote_prompts = _or_else(remote_prompts, lambda: [])
         self.answer_remote = answer_remote
         self.focus = focus  # bring a session's terminal to the front: terminals.Terminals, by id
         # The org chart, read only: every programme with None, or one by its code (None if unknown).
-        self.org = org or (lambda code: None if code else {"programmes": []})
+        self.org: Callable[[str | None], dict[str, Any] | None] = _or_else(
+            org, lambda code: None if code else {"programmes": []}
+        )
         self.clock = clock
         self._failures: list[float] = []
         # Who may answer an approval (routing.sort), recorded on it; every one still goes to the owner.
         self.route = route
         self._sorting: set[asyncio.Task[None]] = set()  # kept, so a running sort is not collected
         self.activity = activity  # where sessions wait or get stuck: activity.Activity, off by default
-        # The approver session, when the owner has switched it on: which boxes wait for it.
-        self.duty = duty or approver.Duty(on=False)
+        self.triage = triage  # why a box came to the owner, logged: boxes.Triager.label; advice only
+        self.calls = _or_else(calls, lambda: None)  # the call log (calllog.CallLog), None while it is off
+        self.offered = _or_else(offered, lambda: [])  # the names of the tools this bridge offers now
+        # The owner's yes or no for a refused call (hook_records.Refusals.decide); None without a queue.
+        self.refused = refused
+        self.offers = _or_else(offers, lambda: [])  # the refused calls offered for a yes, whole
 
     def routes(self, mcp: Any) -> None:
         route = mcp.custom_route
@@ -389,6 +437,11 @@ class EventApi:
         route("/api/v1/activity/clear", methods=["POST"])(self.activity_clear)
         route("/api/v1/activity/series", methods=["GET"])(self.activity_series)
         route("/api/v1/activity/now", methods=["GET"])(self.activity_now)
+        route("/api/v1/calls/totals", methods=["GET"])(self.call_totals)
+        route("/api/v1/calls/recent", methods=["GET"])(self.recent_calls)
+        route("/api/v1/calls/day/{day}/{tool}", methods=["GET"])(self.day_calls)
+        route("/api/v1/refused", methods=["GET"])(self.refused_list)
+        route("/api/v1/refused/{row}", methods=["POST"])(self.refused_answer)
 
     # -- who is asking ---------------------------------------------------------------
 
@@ -396,16 +449,30 @@ class EventApi:
         auth = request.headers.get("authorization", "")
         return auth.startswith("Bearer ") and await self.check_token(auth[len("Bearer ") :])
 
+    def _mark(self) -> str | None:
+        """Which page secret a sign-in is made and checked under; a test bridge has a fixed one."""
+        return self.page_secret.mark() if self.page_secret is not None else TOKEN_MARK
+
     def _cookie(self, request: Request) -> bool:
         token = request.cookies.get(COOKIE)
-        return token is not None and self.store.web_session_valid(_hash(token))
+        return token is not None and self.store.web_session_valid(_hash(token), self._mark())
+
+    def _page_problem(self) -> str | None:
+        """Why no page sign-in can pass now; a test bridge without a page secret has none."""
+        return self.page_secret.problem() if self.page_secret is not None else None
+
+    def _secret_ok(self, secret: str) -> bool:
+        if self.page_secret is not None:
+            return self.page_secret.matches(secret)
+        return hmac.compare_digest(secret.encode(), self.login_secret.encode())
 
     async def _allowed(self, request: Request) -> bool:
         return await self._bearer(request) or self._cookie(request)
 
     def _same_site(self, request: Request) -> bool:
         origin = (request.headers.get("origin") or "").rstrip("/")
-        own = (self.public_url, f"{request.url.scheme}://{request.url.netloc}")
+        # The scheme the page was reached by: Tailscale's https forward arrives over plain http.
+        own = (self.public_url, f"{_scheme(request)}://{request.url.netloc}")
         return bool(origin) and (origin in own or origin in self.ui_origins)
 
     async def _change_allowed(self, request: Request) -> Response | None:
@@ -432,11 +499,16 @@ class EventApi:
         except ValueError:
             body = {}
         secret = str(body.get("secret", "")) if isinstance(body, dict) else ""
-        if not hmac.compare_digest(secret.encode(), self.login_secret.encode()):
+        problem = self._page_problem()
+        if problem:
+            return JSONResponse({"error": problem}, 503)
+        mark = self._mark()
+        if not self._secret_ok(secret):
             self._failures.append(now)
             return JSONResponse({"error": "wrong secret"}, 401)
         token = secrets.token_urlsafe(32)
-        self.store.add_web_session(_hash(token), SIGN_IN_SECONDS)
+        if not self.store.add_web_session(_hash(token), SIGN_IN_SECONDS, mark=mark):
+            return JSONResponse({"error": "the page secret changed meanwhile; sign in again"}, 409)
         response = Response(status_code=204)
         response.set_cookie(
             COOKIE,
@@ -485,8 +557,11 @@ class EventApi:
             body = await request.json()
         except ValueError:
             body = {}
+        name = session_named(body)
+        if name is None:
+            return JSONResponse({"error": NO_SESSION_NAMED}, 400)
         try:
-            chosen = await asyncio.to_thread(self.set_active, str((body or {}).get("session", "")), "page")
+            chosen = await asyncio.to_thread(self.set_active, name, "page")
             return JSONResponse(chosen)
         except LookupError as exc:
             return JSONResponse({"error": str(exc)}, 404)
@@ -521,14 +596,14 @@ class EventApi:
     async def whoami(self, request: Request) -> Response:
         """Whether the page asking is on this computer itself, so it may offer to open a
         session's terminal. It says nothing about the bridge, so it needs no signing in."""
-        return JSONResponse({"here": from_here(request.scope)}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"here": from_here(request.scope, self.local_port)}, headers={"Cache-Control": "no-store"})
 
     async def session_focus(self, request: Request) -> Response:
         """Bring a session's terminal to the front on this computer (ADR-CV-012)."""
         if not await self._allowed(request):
             return JSONResponse({"error": "sign in first"}, 401)
         # RULE: only a request from here may bring a terminal to the front
-        if not from_here(request.scope):
+        if not from_here(request.scope, self.local_port):
             return JSONResponse({"reason": "not_here"}, 403)
         if self.focus is None:
             return JSONResponse({"reason": "no_window_list"}, 501)
@@ -561,6 +636,40 @@ class EventApi:
             return JSONResponse({"error": "no doctor here"}, 404)
         report = await asyncio.to_thread(self.doctor)
         return JSONResponse(report, headers={"Cache-Control": "no-store"})
+
+    async def _call_log(self, request: Request, read: Callable[[Any], dict[str, Any]]) -> Response:
+        """One read of the call log (docs/call-log.md), signed in; a bad day, tool or limit is a 400."""
+        if not await self._allowed(request):
+            return JSONResponse({"error": "sign in first"}, 401)
+        log = self.calls()
+        if log is None:
+            return JSONResponse({"error": "the call log is off here"}, 404)
+        try:
+            out = await asyncio.to_thread(read, log)  # the lines are read from a file
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+    async def call_totals(self, request: Request) -> Response:
+        """Calls per Oslo day and tool, with median and p95, and the tools no one called."""
+        query = request.query_params
+        today = date.fromisoformat(calllog.oslo_day(time.time()))
+        first = query.get("from") or (today - timedelta(days=calllog.SHOWN_DAYS - 1)).isoformat()
+        last = query.get("to") or today.isoformat()
+        return await self._call_log(request, lambda log: log.totals_between(first, last, self.offered()))
+
+    async def recent_calls(self, request: Request) -> Response:
+        """The last calls, newest first, and the calls running now."""
+        raw = request.query_params.get("limit", "20")
+        # RULE: the recent calls limit is a whole number from 1 to 100
+        if not raw.isdigit() or not 1 <= int(raw) <= 100:
+            return JSONResponse({"error": "limit is a whole number from 1 to 100"}, 400)
+        return await self._call_log(request, lambda log: log.recent(int(raw)))
+
+    async def day_calls(self, request: Request) -> Response:
+        """One day's calls to one tool, for a tapped cell on the map."""
+        day, tool = request.path_params["day"], request.path_params["tool"]
+        return await self._call_log(request, lambda log: log.day_calls(day, tool, self.offered()))
 
     async def usage_now(self, request: Request) -> Response:
         if not await self._allowed(request):
@@ -668,13 +777,29 @@ class EventApi:
         """Fill in what an approval would run, and how it was sorted."""
         prompt["tool"] = str(body.get("tool", ""))
         prompt["input"], prompt["cut"] = self._readable(prompt["tool"], body.get("input"))
-        # What the approver judges: the whole input, and the folder it would run in. Never published.
+        # The whole input, and the folder it would run in, kept for sorting. Never published.
         prompt["raw_input"], prompt["cwd"] = body.get("input"), str(body.get("cwd") or "")
+        # Sorting and labelling read folders, so they run in a thread and land on the prompt later.
         if self.route is not None:
-            # Sorting may walk folders, so it runs in a thread and lands on the prompt later.
-            task = asyncio.get_running_loop().create_task(self._sort(prompt, body))
-            self._sorting.add(task)
-            task.add_done_callback(self._sorting.discard)
+            self._aside(self._sort(prompt, body))
+        if self.triage is not None:
+            self._aside(self._label(prompt, body))
+
+    def _aside(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.get_running_loop().create_task(work)
+        self._sorting.add(task)
+        task.add_done_callback(self._sorting.discard)
+
+    async def _label(self, prompt: dict[str, Any], body: dict[str, Any]) -> None:
+        assert self.triage is not None
+        box = boxes.Box(prompt["tool"], body.get("input"), str(body.get("cwd") or ""), str(body.get("mode") or ""))
+        try:
+            why = await asyncio.to_thread(self.triage, prompt["id"], prompt["session"], box)
+        except Exception:
+            log.exception("could not label the prompt %s", prompt.get("id"))
+            return
+        # RULE: each box that reaches the owner says why it came
+        prompt["cause"] = why
 
     async def _sort(self, prompt: dict[str, Any], body: dict[str, Any]) -> None:
         assert self.route is not None
@@ -687,13 +812,14 @@ class EventApi:
         prompt["routed"] = routed
 
     def _public(self, prompt: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in prompt.items() if k not in ("done", "answer", "raw_input", "cwd", "hook")}
+        return {k: v for k, v in prompt.items() if k not in ("done", "loop", "answer", "raw_input", "cwd", "hook")}
 
     async def prompts_route(self, request: Request) -> Response:
         if request.method == "GET":
             if not await self._allowed(request):
                 return JSONResponse({"error": "sign in first"}, 401)
-            open_ = [self._public(p) for p in self.prompts.values() if p["answer"] is None]
+            # RULE: the phone page never lists a box on the screen
+            open_ = [self._public(p) for p in self.prompts.values() if self.book.answerable(p)]
             open_ += self.remote_prompts()
             return JSONResponse({"prompts": open_}, headers={"Cache-Control": "no-store"})
         if not await self._bearer(request):  # only the hook on this computer opens prompts
@@ -707,9 +833,13 @@ class EventApi:
             "asked_at": now_iso(),
             "answer": None,
             "done": asyncio.Event(),
+            "loop": asyncio.get_running_loop(),  # where the hook's wait runs, to wake it from any thread
         }
         if kind == "question":
             prompt["question"] = self._question(body)
+            # Boxes have their own log; a question gets one line here, never its text or options.
+            # RULE: an opened question is logged with its id session and kind never its text
+            log.info("prompt %s opened for %s: question", prompt["id"], boxes.shown(prompt["session"]))
         elif kind == "approval":
             self._approval(prompt, body)
         else:
@@ -728,12 +858,10 @@ class EventApi:
         """Whether the hook waits on a new prompt."""
         if prompt["kind"] == "question":
             # RULE: a question waits for the phone only while the owner is away from the laptop
-            wait = self.duty.covers(prompt) or await self._away()
-            return {"wait": wait}
-        # The fork's approvals: no companion app waits for one, so only one the approver is on duty
-        # for waits, which answers it itself.
+            return {"wait": await self._away()}
+        # The fork's approvals: no companion app waits for one, so none waits.
         # RULE: an approval the bridge does not answer goes to the screen at once
-        return {"wait": self.duty.covers(prompt)}
+        return {"wait": False}
 
     @staticmethod
     def _question(body: dict[str, Any]) -> dict[str, Any]:
@@ -772,8 +900,51 @@ class EventApi:
         reason = self._fits(prompt, body)
         if reason:
             return JSONResponse({"error": reason}, 409)
-        answers.settle(prompt, body, "page" if self._cookie(request) else "bearer", HUB.publish)
+        return self._settle(prompt, body, "page" if self._cookie(request) else "bearer")
+
+    def _settle(self, prompt: dict[str, Any], body: dict[str, Any], by: str) -> Response:
+        """Record the answer, or refuse it when the prompt no longer waits."""
+        # RULE: answering a box on the screen gives 410 and never answered true
+        if not answers.settle(self.book, prompt, body, by, HUB.publish):
+            return JSONResponse({"answered": False, "say": answers.ON_SCREEN_SAY}, 410)
         return JSONResponse({"id": prompt["id"], "answered": True})
+
+    async def refused_list(self, request: Request) -> Response:
+        """The refused calls the owner may say yes to, each shown whole (#413). A call is shown
+        as it would run, unmasked, so only the signed-in page reads it, never the voice."""
+        # RULE: only the signed-in page reads a refused call whole
+        if await self._bearer(request) or not self._cookie(request):
+            return JSONResponse({"error": "sign in on the page"}, 401)
+        return JSONResponse({"rows": self.offers()}, headers={"Cache-Control": "no-store"})
+
+    async def refused_answer(self, request: Request) -> Response:
+        """The owner's yes or no, from the page, for one refused call in the queue (#413)."""
+        refused = await self._page_only(request)
+        if refused:
+            return refused
+        body = await _json_or_none(request)
+        yes = body.get("yes") if isinstance(body, dict) else None
+        if not isinstance(yes, bool):
+            return JSONResponse({"error": 'send {"yes": true} or {"yes": false}'}, 400)
+        if self.refused is None:
+            return JSONResponse({"error": "gone"}, 404)
+        signin = _hash(request.cookies.get(COOKIE) or "")[:12]  # which sign-in, never the cookie
+        status, said = self.refused(request.path_params["row"], yes, signin)
+        return JSONResponse(said, status)
+
+    async def _page_only(self, request: Request) -> Response | None:
+        """None when the request comes from the signed-in page itself, at the bridge's own address,
+        as JSON; otherwise the refusal. A bearer token, which the voice and every other client
+        carry, is never enough, so no voice tool can say yes to a refused call."""
+        # RULE: only the signed-in page at the bridge's own address answers a refused call
+        if await self._bearer(request) or not self._cookie(request):
+            return JSONResponse({"error": "sign in on the page"}, 401)
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        if origin not in (self.public_url, f"{_scheme(request)}://{request.url.netloc}"):
+            return JSONResponse({"error": "not from the bridge's own page"}, 403)
+        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            return JSONResponse({"error": "send JSON"}, 415)
+        return None
 
     async def wait_prompt(self, request: Request) -> Response:
         if not await self._bearer(request):
@@ -781,6 +952,9 @@ class EventApi:
         prompt = self.prompts.get(request.path_params["prompt"])
         if prompt is None:
             return JSONResponse({"error": "this prompt is gone"}, 404)
+        # RULE: a wait on a box on the screen is refused and does not list it as waiting
+        if prompt.get("state") == "on_screen":
+            return JSONResponse({"answered": False, "say": answers.ON_SCREEN_SAY}, 410)
         seconds = min(float(request.query_params.get("seconds", "30") or 30), 60.0)
         with self.book.waiting(prompt):
             back = await self._wait_while_away(prompt, seconds)
@@ -801,7 +975,7 @@ class EventApi:
             if prompt["answer"] is not None:
                 return False
             # RULE: a waiting prompt goes back to the screen once the owner is back
-            if step == RECHECK and not self.duty.covers(prompt) and not await self._away():
+            if step == RECHECK and not await self._away():
                 return True
         return False
 
@@ -812,7 +986,6 @@ class EventApi:
         prompt = self.book.close(request.path_params["prompt"], how)
         if prompt is not None:
             log.info("prompt %s for %s left to the %s", prompt["id"], prompt["session"], how)
-            self.duty.closed(prompt, how)
         return Response(status_code=204)
 
     # -- roles -----------------------------------------------------------------------
@@ -880,7 +1053,7 @@ class EventApi:
                 await asyncio.to_thread(self.activity.switch, body)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 400)
-        out = await asyncio.to_thread(self.activity.state, from_here(request.scope))
+        out = await asyncio.to_thread(self.activity.state, from_here(request.scope, self.local_port))
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     async def activity_clear(self, request: Request) -> Response:
@@ -897,7 +1070,8 @@ class EventApi:
             return refused
         scope, window = request.query_params.get("scope", "all"), request.query_params.get("window", "1h")
         try:
-            out = await asyncio.to_thread(self.activity.series, scope, window, from_here(request.scope))
+            here = from_here(request.scope, self.local_port)
+            out = await asyncio.to_thread(self.activity.series, scope, window, here)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
         if out is None:  # unknown and not allowed look the same
@@ -910,7 +1084,7 @@ class EventApi:
         if refused:
             return refused
         scope = request.query_params.get("scope", "all")
-        out = await asyncio.to_thread(self.activity.now, scope, from_here(request.scope))
+        out = await asyncio.to_thread(self.activity.now, scope, from_here(request.scope, self.local_port))
         if out is None:
             return JSONResponse({"error": "the activity view is off, or no such scope"}, 404)
         return JSONResponse(out, headers={"Cache-Control": "no-store"})

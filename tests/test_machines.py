@@ -5,6 +5,7 @@ stand-in for what Tailscale says about the other.
 """
 
 import asyncio
+import subprocess
 import time
 
 import httpx
@@ -13,10 +14,10 @@ from mcp.client import Client
 from mcp.server import MCPServer
 from test_agent import private
 
-from claude_voice import agent, machines
+from claude_voice import agent, machines, tailnet
 from claude_voice.config import ConfigError, MachineSpec, PluginSpec, load
 
-HUB = "100.66.86.99"
+HUB = "100.64.0.1"
 LAPTOP = "100.64.0.2"
 NODES = {HUB: ("nHUB", "hub-host"), LAPTOP: ("nLAPTOP", "laptop-host")}
 SPEC = MachineSpec(name="laptop-a", address=LAPTOP)
@@ -196,11 +197,99 @@ async def test_a_machine_that_does_not_answer_in_two_seconds_is_reported_not_wai
             )
 
         server = MCPServer("hub")
-        machines.start_approved(server, [SPEC], folder, http=asleep, whois=laptop.whois)
+        machines.start_approved(server, [SPEC], folder, http=asleep, whois=laptop.whois, ping=lambda address: True)
         started = time.monotonic()
         res = await call(server, "laptop-a_agent_info")
         assert time.monotonic() - started < 4
-        assert res.is_error and "laptop-a did not answer" in res.content[0].text
+        assert res.is_error and "laptop-a did not answer" in res.content[0].text  # any other failure: as before
+
+
+def refusing(spec, headers):
+    """The device is there, but nothing listens on the agent's port."""
+
+    def refuse(request):
+        raise httpx.ConnectError("[Errno 111] Connection refused") from ConnectionRefusedError(111, "refused")
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(refuse), base_url=machines.url(spec), headers=headers)
+
+
+async def said_on_failure(laptop, folder, answers_ping):
+    pinged = []
+
+    def ping(address):
+        pinged.append(address)
+        return answers_ping
+
+    server = MCPServer("hub")
+    machines.start_approved(server, [SPEC], folder, http=refusing, whois=laptop.whois, ping=ping)
+    res = await call(server, "laptop-a_agent_info")
+    assert res.is_error and pinged == [LAPTOP]
+    return res.content[0].text
+
+
+async def test_a_device_whose_app_is_closed_is_told_apart_from_one_that_is_offline(laptop, tmp_path):
+    async with laptop:
+        folder = tmp_path / "hub"
+        await approve(laptop, folder)
+        closed = await said_on_failure(laptop, folder, answers_ping=True)
+        offline = await said_on_failure(laptop, folder, answers_ping=False)
+    assert "laptop-a is on the network, but the claude-voice app is not running" in closed
+    assert "open the claude-voice app on laptop-a" in closed
+    assert "laptop-a is offline" in offline and "app" not in offline
+
+
+async def test_a_machine_that_turns_away_the_hub_s_key_is_said_to_need_pairing_again(tmp_path, capsys, monkeypatch):
+    """A fresh install of the app has a new pairing, and answers the hub's old key with 401."""
+    from claude_voice import invocation
+    from claude_voice.cli import main
+
+    monkeypatch.setattr(invocation, "command", lambda: "claude-voice")
+    home = tmp_path / "home"
+    folder = home / ".config/claude-voice"
+    async with Laptop(tmp_path / "first") as first:
+        await approve(first, folder)
+    pinged = []
+    async with Laptop(tmp_path / "reinstalled") as reinstalled:
+        server = MCPServer("hub")
+        machines.start_approved(
+            server, [SPEC], folder, http=reinstalled.http, whois=reinstalled.whois, ping=pinged.append
+        )
+        res = await call(server, "laptop-a_agent_info")
+    said = res.content[0].text
+    assert res.is_error and "laptop-a refused this hub's key; it was probably reinstalled" in said
+    assert "tap 'Show a pairing code', then run `claude-voice machines approve laptop-a`" in said
+    assert "did not answer" not in said and pinged == []
+    settings = home / "settings.toml"
+    settings.write_text('[machines.laptop-a]\naddress = "100.64.0.2"\n', encoding="utf-8", newline="")
+    env = {"HOME": str(home), "CLAUDE_VOICE_CONFIG": str(settings)}
+    assert main(["machines"], env=env) == 0
+    assert "laptop-a refused this hub's key" in capsys.readouterr().out
+
+
+async def test_pairing_again_clears_the_turned_away_key(tmp_path):
+    folder = tmp_path / "hub"
+    async with Laptop(tmp_path / "first") as first:
+        await approve(first, folder)
+    async with Laptop(tmp_path / "reinstalled") as reinstalled:
+        server = MCPServer("hub")
+        machines.start_approved(server, [SPEC], folder, http=reinstalled.http, whois=reinstalled.whois)
+        await call(server, "laptop-a_agent_info")
+        assert "refused this hub's key" in machines.state(SPEC, folder)
+        out, _ = await approve(reinstalled, folder)
+    assert out["approved"] and machines.state(SPEC, folder).startswith("approved, as laptop-host")
+
+
+def test_the_ping_of_a_device_has_a_short_time_limit(monkeypatch):
+    seen = {}
+
+    def run(command, **kw):
+        seen.update(command=command, **kw)
+        raise subprocess.TimeoutExpired(command, kw["timeout"])
+
+    monkeypatch.setattr(tailnet.subprocess, "run", run)
+    assert tailnet.ping("100.64.0.2") is False
+    assert seen["timeout"] <= 5 and "--timeout" in seen["command"]
+    assert tailnet.ping("192.168.1.2") is False  # off the tailnet: never asked
 
 
 # -- settings -------------------------------------------------------------------
@@ -208,7 +297,7 @@ async def test_a_machine_that_does_not_answer_in_two_seconds_is_reported_not_wai
 
 def test_a_machine_is_named_in_the_settings_with_its_tailnet_address(tmp_path):
     f = tmp_path / "settings.toml"
-    f.write_text('[machines.laptop-a]\naddress = "100.64.0.2"\n')
+    f.write_text('[machines.laptop-a]\naddress = "100.64.0.2"\n', encoding="utf-8", newline="")
     assert load(f, env={"HOME": str(tmp_path)}).machines == [SPEC]
 
 
@@ -217,7 +306,7 @@ def test_a_machine_is_named_in_the_settings_with_its_tailnet_address(tmp_path):
 )
 def test_a_machine_without_a_tailnet_address_is_refused(tmp_path, body):
     f = tmp_path / "settings.toml"
-    f.write_text(f"[machines.laptop-a]\n{body}\n")
+    f.write_text(f"[machines.laptop-a]\n{body}\n", encoding="utf-8", newline="")
     with pytest.raises(ConfigError, match="tailnet"):
         load(f, env={"HOME": str(tmp_path)})
 
@@ -243,7 +332,7 @@ async def test_machines_list_says_which_are_approved(laptop, tmp_path, capsys, m
     home = tmp_path / "home"
     (home / ".config/claude-voice").mkdir(parents=True)
     settings = home / "settings.toml"
-    settings.write_text('[machines.laptop-a]\naddress = "100.64.0.2"\n')
+    settings.write_text('[machines.laptop-a]\naddress = "100.64.0.2"\n', encoding="utf-8", newline="")
     env = {"HOME": str(home), "CLAUDE_VOICE_CONFIG": str(settings)}
     assert main(["machines"], env=env) == 0
     assert "not approved; run: claude-voice machines approve laptop-a" in capsys.readouterr().out

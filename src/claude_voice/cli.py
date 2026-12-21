@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import envfile, invocation, procs, restarts
+from . import api, doctor, envfile, invocation, procs, restarts
 from .config import STATE_DIR
 from .server import Config, ConfigError, load_config, serve_forever
 
@@ -40,6 +40,9 @@ COMMANDS: tuple[str, ...] = (
     "set",
     "tracker",
     "decisions",
+    "boxes",
+    "phone-hook",
+    "page-secret",
 )
 
 SIGN_IN = (
@@ -49,10 +52,8 @@ SIGN_IN = (
 
 
 def claude_code_login() -> tuple[bool, str]:
-    """Whether the Claude Code the bridge runs is signed in, asked of Claude Code itself."""
-    from .claude_binary import claude_cli
-
-    cli = claude_cli()
+    """Whether Claude Code is signed in, asked of Claude Code itself; every copy shares one sign-in."""
+    cli = procs.claude()
     if not cli:
         return False, "Claude Code was not found"
     try:
@@ -87,6 +88,7 @@ def checks(
     transport: str,
     login: Callable[[], tuple[bool, str]],
     env_file: Callable[[Mapping[str, str]], list[envfile.Problem]] = envfile.read,
+    serve_status: Callable[[], dict[str, Any]] | None = None,
 ) -> tuple[Config | None, list[dict[str, Any]]]:
     """Every check, in the order a person would fix them, each with the step that fixes it.
 
@@ -128,10 +130,26 @@ def checks(
             "To reach it from a phone, set CLAUDE_VOICE_PUBLIC_HOSTS to the tunnel's hostname (see the README).",
             required=False,
         )
+        from . import page_secret
+
+        unusable, said = _page_secret_state(env)
+        # RULE: health and check name the command that makes the page secret
+        add("page_secret", unusable is None, said, page_secret.NEW, False)
     for problem in env_file(env):
         # RULE: a misread env file line is a warning and never stops the check
         add("env_file", False, problem.detail, problem.fix, required=False)
+    found.append(_local_port_check(cfg, serve_status))
     return cfg, found
+
+
+def _local_port_check(cfg: Config | None, serve_status: Callable[[], dict[str, Any]] | None) -> dict[str, Any]:
+    """Whether the local port, the one that counts as this computer, is kept off the tailnet.
+    Without `serve_status`, it asks `tailscale serve` itself."""
+    port = cfg.local_port if cfg else api.LOCAL_PORT
+    forwards = doctor.local_port_forwards((serve_status or doctor.serve_status)(), port)
+    detail = "; ".join(f["detail"] for f in forwards) or f"the local port {port} is not forwarded"
+    fix = " ".join(f["fix"] for f in forwards)
+    return {"name": "local_port", "ok": not forwards, "required": True, "detail": detail, "fix": fix}
 
 
 def main(
@@ -160,15 +178,23 @@ def main(
         "plugins", help="list plugins, install one from its checkout, approve one by typing its name, or revoke one"
     )
     plugin_cmd.add_argument(
-        "action", nargs="?", choices=["list", "install", "approve", "revoke", "set"], default="list"
+        "action", nargs="?", choices=["list", "install", "approve", "revoke", "set", "tools"], default="list"
     )
     plugin_cmd.add_argument("name", nargs="?")
     key_cmd = sub.add_parser("passkey", help="add the owner's passkey from a one-time link, list or remove them")
     key_cmd.add_argument("action", nargs="?", choices=["add", "list", "remove"], default="list")
     key_cmd.add_argument("id", nargs="?")
     plugin_cmd.add_argument("values", nargs="*", help="with set: the key and its new value")
+    plugin_cmd.add_argument(
+        "--from-manifest", action="store_true", help="with tools: take the tools from the plugin's own manifest"
+    )
     plugin_cmd.add_argument("--from", dest="source", help="with install: the plugin's checkout (default ~/<its repo>)")
     plugin_cmd.add_argument("--dry-run", action="store_true", help="with install: show each change, write nothing")
+    plugin_cmd.add_argument(
+        "--no-ask",
+        action="store_true",
+        help="with install: a known plugin that needs no answer from you, with no terminal; it never approves",
+    )
     plugin_cmd.add_argument("--anywhere", action="store_true", help="with install: allow a home outside Norway")
     home_cmd = sub.add_parser("home", help="set the home position plugins share, typed without showing it")
     home_cmd.add_argument("action", nargs="?", choices=["set"], default="set")
@@ -236,9 +262,21 @@ def main(
     decisions_cmd.add_argument("action", choices=["check"])
     decisions_cmd.add_argument("uuid", help="the uuid in the decision line")
     decisions_cmd.add_argument("--head", required=True, help="the sha the item is at now")
+    boxes_cmd = sub.add_parser("boxes", help="for the manager each night: why the day's boxes came, with counts")
+    boxes_cmd.add_argument("--day", help="the day, as YYYY-MM-DD in local time (default: yesterday)")
+    phone_cmd = sub.add_parser("phone-hook", help="install the phone hook from the clone [paths] claude_voice names")
+    phone_cmd.add_argument("action", choices=["install"])
+    phone_cmd.add_argument(
+        "settings", nargs="?", help="~/.claude/settings.json (the default), or <clone>/.claude/settings.local.json"
+    )
+    page_cmd = sub.add_parser("page-secret", help="make the phone page's own secret, or say whether it is in place")
+    page_cmd.add_argument("action", choices=["new", "status"])
     parsed = parser.parse_args(args)
 
     verbs: dict[str, Callable[[], int]] = {
+        "page-secret": lambda: page_secret_command(parsed.action, env),
+        "phone-hook": lambda: phone_hook_command(parsed.settings),
+        "boxes": lambda: _boxes(parsed.day),
         "decisions": lambda: _decisions(parsed.uuid, parsed.head),
         "tracker": lambda: (
             claim_command(parsed.file, parsed.by, parsed.head, env)
@@ -272,10 +310,70 @@ def main(
     return 0
 
 
+def _page_secret_path(env: Mapping[str, str]) -> Path:
+    """Where the page secret lives for the home `env` names."""
+    return Path(env.get("HOME") or Path.home()) / ".config/claude-voice/page-secret"
+
+
+def _page_secret_state(env: Mapping[str, str]) -> tuple[str | None, str]:
+    """Why the page secret can't be used, or None, and the line `check` shows for it."""
+    from . import page_secret
+
+    unusable = page_secret.PageSecret(_page_secret_path(env)).problem()
+    return unusable, unusable or "the phone page has its own secret"
+
+
+def page_secret_command(action: str, env: Mapping[str, str], terminal: str | None = None) -> int:
+    """`page-secret new` shows a fresh secret once, on the terminal itself and never on stdout,
+    so neither a pipe nor a log can take it. `page-secret status` names any problem."""
+    from . import page_secret
+
+    path = _page_secret_path(env)
+    if action == "status":
+        problem = page_secret.PageSecret(path).problem()
+        sys.stdout.write((problem or "the page secret is in place") + "\n")
+        return 1 if problem else 0
+    try:
+        out = open(terminal or TERMINAL, "w", encoding="utf-8")  # noqa: SIM115 - closed below  # newline: a terminal
+    except OSError:
+        sys.stderr.write(f"claude-voice: `{page_secret.NEW}` runs only in a terminal the owner types in\n")
+        return 1
+    with out:
+        page_secret.new(path, typed=True, out=out)
+    return 0
+
+
 def _decisions(uuid: str, head: str) -> int:
     from . import decisions
 
     return decisions.run(uuid, head)
+
+
+def _boxes(day: str | None) -> int:
+    from datetime import date, datetime, timedelta
+
+    from . import boxes
+
+    try:
+        wanted = date.fromisoformat(day) if day else datetime.now().astimezone().date() - timedelta(days=1)
+    except ValueError:
+        sys.stderr.write(f"claude-voice: {day!r} is not a day; write it as YYYY-MM-DD\n")
+        return 2
+    sys.stdout.write(boxes.report(boxes.LOG, wanted))
+    return 0
+
+
+def phone_hook_command(settings: str | None, home: Path | None = None) -> int:
+    """Install the phone hook from the clone the owner's settings name, or say why not."""
+    from . import hook_install
+
+    try:
+        written = hook_install.install(settings, home or hook_install.owner_home())
+    except hook_install.Refused as exc:
+        sys.stderr.write(f"claude-voice: refused: {exc}. Nothing was written.\n")
+        return 1
+    sys.stdout.write(f"Installed the phone hook in {written}\n")
+    return 0
 
 
 def _settings_edit(verb: str, words: list[str | None], env: Mapping[str, str]) -> int:
@@ -509,32 +607,58 @@ def _list_plugins(specs: list[PluginSpec]) -> int:
 
 
 def _show_approved(spec: PluginSpec, listing: dict[str, dict[str, Any]]) -> None:
-    """What the owner just approved: each tool's inputs and every word the voice reads."""
+    """What the owner just approved: each tool's inputs, whether the plugin says it only reads,
+    and every word the voice reads."""
     from . import plugins
 
     for tool in spec.tools:
         found = listing.get(tool)
-        sys.stdout.write(f"  {tool} takes: {plugins.takes(found['schema'])}\n" if found else f"  {tool}: not in it\n")
-        if found and found.get("description"):
+        if found is None:
+            sys.stdout.write(f"  {tool}: not in it\n")
+            continue
+        # RULE: the owner sees which approved tools say they only read
+        mark = ", says it only reads" if found.get("read_only") else ""
+        sys.stdout.write(f"  {tool} takes: {plugins.takes(found['schema'])}{mark}\n")
+        if found.get("description"):
             sys.stdout.write(f"    the voice reads: {found['description']}\n")
     rules = plugins.instructions(listing)
     if rules:
         sys.stdout.write(f"  {spec.name}'s rules for the voice: {rules}\n")
 
 
+def _tools_command(name: str | None, options: Any, env: Mapping[str, str]) -> int:
+    """Set a plugin's tools from its own manifest; a list typed on the command line is never
+    taken."""
+    from . import plugin_tools, safefile, settings_edit
+
+    # RULE: the command takes tools only from the manifest
+    if not name or options.values or not options.from_manifest:
+        sys.stderr.write("claude-voice: plugins tools: give the plugin's name and --from-manifest, and no tools\n")
+        return 1
+    setting, approvals, _ = settings_edit.files(env)
+    try:
+        said = plugin_tools.from_manifest(setting, approvals, name, home=Path(env.get("HOME") or Path.home()))
+    except (settings_edit.Refused, safefile.Unsafe, OSError) as exc:
+        sys.stderr.write(f"claude-voice: plugins tools: {exc}\n")
+        return 1
+    sys.stdout.write("".join(f"{line}\n" for line in said))
+    return 0
+
+
 def plugins_command(action: str, name: str | None, env: Mapping[str, str], options: Any = None) -> int:
     """List the plugins in the settings file, install one, approve one (the owner types its
     name), or take an approval back."""
     from . import config as settings
+    from . import settings_edit
 
-    if action == "revoke":
-        return _revoke(name)
-    if action == "set":
-        from . import settings_edit
-
-        return settings_edit.command("plugins set", [w for w in (name, *options.values) if w], env)
-    if action == "install":
-        return install_command(name, options, env)
+    early: dict[str, Callable[[], int]] = {
+        "revoke": lambda: _revoke(name),
+        "set": lambda: settings_edit.command("plugins set", [w for w in (name, *options.values) if w], env),
+        "install": lambda: install_command(name, options, env),
+        "tools": lambda: _tools_command(name, options, env),
+    }
+    if action in early:
+        return early[action]()
     try:
         specs = settings.load(settings.FILE, env=env).plugins
     except settings.ConfigError as exc:
@@ -555,6 +679,8 @@ def install_command(name: str | None, options: Any, env: Mapping[str, str]) -> i
 
     from . import install
 
+    if options.no_ask:
+        return _install_no_ask(name, options, env)
     # RULE: plugins install asks only in a real terminal
     if _refuse_outside_a_terminal("plugins install", env):
         return 1
@@ -575,6 +701,33 @@ def install_command(name: str | None, options: Any, env: Mapping[str, str]) -> i
     for line in install.summary(outcome, plan, options.dry_run):
         _say(line)
     return code
+
+
+def _install_no_ask(name: str | None, options: Any, env: Mapping[str, str]) -> int:
+    """Install a known plugin that needs no answer from the owner, with no one at a terminal.
+    It never approves: the owner types that, as for any new plugin."""
+    from . import install
+
+    if not name or options.source:
+        sys.stderr.write("claude-voice: --no-ask installs a known plugin from ~/<its repository>; leave out --from\n")
+        return 1
+    owners = f"{invocation.command()} plugins install {name}"
+    try:
+        plan = install.plan(name, None, env)
+        why = install.no_ask_refusal(plan)
+    except install.InstallError as exc:
+        why = str(exc)
+    if why:
+        sys.stderr.write(f"claude-voice: {why}. The owner installs it in a terminal: {owners}\n")
+        return 1
+    outcome = install.run(plan, install.no_asker(_say), options.dry_run)
+    if outcome.error:
+        sys.stderr.write(f"claude-voice: {outcome.error}. The owner installs it in a terminal: {owners}\n")
+    for line in install.summary(outcome, plan, options.dry_run):
+        _say(line)
+    if not outcome.stopped:
+        _say(f"  next     the owner approves it, typed: {invocation.command()} plugins approve {name}")
+    return 1 if outcome.stopped else 0
 
 
 def _install_approval(plan: Any, outcome: Any, dry_run: bool, env: Mapping[str, str]) -> int:
@@ -638,7 +791,10 @@ def _approve(spec: PluginSpec) -> int:
     if not listing:
         sys.stdout.write(f"{spec.name} did not start, so nothing was approved. Check its command and folder.\n")
         return 1
-    plugins.approve(spec, listing)
+    from . import gitstatus
+
+    # RULE: a typed approval keeps the commit its checkout is at
+    plugins.approve(spec, listing, commit=((gitstatus.read(spec.cwd) or {}).get("commit") or {}).get("hash"))
     _show_approved(spec, listing)
     sys.stdout.write(f"Approved. A running bridge offers {spec.name}'s tools within a few seconds.\n")
     return 0
@@ -797,6 +953,9 @@ def permissions_command(folders: list[Path], dry_run: bool, env: Mapping[str, st
                 folder, rules, dry_run, backup_root=backups, hook=hooks[folder], waiver=found.for_folder(folder)
             )
             sys.stdout.write(outcome.line() + "\n")
+            # RULE: a folder whose session hook knows no repositories is named with the fix
+            if not permissions.hook_repos(hooks[folder]):
+                sys.stdout.write(f"{folder}: {NO_REPOS}\n")
         except permissions.PermissionsError as exc:
             sys.stderr.write(f"claude-voice: {exc}\n")
             code = 1
@@ -816,13 +975,21 @@ def _waivers(rules: permissions.Rules, home: Path) -> waivers.Waivers:
 
 def _machine_names(env: Mapping[str, str]) -> list[str]:
     """The machines in the bridge's settings, whose voice-only confirms are refused; none when
-    the settings cannot be read, which leaves the shipped table's own machines refused."""
+    the settings cannot be read, which leaves the shipped table's own machines refused and
+    says so on stderr, with the fix."""
     from . import config as settings
 
     try:
         # RULE: every machine in the settings has its voice-only confirms refused
         return [spec.name for spec in settings.load(settings.FILE, env=env).machines]
-    except settings.ConfigError:
+    except (settings.ConfigError, ValueError, OSError) as exc:
+        where = env.get("CLAUDE_VOICE_CONFIG") or str(settings.FILE)
+        note = (
+            f"claude-voice: the bridge's settings can't be read ({exc}). Only the shipped table's own "
+            f"machines have their voice-only confirms refused. Fix {where}, then run: claude-voice permissions\n"
+        )
+        # RULE: settings that cannot be read are named with the fix
+        sys.stderr.write(note)
         return []
 
 
@@ -835,8 +1002,8 @@ def _session_hooks(folders: list[Path], env: Mapping[str, str]) -> dict[Path, st
     own = roles.own_clone()
     try:
         terms = settings.load(settings.FILE, own_clone=own, env=env).personal_terms_file
-    except settings.ConfigError:
-        terms = None
+    except (settings.ConfigError, ValueError, OSError):
+        terms = None  # the machine names have already said the settings can't be read
     root = Path(env.get("CLAUDE_VOICE_ROOT", "~/src")).expanduser()
     chart = org.load(org.known_folders(root, [own, *folders]))
     return {
@@ -847,7 +1014,7 @@ def _session_hooks(folders: list[Path], env: Mapping[str, str]) -> dict[Path, st
 
 def hook_check_command(folders: list[Path], env: Mapping[str, str]) -> int:
     """Run the session hook written in each repository once, and say whether it answers."""
-    from . import permissions, session_hook
+    from . import hook_entry, permissions, session_hook
 
     folders = _the_clones(folders, env)
     if not folders:
@@ -855,15 +1022,27 @@ def hook_check_command(folders: list[Path], env: Mapping[str, str]) -> int:
     code = 0
     for folder in folders:
         try:
-            written = permissions.written_hook(permissions._read(folder / permissions.SETTINGS))
+            settings = permissions._read(folder / permissions.SETTINGS)
         except permissions.PermissionsError:
-            written = None
+            settings = {}
+        written = permissions.written_hook(settings)
+        # RULE: a session hook slot that starts another hook is named with that hook
+        if kind := permissions.misplaced_hook(settings):
+            sys.stdout.write(f"{folder}: {MISPLACED.format(kind=hook_entry.HOOKS[kind])}\n")
+            code = 1
+            continue
+        if trouble := start_file_trouble(written):
+            sys.stdout.write(f"{folder}: {trouble}\n")
+            code = 1
+            continue
         found = session_hook.self_check(shlex.split(written)) if written else None
         if found and found["ok"]:
-            sys.stdout.write(f"{folder}: the session hook answers\n")
+            # RULE: a hook that answers but lists no repositories says every issue asks
+            said = f"answers, but {NO_REPOS}" if not permissions.hook_repos(written or "") else "answers"
+            sys.stdout.write(f"{folder}: the session hook {said}\n")
             continue
         detail = found["detail"] if found else "no session hook is written"
-        sys.stdout.write(f"{folder}: {detail}. Fix: run `claude-voice permissions` to write it again.\n")
+        sys.stdout.write(f"{folder}: {detail}. {REWRITE}\n")
         code = 1
     return code
 
@@ -906,13 +1085,48 @@ def shipped_command(folders: list[Path], env: Mapping[str, str]) -> int:
 
 #: The terminal itself, which a pipe into stdin can't stand in for.
 TERMINAL = "/dev/tty"
+#: Said of a folder whose session hook is told no repositories, with the fix.
+NO_REPOS = (
+    "its session hook lists no repositories, so every new issue asks. "
+    "Fix: add this folder to its programme's component in org.toml, with the component's remotes, "
+    "then run `claude-voice permissions` again."
+)
+#: The fix for a session hook that is missing or not of the shape the bridge writes.
+REWRITE = "Fix: run `claude-voice permissions` to write it again."
+#: Said of a folder whose settings start another hook where the session hook belongs.
+MISPLACED = (
+    "its settings start the {kind} where only the session hook belongs, so it judges every command here. "
+    "Fix: remove that hook from .claude/settings.json, then run `claude-voice permissions`."
+)
+OLD_HOOK = (
+    "its session hook is written in the old form, without the start file that refuses when the hook "
+    "cannot load. Fix: run `claude-voice permissions` to write it again."
+)
+
+
+def start_file_trouble(written: str | None) -> str | None:
+    """What is wrong with a written session hook's start file, with the fix; None when nothing is.
+    The place is judged by the very function the push guard runs, never by a copy of it."""
+    from . import hook_entry
+
+    form = hook_entry.session_hook_form(written or "")
+    # RULE: a session hook written in its old form is named with the fix, never as fine
+    if form == "old":
+        return OLD_HOOK
+    start = hook_entry.start_path(written or "", "session")
+    why = hook_entry.unsafe_place(start) if start else None
+    # RULE: a start file under a link or a linked worktree is named with the fix
+    return f"the hooks' start file cannot load either hook ({why}). Fix: {hook_entry.place_fix(why)}." if why else None
 
 
 def _read_from_terminal(prompt: str) -> str:
     """One line typed at the terminal itself, never from a pipe into stdin. A terminal can't
     seek, and a file opened "r+" in text mode needs to, so it is opened once each way."""
     # RULE: the typed answer is read from a real terminal
-    with open(TERMINAL, "w", encoding="utf-8") as out, open(TERMINAL, encoding="utf-8") as typed:
+    with (
+        open(TERMINAL, "w", encoding="utf-8") as out,  # newline: a terminal, the platform's endings are wanted
+        open(TERMINAL, encoding="utf-8") as typed,
+    ):
         out.write(prompt)
         out.flush()
         return typed.readline()

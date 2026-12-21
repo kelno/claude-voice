@@ -45,7 +45,9 @@ def test_peer_messages_that_arrive_mid_turn_are_kept_and_other_meta_entries_are_
     ]
     path = tmp_path / project_key_for_directory(cwd) / "sid-1.jsonl"
     path.parent.mkdir(parents=True)
-    path.write_text("".join(json.dumps(x) + "\n" for x in lines) + '{"type": "user", "trunc')
+    path.write_text(
+        "".join(json.dumps(x) + "\n" for x in lines) + '{"type": "user", "trunc', encoding="utf-8", newline=""
+    )
 
     turns = recent_turns(read_raw_transcript("sid-1", cwd, projects_dir=tmp_path), None)
     assert [(t["role"], t["text"]) for t in turns] == [
@@ -91,7 +93,7 @@ def test_a_missing_transcript_reads_as_empty(tmp_path):
 
 
 def write(path, entries, mode="w"):
-    with path.open(mode, encoding="utf-8") as f:
+    with path.open(mode, encoding="utf-8", newline="") as f:
         f.writelines(json.dumps(e) + "\n" for e in entries)
 
 
@@ -125,11 +127,11 @@ def test_a_growing_transcript_is_read_from_where_it_left_off(tmp_path):
     path.parent.mkdir(parents=True)
     write(path, [{"type": "user", "message": {"content": "one"}}])
     assert [m.message["content"] for m in transcripts.read_raw_transcript("g", "/w", tmp_path)] == ["one"]
-    with path.open("a", encoding="utf-8") as f:
+    with path.open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "user", "message": {"content": "two"}}) + "\n")
         f.write('{"type": "user", "message": {"content": "thr')  # still being written
     assert [m.message["content"] for m in transcripts.read_raw_transcript("g", "/w", tmp_path)] == ["one", "two"]
-    with path.open("a", encoding="utf-8") as f:
+    with path.open("a", encoding="utf-8", newline="") as f:
         f.write('ee"}}\n')
     assert [m.message["content"] for m in transcripts.read_raw_transcript("g", "/w", tmp_path)] == [
         "one",
@@ -240,7 +242,7 @@ def test_the_open_question_is_the_newest_unanswered_one_and_odd_lines_are_skippe
     path.parent.mkdir(parents=True)
 
     def add(*lines):
-        with path.open("a") as f:
+        with path.open("a", encoding="utf-8", newline="") as f:
             f.write("".join(line + "\n" for line in lines))
 
     bare = json.dumps({"type": "assistant", "message": {"content": ["a bare string"]}})
@@ -309,7 +311,7 @@ def uses(id_, name="Bash"):
 def transcript_of(tmp_path, *lines):
     path = tmp_path / project_key_for_directory("/w") / "q.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(line + "\n" for line in lines))
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8", newline="")
 
 
 def test_a_question_the_session_went_past_is_not_open(tmp_path):
@@ -345,7 +347,7 @@ def enqueued(text, operation="enqueue"):
 def test_a_message_claude_code_queued_is_found_only_past_where_the_transcript_ended(tmp_path):
     # Claude Code writes this line the moment a message reaches the session's inbox, busy or idle
     # (seen 2026-12-11), so it says the message went in (ADR-CV-110).
-    path = transcripts.transcript_path("q", "/w", tmp_path)
+    path = transcripts.transcript_path(tmp_path, "/w", "q")
     assert path == tmp_path / project_key_for_directory("/w") / "q.jsonl"
     assert transcripts.transcript_end(path) == 0  # not written yet
     transcript_of(tmp_path, enqueued("hello"))
@@ -362,7 +364,7 @@ def test_a_message_claude_code_queued_is_found_only_past_where_the_transcript_en
 
 def test_a_transcript_rewritten_shorter_is_searched_from_its_start(tmp_path):
     transcript_of(tmp_path, enqueued("a much longer earlier message"), enqueued("x"))
-    path = transcripts.transcript_path("q", "/w", tmp_path)
+    path = transcripts.transcript_path(tmp_path, "/w", "q")
     before = transcripts.transcript_end(path)
     transcript_of(tmp_path, enqueued("hi"))
     assert transcripts.queued_since(path, before, "hi")
@@ -386,7 +388,7 @@ def test_a_transcript_that_cant_be_read_counts_as_not_queued_yet(tmp_path, monke
     # The message is already in by then, so an error here must not reach the sender as a failed
     # send, which they would repeat; the bridge looks again until its limit (ADR-CV-110).
     transcript_of(tmp_path, enqueued("hello"))
-    path = transcripts.transcript_path("q", "/w", tmp_path)
+    path = transcripts.transcript_path(tmp_path, "/w", "q")
 
     def locked(*args, **kwargs):
         raise PermissionError("locked by another process")

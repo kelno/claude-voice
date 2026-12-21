@@ -44,7 +44,7 @@ def _git(*args: str) -> None:
 
 def _marker_program(tmp_path: Path) -> tuple[Path, Path]:
     marker, program = tmp_path / "marker", tmp_path / "mark.sh"
-    program.write_text(f'#!/bin/sh\necho ran >> "{marker}"\n')
+    program.write_text(f'#!/bin/sh\necho ran >> "{marker}"\n', encoding="utf-8", newline="")
     program.chmod(0o755)
     return marker, program
 
@@ -53,13 +53,13 @@ def _repo(tmp_path: Path) -> Path:
     """A clone with a tracked file, an upstream one commit ahead, and attributes naming drivers."""
     upstream, repo = tmp_path / "upstream", tmp_path / "repo"
     upstream.mkdir()
-    (upstream / ".gitattributes").write_text("*.txt filter=f diff=d merge=m\n")
-    (upstream / "a.txt").write_text("a\n")
+    (upstream / ".gitattributes").write_text("*.txt filter=f diff=d merge=m\n", encoding="utf-8", newline="")
+    (upstream / "a.txt").write_text("a\n", encoding="utf-8", newline="")
     _git("init", "-q", "-b", "main", str(upstream))
     _git("-C", str(upstream), "add", ".")
     _git("-C", str(upstream), "commit", "-q", "-m", "one")
     _git("clone", "-q", str(upstream), str(repo))
-    (upstream / "a.txt").write_text("a\nb\n")
+    (upstream / "a.txt").write_text("a\nb\n", encoding="utf-8", newline="")
     _git("-C", str(upstream), "commit", "-q", "-am", "two")
     stamp = (repo / "a.txt").stat().st_mtime + 100  # git must read the file again, so a filter runs
     os.utime(repo / "a.txt", (stamp, stamp))
@@ -72,14 +72,18 @@ def _plant(tmp_path: Path, repo: Path, how: str) -> Path:
     planted = "".join(f"[{section}]\n\t{key} = {program}\n" for section, key in PLANTED)
     settings = repo / ".git" / "config"
     if how == "set directly":
-        settings.write_text(settings.read_text() + planted)
+        settings.write_text(settings.read_text(encoding="utf-8") + planted, encoding="utf-8", newline="")
     else:
         extra = tmp_path / "extra.config"
-        extra.write_text(planted)
+        extra.write_text(planted, encoding="utf-8", newline="")
         head = "[include]" if how == "through include.path" else '[includeIf "gitdir:**/repo/"]'
-        settings.write_text(settings.read_text() + f"{head}\n\tpath = {extra}\n")
+        settings.write_text(
+            settings.read_text(encoding="utf-8") + f"{head}\n\tpath = {extra}\n", encoding="utf-8", newline=""
+        )
     for name in ("post-index-change", "reference-transaction", "post-merge"):
-        (repo / ".git" / "hooks" / name).write_text(f'#!/bin/sh\necho ran >> "{marker}"\n')
+        (repo / ".git" / "hooks" / name).write_text(
+            f'#!/bin/sh\necho ran >> "{marker}"\n', encoding="utf-8", newline=""
+        )
         (repo / ".git" / "hooks" / name).chmod(0o755)
     return marker
 
@@ -97,10 +101,16 @@ CALLS = {
     "the software page": lambda repo: software._git(repo, "log", "-n2", "--format=%H", "--", "a.txt"),
     "repo sync": lambda repo: reposync._git(repo, "status", "--porcelain", "--untracked-files=all"),
     "the org chart's remotes": lambda repo: config._remotes(repo),
+    "the sorting of prompts": lambda repo: [
+        routing.checkout_of(str(repo)),
+        routing._git_out(str(repo), "worktree", "list", "--porcelain"),
+    ],
     "the updater": lambda repo: [
         updater._git(repo, *args)
         for args in (("status", "--porcelain"), ("fetch", "--quiet"), ("merge", "--ff-only", "@{upstream}"))
     ],
+    # Reads only the mode each path has in a commit; it opens no file's content.
+    "the updater's check of each hook file's mode": lambda repo: updater._git(repo, "ls-tree", "HEAD", "--", "a.txt"),
     # The push guard, restarts, shipped and metrics run these, in folders the test can't point them at.
     "every other subcommand the bridge runs": lambda repo: [
         safe_git.run("-C", str(repo), *args, capture_output=True, check=False)
@@ -136,7 +146,9 @@ def test_the_bridge_runs_git_with_fsmonitor_and_hooks_off_and_no_system_config(t
     repo = _repo(tmp_path)
     marker, program = _marker_program(tmp_path)
     _git("-C", str(repo), "config", "core.fsmonitor", str(program))
-    (repo / ".git" / "hooks" / "post-index-change").write_text(f'#!/bin/sh\necho ran >> "{marker}"\n')
+    (repo / ".git" / "hooks" / "post-index-change").write_text(
+        f'#!/bin/sh\necho ran >> "{marker}"\n', encoding="utf-8", newline=""
+    )
     (repo / ".git" / "hooks" / "post-index-change").chmod(0o755)
     out = safe_git.run("-C", str(repo), "status", "--porcelain", capture_output=True, text=True, check=False)
     assert out.returncode == 0 and not marker.exists()
@@ -189,24 +201,65 @@ def test_the_updater_reaches_a_remote_only_over_https(tmp_path, monkeypatch):
     assert not ok and not marker.exists()
 
 
+@needs_sh
+def test_a_fetch_reaches_remotes_only_over_https_or_from_a_local_clone(tmp_path, monkeypatch):
+    marker, program = _marker_program(tmp_path)
+    repo = _repo(tmp_path)
+    assert safe_git.run("-C", str(repo), "fetch", "-q", capture_output=True).returncode == 0  # a local clone
+    _git("-C", str(repo), "remote", "set-url", "origin", "ssh://example.invalid/x.git")
+    monkeypatch.setenv("GIT_SSH_COMMAND", str(program))
+    subprocess.run(["git", "-C", str(repo), "fetch", "-q"], capture_output=True, check=False)
+    assert marker.exists(), "the positive control: a fetch over ssh does start it"
+    marker.unlink()
+    out = safe_git.run("-C", str(repo), "fetch", "-q", capture_output=True)
+    assert out.returncode != 0 and not marker.exists()
+
+
+@needs_sh
+def test_a_repo_whose_own_settings_allow_a_way_of_reaching_a_remote_is_skipped(tmp_path, caplog):
+    marker, program = _marker_program(tmp_path)
+    repo = _repo(tmp_path)
+    _git("-C", str(repo), "remote", "set-url", "origin", f"ext::{program}")
+    _git("-C", str(repo), "config", "protocol.ext.allow", "always")  # wins over protocol.allow=never
+    subprocess.run(["git", *safe_git.REMOTES, "-C", str(repo), "fetch", "-q"], capture_output=True, check=False)
+    assert marker.exists(), "the positive control: the switches alone don't stop it"
+    marker.unlink()
+    out = safe_git.run("-C", str(repo), "fetch", "-q", capture_output=True, text=True)
+    assert out.returncode != 0 and not marker.exists()
+    assert "protocol.ext.allow" in out.stderr and "protocol.ext.allow" in caplog.text
+
+
+def test_a_repo_that_only_sets_its_protocol_version_still_runs_git(tmp_path):
+    """Only a setting that allows a way of reaching a remote skips git; protocol.version allows none."""
+    repo = _repo(tmp_path)
+    _git("-C", str(repo), "config", "protocol.version", "2")
+    assert safe_git.program_named(("-C", str(repo))) is None
+
+
 def _repo_with_a_submodule(tmp_path: Path) -> tuple[Path, Path]:
     """A repo whose submodule's own settings name the marker for its filter; the repo's don't."""
     inner = tmp_path / "inner"
     inner.mkdir()
-    (inner / ".gitattributes").write_text("*.txt filter=f\n")
-    (inner / "b.txt").write_text("b\n")
+    (inner / ".gitattributes").write_text("*.txt filter=f\n", encoding="utf-8", newline="")
+    (inner / "b.txt").write_text("b\n", encoding="utf-8", newline="")
     _git("init", "-q", "-b", "main", str(inner))
     _git("-C", str(inner), "add", ".")
     _git("-C", str(inner), "commit", "-q", "-m", "one")
     repo = _repo(tmp_path)
     _git("-C", str(repo), "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "sub")
     _git("-C", str(repo), "commit", "-q", "-m", "sub")
-    (repo / "sub" / "b.txt").write_text("b\nc\n")  # so a reset by one commit checks the submodule out again
+    (repo / "sub" / "b.txt").write_text(
+        "b\nc\n", encoding="utf-8", newline=""
+    )  # so a reset by one commit checks the submodule out again
     _git("-C", str(repo / "sub"), "commit", "-q", "-am", "two")
     _git("-C", str(repo), "commit", "-q", "-am", "the submodule moves on")
     marker, program = _marker_program(tmp_path)
     settings = repo / ".git" / "modules" / "sub" / "config"
-    settings.write_text(settings.read_text() + f'[filter "f"]\n\tclean = {program}\n\tsmudge = {program}\n')
+    settings.write_text(
+        settings.read_text(encoding="utf-8") + f'[filter "f"]\n\tclean = {program}\n\tsmudge = {program}\n',
+        encoding="utf-8",
+        newline="",
+    )
     _git("-C", str(repo), "config", "submodule.recurse", "true")  # no ending marks this one
     stamp = (repo / "sub" / "b.txt").stat().st_mtime + 100
     os.utime(repo / "sub" / "b.txt", (stamp, stamp))

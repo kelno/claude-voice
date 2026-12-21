@@ -111,6 +111,23 @@ async def test_the_session_chosen_in_the_app_is_kept_and_shown_back(bridge):
     assert not {"get_active_session", "set_active_session"} & names
 
 
+@pytest.mark.parametrize(
+    "body",
+    [None, {}, [], ["billing-ab"], {"session": ""}, {"session": None}, {"session": 7}],
+    ids=["null", "empty-object", "empty-list", "list", "empty-name", "null-name", "number"],
+)
+async def test_a_choice_that_names_no_session_is_a_bad_request_not_a_missing_session(bridge, body):
+    """The answer says how to ask, and the earlier choice stays."""
+    _, app, _, _ = bridge
+    async with client(app) as c:
+        await c.put("/api/v1/active", json={"session": "billing-ab"}, headers=BEARER)
+        answer = await c.put("/api/v1/active", json=body, headers=BEARER)
+        active = (await c.get("/api/v1/active", headers=BEARER)).json()
+    assert answer.status_code == 400
+    assert answer.json() == {"error": 'send {"session": "<id or name>"}; DELETE clears the choice'}
+    assert active["name"] == "billing-ab"
+
+
 async def test_a_change_sent_from_another_site_is_refused(bridge):
     _, app, _, _ = bridge
     put = {"json": {"session": "billing-ab"}}
@@ -120,6 +137,20 @@ async def test_a_change_sent_from_another_site_is_refused(bridge):
         allowed = await c.put("/api/v1/active", headers={"Origin": "https://ui.example"}, **put)
         bare = await c.put("/api/v1/active", **put)
     assert foreign.status_code == 403 and bare.status_code == 403 and allowed.status_code == 200
+
+
+async def test_a_change_from_the_page_reached_over_https_is_from_its_own_site(bridge):
+    """Tailscale's https forward reaches the bridge over plain http and says https in a header.
+    The page's own origin is the https one, so the bridge must read the scheme from there."""
+    _, app, _, _ = bridge
+    name = "box.example.ts.net:8814"
+    forwarded = {"Host": name, "X-Forwarded-Proto": "https"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{name}") as c:
+        await c.post("/api/v1/signin", json={"secret": SECRET})
+        put = await c.put(
+            "/api/v1/active", json={"session": "billing-ab"}, headers={**forwarded, "Origin": f"https://{name}"}
+        )
+    assert put.status_code == 200
 
 
 async def test_one_sessions_output_pending_questions_and_pull_requests(bridge):
@@ -384,7 +415,7 @@ async def test_the_plain_address_sends_a_browser_to_the_phone_page(bridge, tmp_p
     server, _, _, _ = bridge
     page = tmp_path / "ui"
     page.mkdir()
-    (page / "index.html").write_text("<html>page</html>")
+    (page / "index.html").write_text("<html>page</html>", encoding="utf-8")
     async with client(build_app(server, ui_dir=page)) as c:
         r = await c.get("/", follow_redirects=False)
     assert r.status_code in (302, 307) and r.headers["location"] == "/ui/"

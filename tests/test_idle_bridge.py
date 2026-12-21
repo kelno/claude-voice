@@ -68,21 +68,23 @@ def bridge_with(tmp_path, pids):
     """A bridge whose courier is `deliver`, in a world of its own each time; and its clock."""
     made = []
 
-    def make(deliver):
+    def make(deliver, **extra):
         here = tmp_path / str(len(made))
         made.append(here)
         root = here / "src"
         (root / "acme" / ".claude").mkdir(parents=True)
-        (root / "acme" / ".claude" / "org.toml").write_text(ORG)
+        (root / "acme" / ".claude" / "org.toml").write_text(ORG, encoding="utf-8", newline="")
         state = here / "state"
         state.mkdir()
-        (state / "queue.md").write_text("1. one\n2. two\n   blocked: no key\n")
+        (state / "queue.md").write_text("1. one\n2. two\n   blocked: no key\n", encoding="utf-8", newline="")
         live = here / "live"
         live.mkdir()
         since = (NOW - 30 * 60) * 1000
         for pid, name in zip(pids, ("acme-boss", "lane-a"), strict=True):
             record = {"pid": pid, "sessionId": f"{name}-id", "cwd": str(root / "acme"), "name": name}
-            (live / f"{pid}.json").write_text(json.dumps({**record, "status": "idle", "statusUpdatedAt": since}))
+            (live / f"{pid}.json").write_text(
+                json.dumps({**record, "status": "idle", "statusUpdatedAt": since}), encoding="utf-8", newline=""
+            )
         clock = Clock()
         m = SessionManager(Store(here / "b.db"), project_root=root, client_factory=FakeClaude(), clock=clock)
         server = build_server(
@@ -95,6 +97,7 @@ def bridge_with(tmp_path, pids):
             idle_watch=idle.Watch(state, clock=clock, hour=lambda t: 12),
             manager_delivery_seconds=0.05,
             switched_off=frozenset(),  # the fork switches org_chart off; these test upstream's code
+            **extra,
         )
         return server, clock
 
@@ -122,6 +125,17 @@ async def test_the_manager_and_the_voice_hear_once_that_every_builder_is_idle(br
     news = server.feed_news(cursor)["events"]
     assert [(e["kind"], e["text"]) for e in news if e["kind"] == "idle_builders"] == [
         ("idle_builders", "Acme Robots: all builders idle 15 minutes with 1 item waiting, 1 blocked.")
+    ]
+
+
+async def test_the_voice_hears_once_that_a_manager_is_silent_while_work_waits(bridge):
+    server, _ = bridge
+    cursor = (await call(server, "whats_new"))["cursor"]
+    await asyncio.wait_for(server.idle_check(), 5)
+    await asyncio.wait_for(server.idle_check(), 5)
+    news = (await call(server, "whats_new", cursor=cursor))["events"]
+    assert [e["text"] for e in news if e["kind"] == "silent_manager"] == [
+        "Acme Robots: the manager has been silent 30 minutes while 0 items are taken and 1 wait."
     ]
 
 

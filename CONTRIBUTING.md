@@ -34,24 +34,44 @@ because they are the same lines:
 <!-- not run: these are the gates; running them from inside a gate would recurse -->
 ```
 uv run ruff check . && uv run ruff format --check .
-uv run mypy src
+uv run mypy src scripts
 uv run pytest -q --cov
 committed --no-merge-commit origin/main..HEAD
 uv run python scripts/ratchet.py check --base origin/main
 python3 scripts/clean_install.py
 ```
 
-The last one follows the README's "Start here" on an empty Ubuntu, so it needs
+The ratchet and the mutation run take many minutes. Two quick forms catch most of what they
+would, in seconds, and are worth running before every push. The first compares only what the
+code shows and checks the rule rows. The second runs only the rule rows your branch added or
+changed. Neither replaces the full run in CI.
+
+<!-- not run: a gate's quick form; running it from inside a gate would recurse -->
+```
+uv run python scripts/ratchet.py check --base origin/main --fast
+uv run python scripts/mutate.py --changed-since origin/main
+```
+
+The last of the gates follows the README's "Start here" on an empty Ubuntu, so it needs
 Docker and about two minutes. Run it when you touch the README's first steps,
 the setup check or the packaging.
 
 A change to `templates/plugin/` also runs the template's own gates on a rendered copy, in a
 job of its own: `uv run pytest -m template`. It takes a few minutes and needs no network.
 
-The ratchet takes about ten minutes, because it switches every rule off in
-turn; `--skip-mutation` gives a quick look without that. It keeps main's
+Prove the template's rules there, on the rendered copy. Run its `scripts/mutate.py` inside
+`templates/plugin/` here and it reads this repository's git tree, so every rule shows as
+survived.
+
+Run in full, the ratchet is the slowest gate by far, because it switches every
+rule off in turn. `--skip-mutation` gives a quick look without that. It keeps main's
 mutation figures, or, when it measures main in a copy, leaves the sweep out
 there too and compares no mutation.
+In continuous integration the rules a change reaches run in parallel shards
+first, and the ratchet reads their merged result. So a batch's try is no longer
+one long mutation run.
+A red suite doesn't stop it: it lists the failing tests with every other measure
+that got worse, so one flaky test can't hide a second problem.
 
 Run them after the last edit, not before it. A file edited after the format
 gate ran will fail in continuous integration, which is the cheapest possible
@@ -94,11 +114,31 @@ worse says so in its pull request, on a line of its own:
 Ratchet-Exception: coverage - the module it covered was deleted
 ```
 
-The ratchet and the mutation run don't run on each pull request. They run once
-on a batch: the approved pull requests applied together on an `integration/`
-branch, and on main after the batch merges
+The owner's own pull request gets the quick checks only: commits, the suite on
+Python 3.12, voice-checks and the gate. Windows, the clean install, Python 3.13,
+the template, the ratchet and the mutation run run once, on a batch: the
+approved pull requests applied together on an `integration/` branch, and on
+main after the batch merges
 ([ADR-CV-023](decisions/ADR-CV-023-the-mutation-run-and-ratchet-run-once-per-batch.md)).
+A fork's pull request, dependabot's and the batch itself run every job.
 The batch copies each pull request's exception lines into its own body.
+
+Every run mutates only the rules its change reaches: a rule whose row, source
+file or test files changed. A change to what judges the run mutates every rule.
+Each rule it takes must be killed, and no total is compared. The whole table
+runs once a week, on main, and each rule nothing guards becomes an issue
+labelled `mutation-survivor`. A pull request that deletes a row, or moves it
+out of `scripts/mutations/`, says why, on a line of its own, and the reviewer
+judges it:
+
+<!-- not run: an example line in a pull request -->
+```
+Row removed: a write is kept - the store it guarded was deleted
+```
+
+Before a member is stamped, its builder quotes two quick commands in its body:
+`ratchet.py check --base origin/main --fast`, and
+`mutate.py --changed-since origin/main`, with each new or changed row KILLED.
 
 The suite has no time cap. The ratchet prints how long it took and fails
 nothing on it ([ADR-CV-021](decisions/ADR-CV-021-the-test-suite-has-no-time-cap.md)).
@@ -130,6 +170,17 @@ nothing on it ([ADR-CV-021](decisions/ADR-CV-021-the-test-suite-has-no-time-cap.
    checks that the test named after a rule is one of the ones that went red, and
    fails the run when something else broke instead. A kill by an unrelated test
    is not evidence about the rule.
+
+   A safety hook refuses a command when it fails while checking it. In the
+   tests, a fixture makes that failure raise instead, so a broken check never
+   passes for a rule's refusal. It lives in the plugin `tests/crash_guard.py`,
+   which `tests/conftest.py` loads. Only a test of the failure itself is marked
+   `@pytest.mark.crash_path`. It checks the refusal through `crash_refused` from
+   that plugin, naming the failure's kind; a marked test that never calls it
+   fails. Every test that runs a hook stays under `tests/`, where the plugin
+   is loaded. The fixture reaches only hooks run inside the test's own process.
+   A test that starts a hook as a separate program still sees a failure as a
+   refusal, so it checks the reason the hook gave, not only that it refused.
 
    A row has a file of its own, named after the rule, in a folder that is the
    whole path of the file it switches off: `# RULE: a write is kept` in
@@ -180,8 +231,35 @@ this, and continuous integration still refuses one that reaches a pull request.
 
 Only the manager merges, and only after both reviews. Approved pull requests
 land together, in a batch: `scripts/batch.py` builds the batch and prints the
-merge list, and the manager runs it (ADR-CV-023).
+merge list, and the manager runs it (ADR-CV-023). The batch lands as one pull
+request, rebased, so each member's commits keep their author. The `batch`
+status goes on the batch's head only, so no member can be merged alone.
 The script itself never merges, and never sets a check result.
+
+When the batch's full run needs a fix, the fix goes on the member's own branch,
+by its own builder, never on the batch branch. The member is stamped again, and
+the batch is built again from main that day. If the fix cannot land that day,
+the member leaves the batch.
+
+What the batches have taught us:
+
+- A batch member is a branch, never a pull request of its own. Its commit, tier
+  and red-first lines go to the batch's list, and the batch is the only pull
+  request.
+- A rebuilt batch gets a new branch name, such as `integration/batch12b`, never
+  a forced push over the old one. The old pull request is closed with a line
+  naming the new one.
+- The `batch` status is a manager step after the merge list. CI never posts it
+  because of a branch's name, since a name proves nothing about who pushed.
+- Before each batch push, run the cheap checks with the same tool versions as
+  CI. These are the commit lint, ruff and its format check, and the encoding and
+  doc tests.
+- When members are waiting, the next batch is built right after a merge, not at
+  a fixed hour.
+- Finish a resolved pick with `git commit --no-edit`; never set `core.editor`.
+  The session hook refuses a git setting that runs a program.
+- After a body edit, re-run the run the edit started, never the older one: a
+  re-run replays its own event's body.
 
 A session the bridge starts for a role on this repository cannot merge either.
 Before each shell command, the guard refuses `gh pr merge` in any spelling, and
@@ -277,6 +355,22 @@ It cannot push to this repository itself: a guard refuses every push whose
 target is `roykollensvendsen/claude-voice`, however the command is written.
 Its folder, name and first message are set in `src/claude_voice/roles.toml`;
 change them for yourself in `~/.config/claude-voice/roles.toml`.
+
+## When the lock file moves
+
+The bridge reaches into a few private parts of the `mcp` library, where it has
+no public way to do what it needs. A new release may change them without
+warning. So whoever moves `uv.lock` to a new `mcp` checks each one by hand:
+
+- `_tool_manager._tools`: plugin tools are added and taken back here
+  (`plugins.py`), and the tool lists are read here (`agent.py`, `server.py`).
+- `_request_handlers`: `listen_log.wrap` wraps the listen handler here, so the
+  log names what each listen stream asks to hear about.
+- `_lowlevel_server`: the tests reach the handler above through it.
+
+Run `tests/test_listen_log.py` and the plugin tests after the bump. A failure
+there usually means one of these moved. `tests/test_documentation.py` fails
+when the bridge uses a private part this list does not name.
 
 ## Documents that restate a fact
 

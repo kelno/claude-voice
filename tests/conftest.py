@@ -8,6 +8,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from homes import point_home
+
+#: crash_guard makes a safety hook's failure fail a test (pinned in tests/test_crash_refusal.py);
+#: pytester runs a suite of its own there, to show what that plugin does to a test.
+pytest_plugins = ["crash_guard", "pytester"]
 
 from claude_voice.guard import HARMLESS_GIT
 
@@ -108,7 +113,11 @@ def _owners(target: object, folder: object = None) -> Path | None:
     if os.fsdecode(target).startswith(PIPES):
         return None
     try:
-        path = Path(os.fsdecode(target)).expanduser()
+        path = Path(os.fsdecode(target))
+        try:
+            path = path.expanduser()
+        except RuntimeError:
+            pass  # ~name of no known user: no system call expands ~, so it is the name as written
         if isinstance(folder, int) and folder >= 0 and not path.is_absolute():
             path = Path(os.readlink(f"/proc/self/fd/{folder}")) / path
         path = path.absolute()
@@ -232,6 +241,28 @@ def no_checkout_programme_file(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_tailscale_forwards(monkeypatch):
+    """`check` and the bridge's start ask Tailscale what it forwards. The suite never asks this
+    computer's: what the owner forwards changes no test's answer. A test passes its own."""
+    from claude_voice import doctor
+
+    monkeypatch.setattr(doctor, "serve_status", lambda: {})
+
+
+@pytest.fixture(autouse=True)
+def no_real_opencode(monkeypatch):
+    """The bridge's doctor report asks the owner's OpenCode for its server and calls that server.
+    A bridge in the suite gets a stand-in, so no test runs OpenCode or reaches its server. The
+    checks themselves are tested with fakes of their own."""
+    import types
+
+    from claude_voice import doctor, server
+
+    found = doctor.check("opencode_login", "OpenCode asks for its password", True, "not asked in the suite")
+    monkeypatch.setattr(server, "opencode_doctor", types.SimpleNamespace(checks=lambda host: [found]))
+
+
+@pytest.fixture(autouse=True)
 def no_owner_developer_mode(tmp_path_factory, monkeypatch):
     """Keep the owner's own developer mode out of the suite: a test never reads it or ends it."""
     from claude_voice import devmode
@@ -319,6 +350,22 @@ def no_owner_env_file(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def claude_pid():
+    """A factory of pids that run until the test ends, one per stand-in Claude Code session, so
+    each session's live file can be named after its own process, as Claude Code names it. No
+    process starts until a test asks for one."""
+    import live_files
+
+    stand_ins = live_files.StandIns()
+    live_files.current = stand_ins
+    try:
+        yield stand_ins
+    finally:
+        live_files.current = None
+        stand_ins.close()
+
+
+@pytest.fixture(autouse=True)
 def no_real_claude_sign_in(monkeypatch):
     """The work page asks Claude Code when its sign-in runs out. The suite answers that it
     cannot say, so no test runs the owner's Claude Code or depends on the owner's sign-in date."""
@@ -344,3 +391,32 @@ def pytest_collection_modifyitems(config, items):
         why = NOT_HERE.get(item.nodeid.split("[")[0])
         if why:
             item.add_marker(pytest.mark.skip(reason=why))
+
+
+def _no_entry(uid):
+    raise KeyError(uid)
+
+
+@pytest.fixture
+def no_home_folder(tmp_path, monkeypatch):
+    """No home folder to be found, on Windows or Linux, with the work done from tmp_path."""
+    for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
+        monkeypatch.delenv(name, raising=False)
+    if sys.platform != "win32":
+        import pwd
+
+        monkeypatch.setattr(pwd, "getpwuid", _no_entry)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.fixture
+def linked_box_log(tmp_path, monkeypatch):
+    """A home in tmp_path whose box log is a link to another file, which is returned, still empty."""
+    point_home(monkeypatch, tmp_path)
+    folder = tmp_path / ".local" / "state" / "claude-voice"
+    folder.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere.txt"
+    elsewhere.write_text("", encoding="utf-8", newline="")
+    (folder / "boxes.jsonl").symlink_to(elsewhere)
+    return elsewhere

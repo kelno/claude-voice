@@ -29,17 +29,29 @@ HOST = "http://127.0.0.1:8811"
 # -- the settings file -------------------------------------------------------------------
 
 
-def test_the_claude_app_gets_ten_seconds_and_the_voice_app_two_minutes_by_default(tmp_path):
+def test_the_claude_app_gets_eight_seconds_and_the_voice_app_two_minutes_by_default(tmp_path):
     # The app drops a call after about 30 seconds of its own clock, which may have run
-    # for a while already when it reconnects, so the bridge answers well inside that.
+    # for a while already when it reconnects, so the bridge answers well inside that. Eight,
+    # not ten, leaves room for the app's own round trip (#405).
     budgets = config.load(tmp_path / "none.toml", env={"HOME": str(tmp_path)}).budgets
-    assert budgets.seconds("claude_app") == 10 and budgets.seconds("voice_app") == 120
+    assert budgets.seconds("claude_app") == 8 and budgets.seconds("voice_app") == 120
     assert budgets.seconds("local") == 60  # anything else
+
+
+@pytest.mark.parametrize("where", ["the settings sample", "the README"])
+def test_the_default_budgets_are_stated_from_one_source(where):
+    """The sample in config.py's docstring and the README show the defaults the code uses."""
+    from pathlib import Path
+
+    readme = Path(__file__).parent.parent / "README.md"
+    text = config.__doc__ if where == "the settings sample" else readme.read_text(encoding="utf-8")
+    for client, seconds in config.BUDGETS.items():
+        assert f"{client} = {seconds:g}" in text, (where, client)
 
 
 def test_a_budget_is_set_per_client_in_the_settings_file(tmp_path):
     f = tmp_path / "c.toml"
-    f.write_text("[budgets]\nclaude_app = 15\ndefault = 30\n")
+    f.write_text("[budgets]\nclaude_app = 15\ndefault = 30\n", encoding="utf-8", newline="")
     budgets = config.load(f, env={"HOME": str(tmp_path)}).budgets
     assert budgets.seconds("claude_app") == 15 and budgets.seconds("voice_app") == 120
     assert budgets.seconds("in_process") == 30
@@ -47,7 +59,7 @@ def test_a_budget_is_set_per_client_in_the_settings_file(tmp_path):
 
 def test_a_time_budget_that_is_not_a_positive_number_is_refused(tmp_path):
     f = tmp_path / "c.toml"
-    f.write_text('[budgets]\nclaude_app = "soon"\n')
+    f.write_text('[budgets]\nclaude_app = "soon"\n', encoding="utf-8", newline="")
     with pytest.raises(config.ConfigError, match="claude_app"):
         config.load(f, env={"HOME": str(tmp_path)})
 
@@ -73,8 +85,10 @@ class SlowCourier:
 def world(tmp_path):
     (tmp_path / "home" / "billing").mkdir(parents=True)
     (tmp_path / "live").mkdir()
-    (tmp_path / "live" / "billing-ab.json").write_text(
-        json.dumps({"pid": PID, "sessionId": "s1", "cwd": str(tmp_path / "home" / "billing"), "name": "billing-ab"})
+    (tmp_path / "live" / f"{PID}.json").write_text(
+        json.dumps({"pid": PID, "sessionId": "s1", "cwd": str(tmp_path / "home" / "billing"), "name": "billing-ab"}),
+        encoding="utf-8",
+        newline="",
     )
     return tmp_path
 

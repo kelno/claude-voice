@@ -28,12 +28,30 @@ Every call needs one of these:
   bridge's login secret or an OAuth access token the bridge issued. A native app
   or a script uses this.
 - **A sign-in cookie**: a page served by the bridge itself (see *Serving the
-  UI*) signs in once and is then remembered for 30 days.
+  UI*) signs in once with the page secret and is then remembered for 30 days.
 
 | Call | Body | Answer |
 | --- | --- | --- |
-| `POST /api/v1/signin` | `{"secret": "<login secret>"}` | `204` and a cookie `cv_ui`. `401` for a wrong secret, `429` after five wrong tries in ten minutes |
+| `POST /api/v1/signin` | `{"secret": "<page secret>"}` | `204` and a cookie `cv_ui`. `401` for a wrong secret, `429` after five wrong tries in ten minutes, `503` naming the fix while there is no usable page secret, `409` when it changed mid-sign-in |
 | `POST /api/v1/signout` | — | `204`; the cookie stops working |
+
+The page signs in with a secret of its own, not with the bridge's login secret.
+The owner makes it by typing `claude-voice page-secret new` in a terminal. It is
+shown there once and kept in a file only the owner can read. No session can read
+it, write it or run that command. A new page secret ends every cookie at once, and
+the voice hears of the change. Treat the page secret like the login secret: either
+one lets its holder act as the owner. `claude-voice page-secret status` and
+`claude-voice check` say whether it is in place. The OAuth consent form takes the
+page secret too. With none made yet, status names the step:
+
+```console
+$ env HOME=/nonexistent-home claude-voice page-secret status
+no page secret yet; run `claude-voice page-secret new`
+```
+
+The session hook stops `page-secret new` however a command spells it. It reads
+commands, so it guards against slips rather than a determined session. Running
+each working session as a system user of its own (#640) is the real fix.
 
 The cookie cannot be read by scripts (`HttpOnly`) and is only sent to the same
 site (`SameSite=Strict`). It is marked `Secure` when the request came in over
@@ -110,7 +128,9 @@ ran in the last day, with the session the owner talks to:
 - `git`: where the session's folder stands in git, or `null` when it is not a
   repository:
   `{"branch": "feat/x" or null when detached, "commit": {"hash", "subject"},
-  "dirty", "changed_files", "tracking", "main", "parent", "checked_at"}`.
+  "dirty", "changed_files", "changed_paths", "tracking", "main", "parent",
+  "checked_at"}`. `changed_paths` names the first five changed files, and
+  `changed_files` counts them all.
   `tracking`, `main` and `parent` are each `{"name", "ahead", "behind"}` or
   `null`. They compare against the branch it tracks, the remote's main branch,
   and for a fork the `upstream` remote's main branch. Only local refs are read
@@ -141,7 +161,8 @@ ran in the last day, with the session the owner talks to:
 
 `PUT /api/v1/active` with `{"session": "<id or name>"}` makes that session the
 one the voice sends to by default. It answers the new `active` object, or `404`
-for a session that is not in the list. `DELETE /api/v1/active` clears the choice
+for a session that is not in the list. A body with no session named answers `400`
+and keeps the choice as it was. `DELETE /api/v1/active` clears the choice
 (`204`), so the voice decides again; the `active` event then carries `null`. `set_by` is `page` for this call and
 `voice` when the voice app changed it.
 
@@ -368,13 +389,15 @@ Decided in [ADR-CV-012](../decisions/ADR-CV-012-a-session-opens-where-the-owner-
 | `GET /api/v1/whoami` | `{"here": true \| false}`. Needs no signing in: it tells only whether the asker is on this computer |
 | `POST /api/v1/sessions/{id}/focus` | no body. `200` `{"done": "raised"}` (a terminal holding it was brought to the front) or `{"done": "attached"}` (a new terminal was opened on its tmux session); `401` without signing in; `403` `{"reason": "not_here"}`; `409` `{"reason": "no_window" \| "not_running" \| "not_local"}`; `501` `{"reason": "no_window_list"}` |
 
-A request is **here** only when all of these hold: it comes from a loopback
-address; it has no `X-Forwarded-For`, `Forwarded` or `Tailscale-User-*` header;
-its `Host` is `127.0.0.1` or `localhost` on the bridge's own port; and its
-`Origin`, when it has one, is `http://127.0.0.1:<port>` or
-`http://localhost:<port>`. So the page served at `/ui/` from `127.0.0.1:8811` is
-here, and the same page reached through Tailscale, Funnel or a preview server is
-not, though those connect from this computer too. The page reads `whoami` once
+A request is **here** only when it arrives on the bridge's local port
+(`CLAUDE_VOICE_LOCAL_PORT`, `8812` unless set), which is bound to `127.0.0.1` and
+never forwarded, and all of these hold: it comes from a loopback address; it has
+no `X-Forwarded-For`, `Forwarded` or `Tailscale-User-*` header; its `Host` is
+`127.0.0.1` or `localhost` on the local port; and its `Origin`, when it has one,
+is `http://127.0.0.1:<local port>` or `http://localhost:<local port>`. So the
+page served at `/ui/` from `127.0.0.1:8812` is here, and the same page reached
+on the tailnet port, through Tailscale, Funnel or a preview server, is not.
+A preview server must point at `8811`, never at the local port. The page reads `whoami` once
 when it starts and shows "Open in terminal" only when it is here, and only for a
 session whose `machine` is `null`.
 
@@ -427,7 +450,7 @@ box shows at once rather than after five minutes.
 
 | Call | Answer |
 | --- | --- |
-| `GET /api/v1/prompts` | the open ones: `{"prompts": [{"id", "session", "kind": "question"|"approval", "question": {"text", "header", "options": [{"label", "description"}], "multi"}, "tool", "input", "cut", "asked_at"}]}`. `input` is what an approval would run: the command, the file, or short JSON, at most 300 characters |
+| `GET /api/v1/prompts` | the open ones: `{"prompts": [{"id", "session", "kind": "question"|"approval", "question": {"text", "header", "options": [{"label", "description"}], "multi"}, "tool", "input", "cut", "asked_at", "cause"?}]}`. `input` is what an approval would run: the command, the file, or short JSON, at most 300 characters. `cause` says why an approval came to the owner. It lands a moment after the prompt opens, is advice only, and is never what an answer is read from (docs/permissions.md, "Why a box came") |
 | `POST /api/v1/prompts/{id}` | for a question `{"answer": "<label>"}`, `{"answer": ["<label>", …]}` when `multi`, or `{"answer": {"text": "…"}}`; for an approval `{"decision": "allow"|"deny", "reason"?}`. `200`, `409` when it does not fit the prompt, `404` when it is gone. A change: with the cookie it needs an allowed `Origin` |
 
 While the hook waits, the bridge asks every five seconds whether the owner is still away.
@@ -452,6 +475,30 @@ the session through that wait and no other way. It closes, with `how` saying why
 
 The bridge looks every five seconds. It closes a prompt once no hook has waited on it
 for thirty seconds, so a killed hook's prompt is gone within about a minute and a half.
+
+## A refused call, run once
+
+A session that runs without prompts gets some calls refused. The owner can let one
+such call run once, from here, and nowhere else
+([ADR-CV-025](../decisions/ADR-CV-025-a-tap-on-the-phone-lets-one-refused-call-run-once.md)).
+
+| Call | Answer |
+| --- | --- |
+| `GET /api/v1/refused` | the calls offered for a yes: `{"rows": [{"row", "session", "role", "tool", "fields": [{"name", "text"}], "minutes"}]}`. `fields` holds every part of the call its fingerprint covers, whole and unmasked. The page shows them all before a yes. Never cached |
+| `POST /api/v1/refused/{row}` | `{"yes": true}` or `{"yes": false}`, as JSON. `200` with `{"row", "said": "yes", "minutes"}` or `{"row", "said": "no"}`; `404` with `{"error": "gone"}`; `409` with `{"error"}` saying why a yes cannot be given |
+
+Both take the signed-in cookie alone: a bearer token gets `401`, so the voice can
+neither read nor answer these. A `POST` needs the bridge's own `Origin`, and a body
+that is not JSON gets `415`.
+
+A yes is taken only when the settings file's `[refused] yes_from_phone` is `true`. It is
+off by default: turn it on only once the phone app shows every field before a yes. Until
+then each yes gets `409`, and a no still works.
+
+A yes lets the very same call, from the same session's own Claude process, run once
+within `minutes`. The session hears of it in fixed words from the bridge. A call too
+long to show whole, or one the owner's own rules keep for the terminal, is never
+offered, and a yes for it gets `409`.
 
 ## A question left waiting
 
@@ -502,6 +549,68 @@ the question.
 
 The bridge looks every 30 seconds. It reads a pane only once a session has waited
 past the limit, and once per prompt.
+
+## A session that can't ask, stuck
+
+A role whose roles entry has `permission_mode = "dontAsk"` starts a session that
+never shows the owner a box. When such a session is stuck anyway, the bridge
+says so. It watches only sessions it launched from such a role. Three things
+count, each on its own:
+
+- it waits for over `wait_s` seconds (90). For this session that can only be a
+  question;
+- the same call is refused `refusals` times (3) within `refusal_window_min`
+  minutes (10);
+- it is busy, but its conversation hasn't grown for `quiet_min` minutes (10). A
+  tool call that has no result yet never counts, so a long test run is left alone.
+
+The voice gets one `whats_new` item of kind `stuck`, naming the role from the
+roles table and never the call. The first two reach the voice at once. The
+third reaches it only while nobody is at the laptop.
+
+Each other running session of the same programme, its manager too, gets one
+line: "<role> is stuck; don't wait on it." It goes the same way as the lines to
+a manager. The stuck session itself, other programmes and stopped sessions get
+nothing.
+
+A spell ends when the session's conversation grows or its status changes. Each
+spell is said once. All of this lives in memory, so a restart starts afresh.
+The `[stuck]` section in the settings changes the numbers, or turns it off with
+`enabled = false`. A value that is not a positive number stops the bridge from
+loading its settings.
+
+## The shared temporary disk
+
+Every session on the machine writes scratch files, worktrees and test output to
+one temporary disk. It is often small and held in memory. When it fills, every
+session stops at once. The bridge watches it, so nobody has to remember to look.
+
+Every ten minutes the bridge measures how full the disk is. From 80 % up, it also
+sizes each folder in the sessions' own part of it, `claude-<user number>`. Below
+that nobody is told, so the folders are not walked. It only reads: nothing is
+ever deleted. A session that made something removes it itself.
+
+- `health` shows the latest reading under `temp_disk`: the share used, the size
+  of the disk, and from 80 % the five largest folders in megabytes. It is empty
+  until the first measure, a few seconds after start.
+- At 80 % full, the voice gets one `whats_new` item of kind `temp_disk`: "The
+  shared temporary disk is 82 % full; the largest folders are …", with up to five
+  folders and their sizes.
+- At 90 %, the item adds that sessions stop when it fills.
+- At each level, the running manager of each programme is sent its own sessions'
+  largest folders, up to five, and asked to have them tidied. A folder belongs
+  to a programme when a running session of that programme works in it. The
+  folder's name is that session's working folder, with every character other
+  than a letter or digit made a `-`. A folder no running session works in goes
+  to no manager. A message that doesn't arrive is logged, not sent again.
+
+Each level is said once. When the disk falls back below it, it is said again the
+next time the disk passes it.
+
+A folder's name is the path of the project its session works in. It can name
+other programmes and the owner's own folders. So the reading stays with the
+owner's voice, `health` and each manager's own folders. It is never written to
+a public page or GitHub, and `health` shows only the five largest.
 
 ## Roles
 

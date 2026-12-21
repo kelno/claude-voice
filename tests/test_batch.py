@@ -29,7 +29,7 @@ def stamp(by="quality-claude-voice", head=HEAD, patch=PATCH[:8], tier="low", ver
     }
 
 
-def member(number=1, head=HEAD, patch=PATCH, draft=False, green=True, stamps=None, yes=None):
+def member(number=1, head=HEAD, patch=PATCH, draft=False, green=True, stamps=None, yes=None, body=""):
     return batch.Member(
         number=number,
         head=head,
@@ -38,6 +38,7 @@ def member(number=1, head=HEAD, patch=PATCH, draft=False, green=True, stamps=Non
         ci_green=green,
         stamps=[stamp()] if stamps is None else stamps,
         yes=yes,
+        body=body,
     )
 
 
@@ -156,6 +157,21 @@ def test_only_exceptions_every_stamp_recorded_are_copied_tagged_with_their_pull_
     assert batch.exceptions([member(number=7, stamps=stamps)]) == [f"{line} (#7)"]
 
 
+def test_only_a_removed_row_every_stamp_recorded_is_copied_tagged_with_its_pull_request():
+    """batch-only-checks v1.4: the batch's selected run reads its members' Row removed lines."""
+    line = "Row removed: a kept rule - the code it guarded is gone"
+    late = "Row removed: another rule - added after the stamps"
+    stamps = [
+        {**stamp(), "rows_removed": [line, late]},
+        {**stamp(by="voice-architect"), "rows_removed": [line]},
+    ]
+    assert batch.rows_removed([member(number=7, stamps=stamps)]) == [f"{line} (#7)"]
+    # a stamp that kept no record copies nothing, so the selected run fails closed
+    assert batch.rows_removed([member(number=7, stamps=[stamp()])]) == []
+    body = batch.render_body(batch.Recorded("integration/x", "a" * 40, []), [], {}, [], [f"{line} (#7)"])
+    assert f"\n{line} (#7)\n" in body
+
+
 def test_a_stamp_that_does_not_record_its_exceptions_leaves_the_pull_request_out():
     no_field = {k: v for k, v in stamp().items() if k != "ratchet_exceptions"}
     assert batch.why_not(member(stamps=[no_field]), BUILT) == [
@@ -163,10 +179,29 @@ def test_a_stamp_that_does_not_record_its_exceptions_leaves_the_pull_request_out
     ]
 
 
-def test_the_batch_branch_is_named_after_the_day_and_never_reuses_a_name():
-    assert batch.branch_name("2026-11-24", set()) == "integration/2026-11-24"
-    taken = {"integration/2026-11-24", "integration/2026-11-24-2"}
-    assert batch.branch_name("2026-11-24", taken) == "integration/2026-11-24-3"
+def test_the_batch_branch_is_numbered_one_past_the_highest_batch_and_never_reuses_a_name():
+    assert batch.branch_name(set()) == "integration/batch1"
+    # a letter after the number marks a rebuild of that batch; a dated or other name has no number
+    taken = {"integration/2026-11-24", "integration/604-full", "integration/batch-1", "integration/batch11c"}
+    assert batch.branch_name(taken) == "integration/batch12"
+    assert batch.branch_name({"integration/batch9", "integration/batch10b", "integration/batchx"}) == (
+        "integration/batch11"
+    )
+
+
+def test_a_rebuilt_batch_keeps_its_number_and_takes_the_next_free_letter():
+    """The batch skill: a rebuild is integration/batchNb, then c, and never pushes over an older one."""
+    assert batch.branch_name({"integration/batch13"}, rebuild=13) == "integration/batch13b"
+    taken = {"integration/batch12", "integration/batch12b", "integration/batch12c", "integration/batch13"}
+    assert batch.branch_name(taken, rebuild=12) == "integration/batch12d"
+    assert batch.branch_name(taken) == "integration/batch14"
+
+
+def test_a_rebuild_past_the_last_letter_stops_with_a_plain_message():
+    """Every letter from b to z taken: the build stops and says so, with no traceback."""
+    taken = {f"integration/batch7{c}" for c in "bcdefghijklmnopqrstuvwxyz"}
+    with pytest.raises(batch.Stop, match="batch7z"):
+        batch.branch_name(taken, rebuild=7)
 
 
 def test_a_failing_prefix_is_run_again_before_a_culprit_is_named():
@@ -207,19 +242,18 @@ def test_a_failure_that_does_not_come_back_names_no_culprit():
     assert batch.culprit([1, 2, 3], flaky) is None
 
 
-def test_the_merge_list_prints_one_rebase_line_per_pull_request_in_order_with_its_records():
+def test_the_merge_list_prints_one_merge_line_for_the_batch_with_each_members_records():
     members = [member(number=4, stamps=BOTH, yes=YES), member(number=9, head=OTHER, stamps=[stamp(head=OTHER)])]
-    lines = batch.merge_list(members, "claude-voice")
+    tip = "f" * 40
+    lines = batch.merge_list(100, tip, members, "claude-voice")
     commands = [line for line in lines if line.startswith("gh ")]
-    assert commands == [
-        f"gh pr merge 4 --repo claude-voice --rebase --match-head-commit {HEAD}",
-        f"gh pr merge 9 --repo claude-voice --rebase --match-head-commit {OTHER}",
-    ]
+    assert commands == [f"gh pr merge 100 --repo claude-voice --rebase --match-head-commit {tip}"]
     text = "\n".join(lines)
+    assert text.index(f"#4 at {HEAD}") < text.index(f"#9 at {OTHER}")
     assert "claude-voice-1.voice-architect.json" in text
     assert "owner's yes: checked, u-1" in text
     attested = [member(number=4, stamps=BOTH, yes=batch.attested(["4:" + HEAD])[4])]
-    assert "owner's yes: manager-attested" in "\n".join(batch.merge_list(attested, "claude-voice"))
+    assert "owner's yes: manager-attested" in "\n".join(batch.merge_list(100, tip, attested, "claude-voice"))
 
 
 def test_the_tree_check_reports_a_difference_and_passes_only_on_equal_trees():
@@ -230,20 +264,11 @@ def test_the_tree_check_reports_a_difference_and_passes_only_on_equal_trees():
     ]
 
 
-def test_the_batch_status_goes_only_on_recorded_member_heads_after_a_green_quality_at_the_batch_head():
-    recorded = {4: HEAD, 9: OTHER}
-    assert batch.status_targets(recorded, quality_head="f" * 40, batch_head="f" * 40, green=True) == [HEAD, OTHER]
-    assert batch.status_targets(recorded, quality_head="f" * 40, batch_head="f" * 40, green=False) == []
-    assert batch.status_targets(recorded, quality_head="e" * 40, batch_head="f" * 40, green=True) == []
-
-
-def test_a_merge_that_fails_part_way_stops_and_names_the_prefix_that_landed():
-    report = batch.after_failed_merge([4, 9, 12], failed_at=9)
-    assert report == [
-        "merged: #4",
-        "failed: #9; nothing after it was merged",
-        "main now holds a prefix that was never tested as such: wait for main's own run there, and tell the manager",
-    ]
+def test_the_batch_status_goes_only_on_the_batch_head_at_its_last_tip_after_its_whole_run_is_green():
+    tip = "f" * 40
+    assert batch.status_targets(tip, last_tip=tip, green=True) == [tip]
+    assert batch.status_targets(tip, last_tip=tip, green=False) == []
+    assert batch.status_targets("e" * 40, last_tip=tip, green=True) == []
 
 
 @pytest.mark.parametrize("bad", ["", "abc", "A" * 40, "a" * 39])
@@ -258,7 +283,7 @@ def test_a_head_must_be_a_full_sha(bad):
 def write_stamp(folder, name, **fields):
     body = {**stamp(), **fields}
     body.pop("file")
-    (folder / name).write_text(json.dumps(body), encoding="utf-8")
+    (folder / name).write_text(json.dumps(body), encoding="utf-8", newline="")
 
 
 def test_only_a_stamp_from_a_known_reviewer_under_its_own_file_name_counts(tmp_path):
@@ -276,7 +301,7 @@ def test_only_a_stamp_from_a_known_reviewer_under_its_own_file_name_counts(tmp_p
 
 
 def test_a_stamp_file_that_is_not_plain_json_is_skipped(tmp_path):
-    (tmp_path / "claude-voice-7.quality.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / "claude-voice-7.quality.json").write_text("{not json", encoding="utf-8", newline="")
     (tmp_path / "claude-voice-7.voice-architect.json").symlink_to(tmp_path / "elsewhere.json")
     assert batch.read_stamps(tmp_path, "claude-voice", 7) == []
 
@@ -368,6 +393,119 @@ def test_the_batch_body_carries_each_copied_exception_where_the_ratchet_reads_it
     assert ratchet.exceptions(body) == {"coverage"}
 
 
+PINS = """\
+Red-first: packages/x/tests/test_y.py, a new module.
+Red-first: existing behaviour - test_the_sessions_are_in_one_list
+  Red-first: existing behavior – test_a_number_is_never_passed_on
+Not a marker: Red-first: existing behaviour - test_quoted
+"""
+
+
+#: What a reviewer records in `red_first`: the body's Red-first lines at the head it stamps.
+SEEN = [
+    "Red-first: existing behaviour - test_the_sessions_are_in_one_list",
+    "Red-first: existing behavior – test_a_number_is_never_passed_on",
+]
+
+
+def seen(by="quality-claude-voice", lines=tuple(SEEN)):
+    return {**stamp(by=by), "red_first": list(lines)}
+
+
+def test_a_members_existing_behaviour_lines_are_copied_tagged_with_its_pull_request():
+    found = batch.pinned([member(4), member(9, body=PINS, stamps=[seen()])])
+    assert found == [
+        "Red-first: existing behaviour - test_the_sessions_are_in_one_list (#9)",
+        "Red-first: existing behavior – test_a_number_is_never_passed_on (#9)",
+    ]
+
+
+def test_the_batch_starts_in_python_s_isolated_mode():
+    """Under -I the script's own folder is not on the path, so red_first must be found another way."""
+    import subprocess
+
+    script = pathlib.Path(__file__).parent.parent / "scripts" / "batch.py"
+    run = subprocess.run([sys.executable, "-I", str(script), "--help"], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+
+
+def test_the_batch_reads_each_excuse_by_the_name_red_first_reads():
+    import red_first
+
+    assert batch._excused(batch.PINNED.findall(PINS)) == red_first.excuses(PINS)
+
+
+def test_an_excuse_line_without_a_test_name_is_not_copied():
+    """red-first can't read a name from it, so it would excuse nothing, and it is dropped."""
+    body = "Red-first: existing behaviour - \n" + PINS
+    assert batch.pinned([member(9, body=body, stamps=[seen()])]) == [
+        "Red-first: existing behaviour - test_the_sessions_are_in_one_list (#9)",
+        "Red-first: existing behavior – test_a_number_is_never_passed_on (#9)",
+    ]
+
+
+def test_only_an_excuse_every_stamp_recorded_is_copied():
+    both = [seen(), seen(by="voice-architect", lines=SEEN[:1])]
+    assert batch.pinned([member(9, body=PINS, stamps=both)]) == [
+        "Red-first: existing behaviour - test_the_sessions_are_in_one_list (#9)"
+    ]
+
+
+def test_an_excuse_in_the_body_that_a_stamp_did_not_record_leaves_the_pull_request_out():
+    """A line added after review would excuse its own test, and the batch's too (#538)."""
+    assert batch.why_not(member(body=PINS, stamps=[seen(lines=SEEN[:1])]), BUILT) == [
+        "quality-claude-voice's stamp did not record the red-first excuse for test_a_number_is_never_passed_on"
+    ]
+    assert batch.why_not(member(body=PINS, stamps=[stamp()]), BUILT) == [
+        "quality-claude-voice's stamp did not record the red-first excuse for"
+        " test_a_number_is_never_passed_on, test_the_sessions_are_in_one_list"
+    ]
+
+
+def test_every_reason_a_pull_request_is_left_out_is_given_at_once_in_a_fixed_order():
+    approving = {**stamp(tier="risky", patch="e" * 8)}
+    del approving["ratchet_exceptions"]
+    stamps = [approving, stamp(by="voice-architect", verdict="changes")]
+    assert batch.why_not(member(stamps=stamps, body=PINS), BUILT) == [
+        "voice-architect says changes at its head",
+        "quality-claude-voice stamped patch eeeeeeee, and as applied it is cccccccc",
+        "quality-claude-voice's stamp does not record its ratchet exceptions",
+        "quality-claude-voice's stamp did not record the red-first excuse for"
+        " test_a_number_is_never_passed_on, test_the_sessions_are_in_one_list",
+        "risky, and voice-architect has not stamped its head",
+        "risky, and the owner's yes for its head is not recorded",
+    ]
+
+
+def test_each_approving_stamp_is_judged_on_its_own_in_stamp_order():
+    stamps = [stamp(patch="e" * 8), stamp(by="voice-architect", patch="")]
+    assert batch.why_not(member(stamps=stamps), BUILT) == [
+        "quality-claude-voice stamped patch eeeeeeee, and as applied it is cccccccc",
+        "voice-architect stamped patch , and as applied it is cccccccc",
+    ]
+
+
+def test_a_draft_or_red_pull_request_is_given_that_one_reason_whatever_else_is_wrong():
+    nothing = member(draft=True, green=False, stamps=[])
+    assert batch.why_not(nothing, BUILT) == ["it is a draft"]
+    red = member(green=False, stamps=[stamp(verdict="changes")], body=PINS)
+    assert batch.why_not(red, BUILT) == ["its own checks are not green at its head"]
+
+
+def test_an_excuse_every_stamp_recorded_is_cleared():
+    assert batch.why_not(member(body=PINS, stamps=[seen()]), BUILT) == []
+    assert batch.why_not(member(body="", stamps=[seen()]), BUILT) == []
+
+
+def test_the_batch_body_carries_each_existing_behaviour_line_where_red_first_reads_it():
+    import red_first
+
+    lines = batch.pinned([member(9, body=PINS, stamps=[seen()])])
+    body = batch.render_body(recorded(), [], {}, lines)
+    assert red_first.excuses(body) == {"test_the_sessions_are_in_one_list", "test_a_number_is_never_passed_on"}
+    assert batch.parse_body(body) == recorded()
+
+
 def test_the_merge_list_refuses_when_main_moved_off_the_base_or_a_member_is_no_longer_cleared():
     assert batch.merge_refusals("d" * 40, "d" * 40, {4: [], 9: []}) == []
     assert batch.merge_refusals("d" * 40, "0" * 40, {4: [], 9: []}) == [
@@ -399,9 +537,31 @@ def test_verify_waits_for_a_complete_main_run_at_the_batch_tree_or_later():
     assert batch.main_run(since, [run(later), run(at_tree, "completed", "failure")]) == run(later)
 
 
-def test_doctor_reports_when_main_does_not_require_batch_or_still_requires_quality():
-    assert batch.protection_drift(["checks (3.12)", "batch"]) == []
-    assert batch.protection_drift(["checks (3.12)", "quality"]) == [
-        "main's protection does not require batch",
-        "main's protection still requires quality",
-    ]
+def two_members_on_one_function(tmp_path):
+    """main, then two members that each add one branch to the same function."""
+    work = tmp_path / "work"
+    (work / "src").mkdir(parents=True)
+
+    def commit(body):
+        (work / "src" / "m.py").write_text(f"def f(x):\n{body}    return 0\n", encoding="utf-8", newline="")
+        batch.git(work, "add", "-A")
+        batch.git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "c")
+        return batch.git(work, "rev-parse", "HEAD")
+
+    batch.git(work, "init", "--quiet")
+    base = commit("    if x == 1:\n        return 1\n")
+    commit("    if x == 1:\n        return 1\n    if x == 2:\n        return 2\n")
+    tip = commit(
+        "    if x == 1:\n        return 1\n    if x == 2:\n        return 2\n    if x == 3:\n        return 3\n"
+    )
+    return work, base, tip
+
+
+def test_a_batch_is_measured_as_a_whole_from_main_to_its_tip(tmp_path):
+    work, base, tip = two_members_on_one_function(tmp_path)
+    assert batch.harder_to_follow(work, base, tip, []) == ["complexity of m.py got worse: 2 -> 4"]
+
+
+def test_a_complexity_exception_every_stamp_recorded_lets_the_batch_through(tmp_path):
+    work, base, tip = two_members_on_one_function(tmp_path)
+    assert batch.harder_to_follow(work, base, tip, ["Ratchet-Exception: complexity - a reason (#1)"]) == []

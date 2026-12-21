@@ -17,10 +17,12 @@ A branch is deleted only when all of these hold:
 - every commit of its own carries a Claude Co-Authored-By line, so none was made by hand.
   That line also marks a branch the owner made with Claude's help; once merged, nothing on
   it is lost, and the never-touch list keeps any the owner wants kept;
-- every commit of its own is on the base, by `git cherry`, which sees a rebase merge;
+- every commit of its own is on the base, by `git cherry`, which sees a rebase merge; or else
+  merging it into the base would change nothing, which sees a squash merge too;
 - it is checked out in no worktree that stays.
 
-A worktree is removed only when it lies under <repo>/.claude/worktrees/, its folder exists,
+A worktree is removed only when it lies under <repo>/.claude/worktrees/ or the shared worktree
+folder (~/claude-voice-worktrees/, or --shared-worktrees), its folder exists,
 its branch (or its detached commit) is merged as above, `git status` shows nothing
 uncommitted, no ignored file in it is anything but a cache a tool makes again (CACHES), and
 no running program has its working folder inside it, looked at again just before removal.
@@ -54,6 +56,8 @@ CACHES = frozenset(
     {".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".hypothesis"}
     | {"build", "dist"}
 )
+#: The folder outside any repository where sessions also make their worktrees.
+SHARED_WORKTREES = pathlib.Path.home() / "claude-voice-worktrees"
 CLAUDE_TRAILER = re.compile(r"^Co-Authored-By: Claude\b", re.MULTILINE | re.IGNORECASE)
 
 
@@ -104,6 +108,23 @@ def not_on_base(repo: pathlib.Path, base: str, ref: str) -> int:
     return sum(line.startswith("+") for line in _git(repo, "cherry", base, ref).splitlines())
 
 
+def changes_already_on(repo: pathlib.Path, base: str, ref: str) -> bool:
+    """Whether merging `ref` into `base` would change nothing: every change on it is there already.
+
+    This sees a squash merge, or a rebase merge whose conflicts were mended, where `git cherry`
+    finds no commit with the same change. A merge that conflicts counts as changing something."""
+    merged = subprocess.run(  # noqa: S603
+        ["git", "merge-tree", "--write-tree", base, ref],  # noqa: S607
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    tree = merged.stdout.split("\n", 1)[0].strip()
+    # RULE: a branch whose changes are all on the base counts as merged
+    return merged.returncode == 0 and tree == _git(repo, "rev-parse", f"{base}^{{tree}}").strip()
+
+
 def made_by_hand(repo: pathlib.Path, base: str, ref: str) -> bool:
     bodies = _git(repo, "log", "--format=%B%x00", f"{base}..{ref}").split("\0")
     return any(body.strip() and not CLAUDE_TRAILER.search(body) for body in bodies)
@@ -118,85 +139,128 @@ def _plural(n: int) -> str:
 
 
 def plan(
-    repo: pathlib.Path, base: str, never: set[str], cwds: Iterable[pathlib.Path]
+    repo: pathlib.Path,
+    base: str,
+    never: set[str],
+    cwds: Iterable[pathlib.Path],
+    shared: pathlib.Path | None = None,
 ) -> tuple[list[pathlib.Path], list[tuple[str, str]], list[str]]:
     """What to remove: worktrees, branches, and a line per decision."""
-    said: list[str] = []
-    home = repo / ".claude" / "worktrees"
-    base_name = base.split("/", 1)[1] if base.startswith("origin/") else base
-    cwds = [p.resolve() for p in cwds]
+    homes = [(repo / ".claude" / "worktrees").resolve()]
+    if shared is not None:
+        homes.append(shared.resolve())
+    working = [p.resolve() for p in cwds]
+    gone, staying, said = _plan_worktrees(repo, base, never, homes, working)
+    going_with_tree = {t.branch for t in worktrees(repo) if t.path in gone and t.branch}
+    branches, kept = _plan_branches(repo, base, never, staying, going_with_tree)
+    return gone, branches, said + kept
 
-    def why_kept(branch: str, *, own_worktree: bool) -> str | None:
-        if branch in (base_name, "main"):
-            return "it is the base"
-        # RULE: only a name the organisation makes is cleaned
-        if not own_worktree and not ORGANISATION_NAME.match(branch):
-            return "not a name the organisation makes"
-        # RULE: a branch on the never-touch list is kept
-        if branch in never:
-            return "on the never-touch list"
-        # RULE: a branch with no commits of its own is kept
-        if not own_worktree and not int(_git(repo, "rev-list", "--count", f"{base}..{branch}")):
-            return "no commits of its own, so nothing shows who made it"
-        # RULE: a branch with a commit made by hand is kept
-        if made_by_hand(repo, base, branch):
-            return "a commit on it was made by hand"
-        missing = not_on_base(repo, base, branch)
-        # RULE: a branch with a commit not on the base is kept
-        if missing:
-            return f"{_plural(missing)} not on {base}"
-        return None
 
+def why_branch_kept(repo: pathlib.Path, base: str, never: set[str], branch: str, *, own_worktree: bool) -> str | None:
+    """Why `branch` stays, or None when it may go."""
+    if branch in (base.removeprefix("origin/"), "main"):
+        return "it is the base"
+    # RULE: only a name the organisation makes is cleaned
+    if not own_worktree and not ORGANISATION_NAME.match(branch):
+        return "not a name the organisation makes"
+    # RULE: a branch on the never-touch list is kept
+    if branch in never:
+        return "on the never-touch list"
+    # RULE: a branch with no commits of its own is kept
+    if not own_worktree and not int(_git(repo, "rev-list", "--count", f"{base}..{branch}")):
+        return "no commits of its own, so nothing shows who made it"
+    # RULE: a branch with a commit made by hand is kept
+    if made_by_hand(repo, base, branch):
+        return "a commit on it was made by hand"
+    missing = not_on_base(repo, base, branch)
+    # RULE: a branch with a commit not on the base is kept
+    if missing and not changes_already_on(repo, base, branch):
+        return f"{_plural(missing)} not on {base}"
+    return None
+
+
+def why_worktree_kept(
+    repo: pathlib.Path,
+    base: str,
+    never: set[str],
+    tree: Worktree,
+    homes: list[pathlib.Path],
+    cwds: list[pathlib.Path],
+) -> str | None:
+    """Why `tree` stays, or None when it may go. `homes` and `cwds` are resolved already."""
+    where = tree.path.resolve()
+    # RULE: only a worktree under a known worktree folder is removed
+    if not any(_inside(where, home) for home in homes):
+        return "not under .claude/worktrees or the shared worktree folder"
+    # RULE: a worktree whose folder is gone is named and skipped
+    if not tree.path.is_dir():
+        return "its folder is gone; run git worktree prune"
+    if tree.locked:
+        return "it is locked"
+    if tree.branch:
+        if reason := why_branch_kept(repo, base, never, tree.branch, own_worktree=True):
+            return reason
+    elif not_on_base(repo, base, tree.head):
+        return f"its commit is not on {base}"
+    # RULE: a worktree holding work not committed is kept
+    if _git(tree.path, "status", "--porcelain", "--untracked-files=all").strip():
+        return "it holds work not committed"
+    # RULE: a worktree holding ignored files that are not caches is kept
+    if precious := [p for p in ignored(tree.path) if not is_cache(p, tree.path)]:
+        return f"it holds ignored files that are not caches: {', '.join(precious)}"
+    # RULE: a worktree a program is working in is kept
+    if any(_inside(cwd, where) for cwd in cwds):
+        return "a program is working in it"
+    return None
+
+
+def _plan_worktrees(
+    repo: pathlib.Path,
+    base: str,
+    never: set[str],
+    homes: list[pathlib.Path],
+    cwds: list[pathlib.Path],
+) -> tuple[list[pathlib.Path], set[str], list[str]]:
+    """The worktrees that go, the branches checked out in one that stays, and a line per kept one."""
     gone: list[pathlib.Path] = []
     staying: set[str] = set()
+    said: list[str] = []
     for tree in worktrees(repo):
         if tree.path.resolve() == repo.resolve():
-            if tree.branch:
-                staying.add(tree.branch)
-            continue
-        reason = None
-        if not _inside(tree.path.resolve(), home.resolve()):
-            reason = "not under .claude/worktrees"
-        # RULE: a worktree whose folder is gone is named and skipped
-        elif not tree.path.is_dir():
-            reason = "its folder is gone; run git worktree prune"
-        elif tree.locked:
-            reason = "it is locked"
-        elif tree.branch:
-            reason = why_kept(tree.branch, own_worktree=True)
-        elif not_on_base(repo, base, tree.head):
-            reason = f"its commit is not on {base}"
-        # RULE: a worktree holding work not committed is kept
-        if reason is None and _git(tree.path, "status", "--porcelain", "--untracked-files=all").strip():
-            reason = "it holds work not committed"
-        # RULE: a worktree holding ignored files that are not caches is kept
-        if reason is None and (precious := [p for p in ignored(tree.path) if not is_cache(p)]):
-            reason = f"it holds ignored files that are not caches: {', '.join(precious)}"
-        # RULE: a worktree a program is working in is kept
-        if reason is None and any(_inside(cwd, tree.path.resolve()) for cwd in cwds):
-            reason = "a program is working in it"
-        if reason:
-            said.append(f"keep worktree {tree.path}: {reason}")
-            if tree.branch:
-                staying.add(tree.branch)
+            reason: str | None = "the repository's own checkout"
         else:
-            gone.append(tree.path)
-    going_with_tree = {t.branch for t in worktrees(repo) if t.path in gone and t.branch}
+            reason = why_worktree_kept(repo, base, never, tree, homes, cwds)
+            if reason:
+                said.append(f"keep worktree {tree.path}: {reason}")
+            else:
+                gone.append(tree.path)
+        if reason and tree.branch:
+            staying.add(tree.branch)
+    return gone, staying, said
 
+
+def _plan_branches(
+    repo: pathlib.Path,
+    base: str,
+    never: set[str],
+    staying: set[str],
+    going_with_tree: set[str],
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """The branches that go, each with the commit judged, and a line per kept one worth naming."""
     branches: list[tuple[str, str]] = []
+    said: list[str] = []
     for line in _git(repo, "branch", "--format=%(refname:short) %(objectname)").splitlines():
         branch, judged = line.split()
         if branch in staying:
             if ORGANISATION_NAME.match(branch):
                 said.append(f"keep branch {branch}: checked out in a worktree that stays")
             continue
-        reason = why_kept(branch, own_worktree=branch in going_with_tree)
-        if reason:
-            if ORGANISATION_NAME.match(branch) or reason == "not a name the organisation makes":
-                said.append(f"keep branch {branch}: {reason}")
-        else:
+        reason = why_branch_kept(repo, base, never, branch, own_worktree=branch in going_with_tree)
+        if not reason:
             branches.append((branch, judged))
-    return gone, branches, said
+        elif ORGANISATION_NAME.match(branch) or reason == "not a name the organisation makes":
+            said.append(f"keep branch {branch}: {reason}")
+    return branches, said
 
 
 def main(argv: list[str] | None = None, cwds: Callable[[], Iterable[pathlib.Path]] = session_cwds) -> int:
@@ -204,6 +268,12 @@ def main(argv: list[str] | None = None, cwds: Callable[[], Iterable[pathlib.Path
     parser.add_argument("--repo", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent.parent)
     parser.add_argument("--base", default="origin/main")
     parser.add_argument("--never-touch", type=pathlib.Path, default=NEVER_TOUCH)
+    parser.add_argument(
+        "--shared-worktrees",
+        type=pathlib.Path,
+        default=SHARED_WORKTREES,
+        help="the folder outside the repository where sessions also make worktrees",
+    )
     parser.add_argument("--apply", action="store_true", help="remove; without it, only say what would go")
     args = parser.parse_args(argv)
     # RULE: a missing never-touch list stops everything
@@ -215,7 +285,9 @@ def main(argv: list[str] | None = None, cwds: Callable[[], Iterable[pathlib.Path
     except OSError as exc:
         print(f"stop: {exc}")
         return 2
-    gone, branches, said = plan(args.repo.resolve(), args.base, never_touch(args.never_touch), working)
+    gone, branches, said = plan(
+        args.repo.resolve(), args.base, never_touch(args.never_touch), working, args.shared_worktrees
+    )
     for line in said:
         print(line)
     verb = "" if args.apply else "would "
@@ -248,10 +320,27 @@ def ignored(path: pathlib.Path) -> list[str]:
     return [line[3:] for line in lines if line.startswith("!! ")]
 
 
-def is_cache(entry: str) -> bool:
-    """Whether an ignored entry is something a tool makes again by itself."""
+def is_cache(entry: str, root: pathlib.Path | None = None) -> bool:
+    """Whether an ignored entry is something a tool makes again by itself: a known name, or a
+    folder under `root` that tags itself as a cache with a CACHEDIR.TAG."""
     name = pathlib.PurePosixPath(entry.rstrip("/")).name
-    return name in CACHES or fnmatch.fnmatch(name, "*.egg-info") or fnmatch.fnmatch(name, ".coverage*")
+    if name in CACHES or fnmatch.fnmatch(name, "*.egg-info") or fnmatch.fnmatch(name, ".coverage*"):
+        return True
+    # RULE: an ignored folder that tags itself as a cache is taken as one
+    return root is not None and tags_itself_as_cache(root / entry.rstrip("/"))
+
+
+#: The first bytes of a CACHEDIR.TAG, by the convention at https://bford.info/cachedir/.
+CACHEDIR_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
+
+
+def tags_itself_as_cache(folder: pathlib.Path) -> bool:
+    """Whether `folder` holds a CACHEDIR.TAG file that starts with the standard signature."""
+    tag = folder / "CACHEDIR.TAG"
+    if tag.is_symlink() or not tag.is_file():
+        return False
+    with tag.open("rb") as f:
+        return f.read(len(CACHEDIR_SIGNATURE)) == CACHEDIR_SIGNATURE
 
 
 def delete_branch(repo: pathlib.Path, branch: str, judged: str) -> None:

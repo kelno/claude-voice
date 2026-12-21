@@ -74,14 +74,27 @@ def _run_ids(listed: str | None) -> list[int]:
         return []
 
 
-def _finished_runs(repo: str, branch: str, limit: int, run: Callable[[list[str]], str | None]) -> list[int]:
-    """The followed branch's latest finished runs of the checks after a push, newest first."""
+def _finished_runs(
+    repo: str,
+    branch: str,
+    limit: int,
+    run: Callable[[list[str]], str | None],
+    workflow: str = "checks",
+    event: str | None = "push",
+) -> list[int]:
+    """The followed branch's latest finished runs of `workflow`, after a push or of `event`'s
+    kind, or of every kind when it is None; newest first."""
+    kind = ["--event", event] if event else []
     return _run_ids(
         run(
-            ["run", "list", "--repo", repo, "--branch", branch, "--event", "push", "--workflow", "checks"]
+            ["run", "list", "--repo", repo, "--branch", branch, *kind, "--workflow", workflow]
             + ["--status", "completed", "--limit", str(limit), "--json", "databaseId"]
         )
     )
+
+
+#: The workflow that runs claude-voice's whole mutation table once a week (batch-only-checks §9).
+WEEKLY = "mutation-weekly"
 
 
 def _download(
@@ -98,7 +111,7 @@ def _download(
         levels = Path(tmp) / name
         saved.parent.mkdir(parents=True, exist_ok=True)
         found = levels.read_text(encoding="utf-8") if got is not None and levels.exists() else "null"
-        saved.write_text(found, encoding="utf-8")
+        saved.write_text(found, encoding="utf-8", newline="")
 
 
 def _read_saved(saved: Path) -> dict[str, Any] | None:
@@ -160,7 +173,10 @@ def kept_mutations(
     """
     folder = (cache or levels_cache()) / repo.replace("/", "__")
     fetched = 0
-    for run_id in _finished_runs(repo, branch, limit, run):  # newest first
+    # claude-voice keeps its whole report with its weekly run; a plugin keeps one with each push.
+    # RULE: the mutation report is read from mains weekly run first
+    weekly = _finished_runs(repo, branch, limit, run, WEEKLY, event=None)
+    for run_id in weekly + _finished_runs(repo, branch, limit, run):  # newest first, weekly first
         # RULE: mutation reports are cached apart from the levels
         saved = folder / f"{run_id}.mutations.json"
         if not saved.exists():
@@ -361,7 +377,7 @@ def _measured(folder: Path | None, kept: list[dict[str, Any]] | None) -> list[di
     """Every measured version, oldest first: the file's history, then main's kept levels,
     each carrying the time budget the file sets."""
     try:
-        recorded = json.loads((folder / FILE).read_text()) if folder else None
+        recorded = json.loads((folder / FILE).read_text(encoding="utf-8")) if folder else None
     except (OSError, ValueError):
         recorded = None
     budget = (recorded or {}).get("test_budget")
@@ -373,7 +389,7 @@ def _measured(folder: Path | None, kept: list[dict[str, Any]] | None) -> list[di
 def exemptions(folder: Path | None) -> dict[str, str]:
     """The reason for each measure the owner agreed to leave outside its limit, by its id."""
     try:
-        entries = tomllib.loads((folder / EXEMPTIONS).read_text()).get("exempt", []) if folder else []
+        entries = tomllib.loads((folder / EXEMPTIONS).read_text(encoding="utf-8")).get("exempt", []) if folder else []
     except (OSError, tomllib.TOMLDecodeError):
         return {}
     out = {}

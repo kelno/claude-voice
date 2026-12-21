@@ -26,7 +26,7 @@ def setup(tmp_path):
     (tmp_path / "src" / "billing").mkdir(parents=True)
     live = tmp_path / "live"
     live.mkdir()
-    (live / "x.json").write_text(
+    (live / f"{PID}.json").write_text(
         json.dumps(
             {
                 "pid": PID,
@@ -35,7 +35,9 @@ def setup(tmp_path):
                 "name": "billing-ab",
                 "status": "busy",
             }
-        )
+        ),
+        encoding="utf-8",
+        newline="",
     )
     return tmp_path
 

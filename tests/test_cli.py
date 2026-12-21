@@ -1,4 +1,12 @@
 import json
+import os
+import re
+import select
+import sys
+import time
+from pathlib import Path
+
+import pytest
 
 from claude_voice import cli, restarts
 from claude_voice.cli import COMMANDS, main
@@ -35,7 +43,62 @@ def test_the_command_lists_its_subcommands_the_forks_passkey_and_texts_included(
         "set",
         "tracker",
         "decisions",
+        "boxes",
+        "phone-hook",
+        "page-secret",
     )
+
+
+def test_every_verb_with_a_parser_is_in_the_command_list(capsys):
+    """A verb missing from COMMANDS is taken for serve's arguments, and serve refuses it."""
+    with pytest.raises(SystemExit):
+        main(["--help"], env={}, serve=Recorder(), login=signed_in)
+    usage = capsys.readouterr().out
+    parsed = set(usage[usage.index("{") + 1 : usage.index("}")].split(","))
+    assert parsed == set(COMMANDS)
+
+
+def test_each_verb_answers_help_with_its_own_usage(capsys):
+    """Every verb the help lists, so one missing from COMMANDS shows as serve's usage."""
+    with pytest.raises(SystemExit):
+        main(["--help"], env={}, serve=Recorder(), login=signed_in)
+    usage = capsys.readouterr().out
+    wrong = []
+    for verb in usage[usage.index("{") + 1 : usage.index("}")].split(","):
+        with pytest.raises(SystemExit) as done:
+            main([verb, "-h"], env={}, serve=Recorder(), login=signed_in)
+        out = capsys.readouterr().out
+        if done.value.code != 0 or not out.startswith(f"usage: claude-voice {verb} "):
+            wrong.append(f"{verb}: {out.splitlines()[0] if out else done.value.code}")
+    assert wrong == []
+
+
+def test_page_secret_reaches_its_own_verb_and_never_serve(tmp_path, capsys):
+    serve = Recorder()
+    code = main(["page-secret", "status"], env={"HOME": str(tmp_path)}, serve=serve, login=signed_in)
+    assert serve.configs == [] and code in (0, 1)
+    assert "page" in capsys.readouterr().out.lower()
+
+
+def test_every_command_a_text_names_exists():
+    """A fix text, docstring or doc that names `claude-voice <verb>` names one the command has."""
+    root = Path(__file__).resolve().parent.parent
+    files = [*sorted((root / "src/claude_voice").rglob("*.py")), *sorted((root / "docs").glob("*.md"))]
+    named = set()
+    for path in [*files, root / "README.md", root / "CHANGELOG.md"]:
+        for verb in re.findall(r"`claude-voice ([a-z][a-z-]*)", path.read_text(encoding="utf-8")):
+            named.add((verb, path.relative_to(root).as_posix()))
+    planned = {"new-plugin"}  # write-a-plugin.md says it will exist, and how to copy the template until then
+    assert sorted(pair for pair in named if pair[0] not in {*COMMANDS, *planned}) == []
+
+
+def test_the_nightly_report_is_one_command(tmp_path, monkeypatch, capsys):
+    from claude_voice import boxes
+
+    monkeypatch.setattr(boxes, "LOG", tmp_path / "boxes.jsonl")
+    assert main(["boxes", "--day", "2026-11-24"]) == 0
+    assert capsys.readouterr().out == "No boxes reached the owner on 2026-11-24.\n"
+    assert main(["boxes", "--day", "yesterday"]) == 2
 
 
 class Systemctl:
@@ -46,7 +109,7 @@ class Systemctl:
 
     def __call__(self, command):
         reason = self.state / restarts.REASON_FILE
-        self.calls.append((command, json.loads(reason.read_text()) if reason.exists() else None))
+        self.calls.append((command, json.loads(reason.read_text(encoding="utf-8")) if reason.exists() else None))
         return self.code
 
 
@@ -67,7 +130,7 @@ def test_a_restart_systemctl_refuses_says_where_to_look(tmp_path, monkeypatch, c
 
 def test_a_restart_that_cannot_note_why_still_restarts(tmp_path, monkeypatch, capsys):
     blocked = tmp_path / "a-file"
-    blocked.write_text("")
+    blocked.write_text("", encoding="utf-8", newline="")
     monkeypatch.setattr(cli, "STATE_DIR", blocked)
     systemctl = Systemctl(tmp_path)
     assert main(["restart"], env=env(tmp_path), systemctl=systemctl) == 0
@@ -84,7 +147,7 @@ def test_a_dry_run_restart_touches_nothing(tmp_path, monkeypatch, capsys):
 
 def org_file(tmp_path, text):
     (tmp_path / "acme" / ".claude").mkdir(parents=True)
-    (tmp_path / "acme" / ".claude" / "org.toml").write_text(text)
+    (tmp_path / "acme" / ".claude" / "org.toml").write_text(text, encoding="utf-8", newline="")
 
 
 ACME = '[programme]\ncode = "acme"\nname = "Acme"\n[roles.manager]\nsessions = ["acme"]\nsend_here = ["facts"]\n'
@@ -105,7 +168,7 @@ def test_org_check_never_reads_the_programme_file_of_the_checkout_the_suite_runs
     checkout = tmp_path / "checkout"
     (checkout / ".git").mkdir(parents=True)
     (checkout / ".claude").mkdir()
-    (checkout / ".claude" / "org.toml").write_text("this is not toml [")
+    (checkout / ".claude" / "org.toml").write_text("this is not toml [", encoding="utf-8", newline="")
     monkeypatch.setattr(roles, "__file__", str(checkout / "src" / "claude_voice" / "roles.py"))
     projects = tmp_path / "projects"
     org_file(projects, ACME)
@@ -246,11 +309,6 @@ def test_a_passkey_link_is_never_made_for_an_address_nobody_set(tmp_path, capsys
 def test_the_typed_answer_is_read_from_a_real_terminal(monkeypatch):
     """A terminal can't seek, so it is opened once to read and once to write. The test uses a
     real pseudo-terminal, not a stand-in, because a stand-in hid exactly this."""
-    import os
-    import sys
-
-    import pytest
-
     if sys.platform == "win32":
         pytest.skip("no pseudo-terminals on Windows")
     import pty
@@ -262,9 +320,6 @@ def test_the_typed_answer_is_read_from_a_real_terminal(monkeypatch):
         assert cli._read_from_terminal("Type accept 3: ").strip() == "accept 3"
         # The terminal echoes the typed line as well, and one read can return the echo alone,
         # with the prompt still to come. So read until the prompt shows, or five seconds pass.
-        import select
-        import time
-
         shown, deadline = "", time.monotonic() + 5
         while "Type accept 3: " not in shown and select.select([main_end], [], [], deadline - time.monotonic())[0]:
             shown += os.read(main_end, 1024).decode()

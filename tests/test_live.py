@@ -71,7 +71,9 @@ def live(tmp_path, root):
                 "status": "idle",
                 "updatedAt": 0,
             }
-        )
+        ),
+        encoding="utf-8",
+        newline="",
     )
     return d
 

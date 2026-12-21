@@ -1,0 +1,5 @@
+[[rule]]
+name = "only a process running a copy of Claude Code counts as claude"
+file = "src/claude_voice/hook_records.py"
+find = '^\s*if held in self\.known:$'
+replace = '        if held is not None:'

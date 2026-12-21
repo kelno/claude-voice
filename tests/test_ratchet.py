@@ -119,12 +119,12 @@ def test_without_cpu_time_the_wall_time_is_only_reported(monkeypatch):
 def test_measured_levels_are_written_for_main_to_keep(tmp_path):
     out = tmp_path / "levels.json"
     ratchet.write_levels(out, measured())
-    assert json.loads(out.read_text()) == BASE
+    assert json.loads(out.read_text(encoding="utf-8")) == BASE
 
 
 def test_mains_kept_levels_are_the_base_when_they_are_there(tmp_path):
     kept = tmp_path / "levels.json"
-    kept.write_text(json.dumps(BASE))
+    kept.write_text(json.dumps(BASE), encoding="utf-8")
     asked = []
     assert ratchet.base_levels(kept, lambda: asked.append(1) or {}) == BASE
     assert asked == []
@@ -132,7 +132,7 @@ def test_mains_kept_levels_are_the_base_when_they_are_there(tmp_path):
 
 def test_when_main_s_levels_are_missing_the_base_is_measured(tmp_path):
     for kept in (None, tmp_path / "missing.json", tmp_path / "broken.json"):
-        (tmp_path / "broken.json").write_text("{not json")
+        (tmp_path / "broken.json").write_text("{not json", encoding="utf-8")
         assert ratchet.base_levels(kept, lambda: BASE) == BASE
 
 
@@ -155,18 +155,18 @@ def test_complexity_is_counted_per_function_and_a_nested_function_counts_on_its_
             return 0
         """
     )
-    (tmp_path / "m.py").write_text(source)
+    (tmp_path / "m.py").write_text(source, encoding="utf-8")
     assert ratchet.complexity(tmp_path) == {"m.py": 4}  # inner: 1 + for + if + and
 
 
 def test_a_cycle_among_the_modules_is_counted_and_a_lazy_import_is_not(tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
-    (pkg / "__init__.py").write_text("")
-    (pkg / "a.py").write_text("from . import b\n")
-    (pkg / "b.py").write_text("from .a import thing\n")
-    (pkg / "c.py").write_text("def later():\n    from . import a\n")
-    (pkg / "d.py").write_text("from . import c\n")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "a.py").write_text("from . import b\n", encoding="utf-8")
+    (pkg / "b.py").write_text("from .a import thing\n", encoding="utf-8")
+    (pkg / "c.py").write_text("def later():\n    from . import a\n", encoding="utf-8")
+    (pkg / "d.py").write_text("from . import c\n", encoding="utf-8")
     assert ratchet.cycles(pkg) == 1
 
 
@@ -176,12 +176,79 @@ def test_a_cycle_among_the_modules_is_counted_and_a_lazy_import_is_not(tmp_path)
 def test_a_module_that_imports_from_a_higher_layer_is_a_breach(tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
-    (pkg / "__init__.py").write_text("")
-    (pkg / "low.py").write_text("from . import high\n")
-    (pkg / "high.py").write_text("from . import low\n")
-    (pkg / "loose.py").write_text("")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "low.py").write_text("from . import high\n", encoding="utf-8")
+    (pkg / "high.py").write_text("from . import low\n", encoding="utf-8")
+    (pkg / "loose.py").write_text("", encoding="utf-8")
     found = ratchet.layer_breaches(pkg, {"low": 0, "high": 1})
     assert set(found) == {"low (layer 0) imports high (layer 1)", "loose has no layer"}
+
+
+def _package_with_a_part(tmp_path, part_source: str):
+    """A package with two top modules and a sub-package `serve` holding one module."""
+    pkg = tmp_path / "pkg"
+    (pkg / "serve").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "serve" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "low.py").write_text("", encoding="utf-8")
+    (pkg / "server.py").write_text("from .serve import part\n", encoding="utf-8")
+    (pkg / "serve" / "part.py").write_text(part_source, encoding="utf-8")
+    return pkg
+
+
+SUB_LAYERS = {"low": 0, "serve": 1, "server": 2}
+
+
+def test_a_module_in_a_sub_package_is_held_to_its_sub_package_s_layer(tmp_path):
+    spellings = [
+        "from .. import server",
+        "from ..server import build",
+        "from pkg import server",
+        "from pkg.server import build",
+        "import pkg.server",
+    ]
+    for text in spellings:
+        pkg = _package_with_a_part(tmp_path / str(spellings.index(text)), text + "\n")
+        found = ratchet.layer_breaches(pkg, SUB_LAYERS)
+        assert found == ["serve.part (layer 1) imports server (layer 2)"], text
+
+
+def test_a_sub_package_module_that_imports_below_it_is_no_breach(tmp_path):
+    pkg = _package_with_a_part(tmp_path, "from .. import low\nfrom ..low import x\nimport pkg.low\n")
+    assert ratchet.layer_breaches(pkg, SUB_LAYERS) == []
+
+
+def test_a_sub_package_module_with_no_layer_is_named(tmp_path):
+    pkg = _package_with_a_part(tmp_path, "")
+    assert ratchet.layer_breaches(pkg, {"low": 0, "server": 2}) == ["serve.part has no layer"]
+
+
+def test_a_cycle_through_a_sub_package_is_counted(tmp_path):
+    pkg = _package_with_a_part(tmp_path, "from .. import server\n")
+    assert ratchet.cycles(pkg) == 1
+
+
+def test_a_tracker_or_workflow_module_that_imports_server_is_a_breach(tmp_path):
+    """The sub-package entries sit low, so none of them lets a module reach up to server."""
+    pkg = tmp_path / "claude_voice"
+    for folder in (pkg, pkg / "tracker", pkg / "workflow", pkg / "workflow" / "core"):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "server.py").write_text("", encoding="utf-8")
+    inner = [name for name in ratchet.LAYERS if "." in name]
+    for name in inner:
+        (pkg / (name.replace(".", "/") + ".py")).write_text("from claude_voice import server\n", encoding="utf-8")
+    found = ratchet.layer_breaches(pkg, ratchet.LAYERS)
+    server = ratchet.LAYERS["server"]
+    assert sorted(found) == sorted(f"{n} (layer {ratchet.LAYERS[n]}) imports server (layer {server})" for n in inner)
+
+
+def test_each_sub_package_entry_sits_below_every_module_that_loads_it():
+    """A new entry may not let a module import higher than today's tree does: each sits
+    below the lowest layer of what loads it from outside its sub-package, the command line."""
+    inner = {name: layer for name, layer in ratchet.LAYERS.items() if "." in name}
+    assert inner and all(layer < ratchet.LAYERS["cli"] for layer in inner.values())
+    assert all(layer < ratchet.LAYERS["server"] for layer in inner.values())
 
 
 def test_the_bridge_keeps_to_its_layers():
@@ -190,8 +257,10 @@ def test_the_bridge_keeps_to_its_layers():
 
 def test_duplicated_code_is_the_share_of_lines_in_blocks_that_appear_twice(tmp_path):
     block = "\n".join(f"x{i} = compute({i})" for i in range(6))
-    (tmp_path / "a.py").write_text(block + "\n\nunique_a = 1\n" + "\n".join(f"y{i} = {i}" for i in range(3)) + "\n")
-    (tmp_path / "b.py").write_text("    " + block.replace("\n", "\n    ") + "\nunique_b = 2\n")
+    (tmp_path / "a.py").write_text(
+        block + "\n\nunique_a = 1\n" + "\n".join(f"y{i} = {i}" for i in range(3)) + "\n", encoding="utf-8"
+    )
+    (tmp_path / "b.py").write_text("    " + block.replace("\n", "\n    ") + "\nunique_b = 2\n", encoding="utf-8")
     assert ratchet.duplication(tmp_path) == round(100 * 12 / 17, 2)  # 12 of 17 non-blank lines
 
 
@@ -286,7 +355,7 @@ def test_a_stopped_ratchet_still_removes_its_copy_of_main(tmp_path):
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     script = tmp_path / "stopped.py"
-    script.write_text(STOPPED_RATCHET)
+    script.write_text(STOPPED_RATCHET, encoding="utf-8")
     where = str(pathlib.Path(ratchet.__file__).parent)
     run = subprocess.Popen([sys.executable, str(script), where, str(scratch)], stdout=subprocess.PIPE, text=True)
     try:
@@ -362,12 +431,107 @@ def test_a_quick_measure_with_no_recorded_figures_runs_no_mutation(monkeypatch):
     assert ran == []
 
 
+def test_a_check_given_merged_figures_runs_no_mutation_and_fails_when_they_are_missing(monkeypatch, tmp_path, capsys):
+    """CI's shards ran the rows and their merge wrote the figures; the ratchet only reads them."""
+    ran = []
+    monkeypatch.setattr(ratchet, "_run", lambda *args, **kwargs: ran.append(args))
+    merged = tmp_path / "mutations.json"
+    merged.write_text(json.dumps({"killed": 4, "total": 4, "rules": []}), encoding="utf-8")
+    assert ratchet.mutation_figures(False, None, merged, "base", merged=True) == {"killed": 4, "total": 4}
+    gone = tmp_path / "none.json"
+    assert ratchet.mutation_figures(False, None, gone, "base", merged=True) == {"killed": 0, "total": 1}
+    assert "mutation: no merged figures from the mutation shards" in capsys.readouterr().err
+    assert ran == []
+    assert ratchet.not_killed({"killed": 0, "total": 1}) == ["mutation: 1 of 1 selected rules not killed"]
+
+
+RUN_WITH_A_SURVIVOR = """KILLED   a guarded rule: 2
+SURVIVED a weak rule: 0
+BY LUCK  a lucky rule: 1
+
+1/3 rules turned off the test that names them
+SURVIVED, so nothing protects them: a weak rule
+KILLED BY ANOTHER TEST, so the evidence is not about them: a lucky rule
+"""
+
+
+def test_a_mutation_run_that_is_not_clean_names_its_weak_rules_in_the_log(monkeypatch, capsys):
+    done = ratchet.subprocess.CompletedProcess([], 1, RUN_WITH_A_SURVIVOR, "")
+    monkeypatch.setattr(ratchet, "_run", lambda *args, **kwargs: done)
+    assert ratchet.mutation_figures(False, None, None) == {"killed": 1, "total": 3}
+    said = capsys.readouterr().err
+    assert "SURVIVED, so nothing protects them: a weak rule" in said
+    assert "KILLED BY ANOTHER TEST, so the evidence is not about them: a lucky rule" in said
+    assert "a guarded rule" not in said
+
+
+def test_a_clean_mutation_run_adds_nothing_to_the_log(monkeypatch, capsys):
+    clean = "KILLED   a guarded rule: 2\n\n1/1 rules turned off the test that names them\n"
+    done = ratchet.subprocess.CompletedProcess([], 0, clean, "")
+    monkeypatch.setattr(ratchet, "_run", lambda *args, **kwargs: done)
+    assert ratchet.mutation_figures(False, None, None) == {"killed": 1, "total": 1}
+    assert capsys.readouterr().err == ""
+
+
+STOPPED_ON_REMOVALS = """REMOVED  deletes the row 'a gone rule'
+REMOVED  deletes the row 'another gone rule'
+Name each on a line of the body: Row removed: <rule> - <reason>
+"""
+
+
+def test_a_mutation_run_stopped_on_unnamed_removed_rows_says_so_and_names_them(monkeypatch, capsys):
+    """#613: the run stops before any rule, so no count of rules may be reported."""
+    done = ratchet.subprocess.CompletedProcess([], 1, STOPPED_ON_REMOVALS, "")
+    monkeypatch.setattr(ratchet, "_run", lambda *args, **kwargs: done)
+    figures = ratchet.mutation_figures(False, None, None, since="abc1234")
+    said = capsys.readouterr().err
+    assert "mutation run stopped: removed rows not named in the body" in said
+    assert "deletes the row 'a gone rule'" in said and "deletes the row 'another gone rule'" in said
+    [found] = ratchet.compare(BASE, measured(mutation=figures), set(), selected=True)
+    assert found == "mutation run stopped: removed rows not named in the body"
+
+
 def test_a_mutation_run_is_left_out_only_when_the_check_was_asked_to_skip_it():
     worse = measured(mutation={"killed": 1, "total": 20})
     assert ratchet.compare(measured(mutation=None), worse, set(), skip_mutation=True) == []
     assert ratchet.compare(BASE, measured(mutation=None), set(), skip_mutation=True) == []
     assert ratchet.compare(BASE, worse, set(), skip_mutation=True) != []
     assert ratchet.compare(BASE, measured(mutation=None), set()) != []
+
+
+def test_a_selected_mutation_run_fails_on_any_rule_not_killed_and_compares_no_total():
+    """batch-only-checks v1.3: CI mutates only the rules a change reaches, so its total is a subset."""
+    subset = measured(mutation={"killed": 3, "total": 3})
+    assert ratchet.compare(BASE, subset, set(), selected=True) == []
+    assert (
+        ratchet.compare(measured(mutation=None), measured(mutation={"killed": 0, "total": 0}), set(), selected=True)
+        == []
+    )
+    [survivor] = ratchet.compare(BASE, measured(mutation={"killed": 2, "total": 3}), set(), selected=True)
+    assert "1 of 3 selected rules" in survivor
+    [missing] = ratchet.compare(BASE, measured(mutation=None), set(), selected=True)
+    assert "mutation" in missing
+    # a full check still compares with the base's figure, and wants one
+    assert ratchet.compare(measured(mutation=None), subset, set(), selected=True) == []
+    assert ratchet.compare(measured(mutation=None), subset, set()) != []
+
+
+def test_a_selected_run_still_fails_a_measure_missing_on_either_side():
+    for base, now in ((BASE, measured(coverage=None)), (measured(coverage=None), BASE)):
+        [found] = ratchet.compare(base, now, set(), selected=True)
+        assert "coverage" in found and "no figure" in found
+
+
+def test_a_selected_run_asks_the_mutation_run_for_the_rules_changed_since_the_base():
+    assert ratchet.mutation_command(None, since="abc1234") == [
+        "uv",
+        "run",
+        "python",
+        "scripts/mutate.py",
+        "--files-changed-since",
+        "abc1234",
+    ]
+    assert "--files-changed-since" not in ratchet.mutation_command(None)
 
 
 @pytest.mark.parametrize(
@@ -490,7 +654,7 @@ def test_the_base_may_be_a_commit_no_branch_points_at(monkeypatch, tmp_path):
     git's newer protocol fetches such a commit by its id; the older one refuses it, so the test
     sets the older one, as an old git or a person's own settings would."""
     settings = tmp_path / "gitconfig"
-    settings.write_text("[protocol]\n\tversion = 0\n")
+    settings.write_text("[protocol]\n\tversion = 0\n", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(settings))
     here = tmp_path / "clone"
     here.mkdir()
@@ -503,3 +667,157 @@ def test_the_base_may_be_a_commit_no_branch_points_at(monkeypatch, tmp_path):
     copy = tmp_path / "copy"
     ratchet.copy_of(behind, copy)
     assert _git(copy, "rev-parse", "HEAD") == behind
+
+
+def red_check(monkeypatch, tmp_path, *extra):
+    """A check whose suite is red and whose lint finds one error; returns the commands it ran."""
+    base = {
+        "coverage": 90.0,
+        "mutation": {"killed": 10, "total": 10},
+        "tests": 100,
+        "lint_errors": 0,
+        "type_errors": 0,
+        "cycles": 0,
+        "layer_violations": 0,
+        "duplication": 0.0,
+        "complexity": {},
+        "test_seconds": 60.0,
+        "test_budget": None,
+    }
+    kept = tmp_path / "levels.json"
+    kept.write_text(json.dumps(base), encoding="utf-8")
+    ran = []
+
+    def run(*args, **kwargs):
+        ran.append(args)
+        if "pytest" in args:
+            return ratchet.subprocess.CompletedProcess(args, 1, "FAILED tests/test_x.py::test_flaky\n1 failed", "")
+        if "ruff" in args:
+            return ratchet.subprocess.CompletedProcess(args, 1, json.dumps([{"code": "F401"}]), "")
+        return ratchet.subprocess.CompletedProcess(args, 0, "Success: no issues found", "")
+
+    monkeypatch.setattr(ratchet, "_run", run)
+    monkeypatch.setattr(ratchet, "sweep", lambda: None)
+    monkeypatch.setattr(ratchet, "stop_cleanly", lambda: None)
+    monkeypatch.setattr(ratchet, "cycles", lambda _: 0)
+    monkeypatch.setattr(ratchet, "layer_breaches", lambda *_: [])
+    monkeypatch.setattr(ratchet, "duplication", lambda _: 0.0)
+    monkeypatch.setattr(ratchet, "complexity", lambda _: {})
+    monkeypatch.setattr(sys, "argv", ["ratchet.py", "check", "--base", "main", "--levels", str(kept), *extra])
+    assert ratchet.main() == 1
+    return ran
+
+
+def test_a_red_suite_is_listed_with_every_other_check_that_fails(monkeypatch, tmp_path, capsys):
+    """One flaky test must not hide a lint error behind it: the check goes on and lists both."""
+    ran = red_check(monkeypatch, tmp_path)
+    said = capsys.readouterr().err
+    assert "test_flaky" in said and "lint_errors" in said, said
+    assert not any("mutate.py" in " ".join(a) for a in ran)  # a red suite would let every mutant look killed
+
+
+def test_a_red_suite_never_writes_new_levels(monkeypatch, tmp_path):
+    out = tmp_path / "new-levels.json"
+    red_check(monkeypatch, tmp_path, "--out", str(out))
+    assert not out.exists()
+
+
+def test_the_copy_of_the_base_carries_its_history(monkeypatch, tmp_path):
+    """Main's own tests prove some things from git history, and fail in a shallow copy (#632)."""
+    here = tmp_path / "clone"
+    here.mkdir()
+    _git(here, "init", "-q", "-b", "main")
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    for message in ("first", "base"):
+        _git(here, *who, "commit", "-q", "--allow-empty", "-m", message)
+    monkeypatch.setattr(ratchet, "ROOT", here)
+    copy = tmp_path / "copy"
+    ratchet.copy_of("main", copy)
+    assert _git(copy, "rev-parse", "--is-shallow-repository") == "false"
+    assert _git(copy, "rev-parse", "HEAD~1") == _git(here, "rev-parse", "main~1")
+
+
+def test_a_fast_measure_gives_only_what_the_code_shows(monkeypatch, capsys):
+    """measure --fast used to drop the flag and run the suite and every mutation, in silence."""
+    ran = []
+    monkeypatch.setattr(ratchet, "_run", lambda *args, **kwargs: ran.append(args))
+    monkeypatch.setattr(ratchet, "stop_cleanly", lambda: None)
+    monkeypatch.setattr(ratchet, "static_measures", lambda source: {"cycles": 0, "source": str(source)})
+    monkeypatch.setattr(sys, "argv", ["ratchet.py", "measure", "--fast"])
+    assert ratchet.main() == 0
+    assert ran == []  # no suite, no lint, no types, no mutation run
+    assert json.loads(capsys.readouterr().out) == {"cycles": 0, "source": str(ratchet.SOURCE)}
+
+
+def drive(monkeypatch, *argv):
+    """Run the ratchet's command line with its cleanup and sweep stubbed out."""
+    monkeypatch.setattr(ratchet, "stop_cleanly", lambda: None)
+    monkeypatch.setattr(ratchet, "sweep", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["ratchet.py", *argv])
+    return ratchet.main()
+
+
+def test_a_full_measure_writes_and_prints_its_levels(monkeypatch, tmp_path, capsys):
+    calls = []
+    monkeypatch.setattr(ratchet, "measure", lambda *args: calls.append(args) or {"tests": 1})
+    out = tmp_path / "levels.json"
+    assert drive(monkeypatch, "measure", "--skip-mutation", "--out", str(out)) == 0
+    assert calls == [(True,)]
+    assert json.loads(capsys.readouterr().out) == {"tests": 1}
+    assert out.exists()
+
+
+def test_a_fast_check_says_what_its_comparison_found(monkeypatch, capsys):
+    monkeypatch.setattr(ratchet, "fast", lambda base: [f"worse than {base}"])
+    assert drive(monkeypatch, "check", "--base", "main", "--fast") == 1
+    assert capsys.readouterr().err == "worse than main\n"
+    monkeypatch.setattr(ratchet, "fast", lambda base: [])
+    assert drive(monkeypatch, "check", "--base", "main", "--fast") == 0
+    assert capsys.readouterr().out == "The ratchet holds: nothing got worse than the base.\n"
+
+
+def test_a_selected_mutation_run_cannot_also_skip_the_mutation_run(monkeypatch):
+    with pytest.raises(SystemExit) as refused:
+        drive(monkeypatch, "check", "--base", "main", "--mutation", "selected", "--skip-mutation")
+    assert refused.value.code == 2
+
+
+def test_an_unmeasurable_base_gives_its_own_exit_code_and_measures_nothing_now(monkeypatch, capsys):
+    def red(levels, load):
+        raise ratchet.BaseUnmeasured("main", "1 failed")
+
+    monkeypatch.setattr(ratchet, "base_levels", red)
+    monkeypatch.setattr(ratchet, "measure", lambda *args: pytest.fail("measured the change"))
+    assert drive(monkeypatch, "check", "--base", "main") == ratchet.BASE_UNMEASURED
+    assert str(ratchet.BaseUnmeasured("main", "1 failed")) in capsys.readouterr().err
+
+
+def test_a_green_check_passes_each_setting_on_writes_levels_and_prints_notes(monkeypatch, tmp_path, capsys):
+    seen = {}
+    monkeypatch.setattr(ratchet, "measure_at", lambda ref, skip: seen.setdefault("base", (ref, skip)) and {"b": 1})
+    monkeypatch.setattr(ratchet, "base_levels", lambda levels, load: seen.setdefault("levels", levels) or load())
+    monkeypatch.setattr(ratchet, "commit_of", lambda ref: f"sha of {ref}")
+    monkeypatch.setattr(ratchet, "measure", lambda *args: seen.setdefault("now", args) and {"n": 1})
+    monkeypatch.setattr(ratchet, "notes", lambda now: [f"note on {sorted(now)}"])
+    monkeypatch.setattr(ratchet, "compare", lambda *args: seen.setdefault("compare", args) and [])
+    monkeypatch.setenv("RATCHET_EXCEPTIONS", "")
+    out, report = tmp_path / "levels.json", tmp_path / "mutations.md"
+    argv = ("check", "--base", "main", "--mutation", "selected", "--out", str(out), "--mutations", str(report))
+    assert drive(monkeypatch, *argv) == 0
+    assert seen["levels"] is None and seen["base"] == ("main", True)
+    assert seen["now"] == (False, {"b": 1}, report, "sha of main", [], False)
+    assert seen["compare"] == ({"b": 1}, {"n": 1}, ratchet.exceptions(""), False, True)
+    assert json.loads(out.read_text(encoding="utf-8")) == {"n": 1}
+    assert capsys.readouterr().out == "note on ['n']\nThe ratchet holds: nothing got worse than the base.\n"
+
+
+def test_a_fast_measure_never_writes_levels(monkeypatch, tmp_path):
+    """Levels from part of the measures would later read as a full record."""
+    out = tmp_path / "levels.json"
+    monkeypatch.setattr(ratchet, "_run", lambda *args, **kwargs: pytest.fail("ran " + " ".join(args)))
+    monkeypatch.setattr(ratchet, "stop_cleanly", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["ratchet.py", "measure", "--fast", "--out", str(out)])
+    with pytest.raises(SystemExit) as refused:
+        ratchet.main()
+    assert refused.value.code == 2
+    assert not out.exists()

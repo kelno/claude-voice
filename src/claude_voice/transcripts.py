@@ -35,11 +35,13 @@ from claude_agent_sdk import (
     ToolResultBlock,
     ToolUseBlock,
     get_session_messages,
-    project_key_for_directory,
+    project_key_for_directory,  # noqa: F401  # other modules take it from here
 )
 
 from . import held_folder, lineage, procs, window_settings
 from .claude_binary import claude_cli
+from .config import READ_BY_VOICE
+from .transcript_files import PROJECTS_DIR, transcript_path
 
 MESSAGING_TOOLS = frozenset({"ListAgents", "SendMessage", "ToolSearch"})
 # Claude Code accepts any model name at start and only refuses it at the first message, with
@@ -157,9 +159,6 @@ def clip(text: str, max_chars: int) -> str:
     return cut.rstrip() + "…"
 
 
-PROJECTS_DIR = Path("~/.claude/projects").expanduser()
-
-
 TOOL_USE_TAIL = 1_048_576  # a call being made is near the end of its session's transcript
 
 
@@ -187,7 +186,7 @@ def transcripts_recording(
     found: list[tuple[str, Path]] = []
     for d in sessions:
         sid, cwd = str(d.get("sessionId")), str(d.get("cwd"))
-        path = projects_dir / project_key_for_directory(cwd) / f"{sid}.jsonl"
+        path = transcript_path(projects_dir, cwd, sid)
         if (sid, path) in found:
             continue
         try:
@@ -250,8 +249,6 @@ def compacted_since(path: Path, offset: int | None) -> tuple[int, bool]:
     except OSError:
         return offset or 0, False
     return size, b'"compact_boundary"' in added
-
-
 def continued_in(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> str | None:
     """The session a conversation was continued in, if that is the last thing it did.
 
@@ -259,7 +256,7 @@ def continued_in(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -
     process stays alive. The old transcript then ends with a continued-in line,
     and nothing sent to the old process reaches the conversation any more.
     """
-    path = projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
+    path = transcript_path(projects_dir, cwd, session_id)
     try:
         with path.open("rb") as f:
             f.seek(0, 2)
@@ -282,6 +279,18 @@ def continued_in(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -
 # What Claude Code's registry says a session waits for when it is a permission box.
 PERMISSION_WAITS = frozenset({"permission prompt", "sandbox request", "worker request"})
 Asked = tuple[str, dict[str, Any]] | None  # an open question's tool call id and its input
+TAIL_BYTES = 262144  # what is read of a transcript to see what its session does now
+
+
+def _tail(path: Path) -> list[str] | None:
+    """The lines of a transcript's last TAIL_BYTES, or None when it cannot be read."""
+    try:
+        with path.open("rb") as f:
+            f.seek(0, 2)
+            f.seek(max(f.tell() - TAIL_BYTES, 0))
+            return f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None
 
 
 def open_question(
@@ -298,13 +307,8 @@ def open_question(
     # RULE: a session waiting on a permission prompt has no open question
     if waiting_for in PERMISSION_WAITS:
         return None
-    path = projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
-    try:
-        with path.open("rb") as f:
-            f.seek(0, 2)
-            f.seek(max(f.tell() - 262144, 0))
-            tail = f.read().decode(errors="replace").splitlines()
-    except OSError:
+    tail = _tail(transcript_path(projects_dir, cwd, session_id))
+    if tail is None:
         return None
     asked: Asked = None
     for line in tail:
@@ -356,13 +360,8 @@ def _first_question(asked: dict[str, Any]) -> dict[str, Any]:
 def pending_tool(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> str | None:
     """The tool a session asked to use and has had no result for yet, if any: when the session
     waits, that is a permission prompt for it (an AskUserQuestion is a question instead)."""
-    path = projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
-    try:
-        with path.open("rb") as f:
-            f.seek(0, 2)
-            f.seek(max(f.tell() - 262144, 0))
-            tail = f.read().decode(errors="replace").splitlines()
-    except OSError:
+    tail = _tail(transcript_path(projects_dir, cwd, session_id))
+    if tail is None:
         return None
     asked: dict[str, str] = {}
     for line in tail:
@@ -408,13 +407,8 @@ def doing_line(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> 
     question = open_question(session_id, cwd, projects_dir)
     if question:
         return clip("waiting on a choice: " + question["text"], 160)
-    path = projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
-    try:
-        with path.open("rb") as f:
-            f.seek(0, 2)
-            f.seek(max(f.tell() - 262144, 0))
-            tail = f.read().decode(errors="replace").splitlines()
-    except OSError:
+    tail = _tail(transcript_path(projects_dir, cwd, session_id))
+    if tail is None:
         return ""
     for line in reversed(tail):
         try:
@@ -431,11 +425,6 @@ def doing_line(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> 
         if texts:
             return first_sentence(texts[-1])
     return ""
-
-
-def transcript_path(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> Path:
-    """Where Claude Code keeps the transcript of session `session_id`, started in folder `cwd`."""
-    return projects_dir / project_key_for_directory(cwd) / f"{session_id}.jsonl"
 
 
 def transcript_end(path: Path) -> int:
@@ -493,7 +482,7 @@ def read_raw_transcript(session_id: str, cwd: str, projects_dir: Path = PROJECTS
     voice's questions, so they are kept here. Other meta entries and helper
     agents' lines are left out.
     """
-    path = transcript_path(session_id, cwd, projects_dir)
+    path = transcript_path(projects_dir, cwd, session_id)
     try:
         size = path.stat().st_size
     except OSError:
@@ -726,6 +715,19 @@ HELPERS_IN: Path | None = None
 HELPER_PREFIX = "claude-voice-msg-"
 
 
+def is_courier_name(name: str) -> bool:
+    """Whether a folder or session name is a message helper's; the only place the prefix is read."""
+    return name.startswith(HELPER_PREFIX)
+
+
+def is_courier(session: Mapping[str, Any]) -> bool:
+    """Whether a running session is one of the bridge's message helpers.
+
+    A helper is known by its working folder; its name is whatever the owner chose, or the prefix.
+    """
+    return is_courier_name(Path(str(session.get("cwd"))).name) or is_courier_name(str(session.get("name", "")))
+
+
 class HelperFolder(held_folder.HeldFolder):
     """A folder for one helper session to work in, locked while it is in use.
 
@@ -743,6 +745,17 @@ class HelperFolder(held_folder.HeldFolder):
 def sweep_helper_folders(temp: Path | None = None) -> list[str]:
     """Remove the helper folders a killed bridge left behind, and name each one removed."""
     return held_folder.sweep(Path(temp or HELPERS_IN or tempfile.gettempdir()), HELPER_PREFIX)
+
+
+async def _close_helper(owner: Courier | SideReader) -> None:
+    """Let go of a helper's client, closing it if it will, then remove its folder."""
+    client, owner._client = owner._client, None
+    if client is not None:
+        with contextlib.suppress(Exception):
+            await client.__aexit__(None, None, None)
+    if owner._cwd is not None:
+        owner._cwd.cleanup()
+        owner._cwd = None
 
 
 class Courier:
@@ -867,13 +880,7 @@ class Courier:
             reader.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await reader
-        client, self._client = self._client, None
-        if client is not None:
-            with contextlib.suppress(Exception):
-                await client.__aexit__(None, None, None)
-        if self._cwd is not None:
-            self._cwd.cleanup()
-            self._cwd = None
+        await _close_helper(self)
 
     async def _turn(self) -> AsyncIterator[Any]:
         """What the helper says in the turn just asked of it, up to and with its end."""
@@ -1038,13 +1045,7 @@ class SideReader:
         self._client, self._asked = client, 0
 
     async def close(self) -> None:
-        client, self._client = self._client, None
-        if client is not None:
-            with contextlib.suppress(Exception):
-                await client.__aexit__(None, None, None)
-        if self._cwd is not None:
-            self._cwd.cleanup()
-            self._cwd = None
+        await _close_helper(self)
 
     async def warm(self) -> None:
         async with self._lock:
@@ -1148,7 +1149,7 @@ def background_command(
     chrome: bool = False,
 ) -> list[str]:
     """The command that starts a named session, on a model and effort if given, with extra
-    settings (such as a hook), Remote Control and a first message if given. In the
+    settings (such as a hook), a permission mode, Remote Control and a first message if given. In the
     background, or inside `terminal`, the command that opens a terminal window; there it
     runs through `shell` as a login shell, so it gets the owner's PATH and settings. With
     `resume`, it continues that conversation, in its permission mode and with its folders.
@@ -1176,6 +1177,7 @@ def background_command(
         *(["--resume", resume] if resume else []),
         *(["--fork-session"] if resume and fork_session else []),
         *(["--chrome"] if chrome else []),
+        # RULE: a role set to dont ask is started with that mode
         *(["--permission-mode", permission_mode] if permission_mode else []),
         *(arg for d in add_dirs for arg in ("--add-dir", d)),
         "--settings",
@@ -1205,8 +1207,7 @@ async def start_background(
     It runs under the owner's own Claude Code and settings, and appears in the running
     sessions like any other session. Returns what Claude Code printed in the background.
     """
-
-    cli = claude_cli()
+    cli = procs.claude_or_fail()
     shell = login_shell() if terminal else None
     command = background_command(
         cli,
@@ -1293,7 +1294,7 @@ def trust_folder(folder: Path, config: Path = CLAUDE_CONFIG) -> None:
     # Keyed as Claude Code keys it: with forward slashes on Windows too.
     body.setdefault("projects", {}).setdefault(folder.as_posix(), {})["hasTrustDialogAccepted"] = True
     spare = path.with_name(path.name + ".claude-voice.tmp")
-    spare.write_text(json.dumps(body, indent=2), encoding="utf-8")
+    spare.write_text(json.dumps(body, indent=2), encoding="utf-8", newline="")
     os.chmod(spare, path.stat().st_mode & 0o777)
     os.replace(spare, path)  # in one step, so Claude Code never reads half a file
     log.info("trusted the new folder %s for Claude Code", folder)
@@ -1309,8 +1310,7 @@ def stop_window(pid: int) -> None:
 
 async def stop_background(session_id: str) -> None:
     """Stop a background session, as `claude stop <id>` does from a terminal."""
-
-    cli = claude_cli()
+    cli = procs.claude_or_fail()
     # `claude stop` takes the background job's short id, which `claude agents` maps to the session.
     listing = await asyncio.create_subprocess_exec(
         cli, "agents", "--json", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE
@@ -1368,10 +1368,6 @@ def shared_courier() -> Courier:
 def configure_courier(name: str) -> None:
     """Set the sender name receiving sessions see, before the first message is carried."""
     _courier.name = name
-
-
-# Said under every message, so the session words its answer for the person listening.
-READ_BY_VOICE = "Your reply is read by the voice."
 
 
 async def deliver(name: str, text: str) -> dict[str, Any]:

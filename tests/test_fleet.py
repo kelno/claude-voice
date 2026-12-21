@@ -1,19 +1,17 @@
 """fleet_recap: every session in one call, each with one line on what it is doing."""
 
 import json
-import os
 
 import pytest
 from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
+from live_files import live_session, session_file, session_pid
 from mcp.client import Client
 
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
 from claude_voice.transcripts import doing_line
-
-PID = os.getpid()
 
 
 @pytest.fixture
@@ -25,28 +23,23 @@ def world(tmp_path):
 
 
 def running(
-    world, name, project, sid, status="busy", kind="interactive", pid=PID, entrypoint="cli", waiting_for="input needed"
+    world, name, project, sid, status="busy", kind="interactive", pid=None, entrypoint="cli", waiting_for="input needed"
 ):
-    (world / "live" / f"{name}.json").write_text(
-        json.dumps(
-            {
-                "pid": pid,
-                "sessionId": sid,
-                "cwd": str(world / "home" / project),
-                "name": name,
-                "status": status,
-                "kind": kind,
-                "entrypoint": entrypoint,
-                "waitingFor": waiting_for if status == "waiting" else None,
-            }
-        )
-    )
+    live = world / "live"
+    record = {
+        "pid": session_pid(live, name) if pid is None else pid,
+        "sessionId": sid,
+        "cwd": str(world / "home" / project),
+        "name": name,
+    }
+    waiting = waiting_for if status == "waiting" else None
+    live_session(live, {**record, "status": status, "kind": kind, "entrypoint": entrypoint, "waitingFor": waiting})
 
 
 def transcript(world, project, sid, entries):
     path = world / "projects" / project_key_for_directory(world / "home" / project) / f"{sid}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8", newline="")
 
 
 def says(text):
@@ -100,7 +93,7 @@ async def test_fleet_recap_names_a_desktop_app_session_desktop(world):
 
 async def test_one_call_covers_every_running_session(world):
     running(world, "billing-1", "billing", "s1", status="busy")
-    running(world, "export-1", "export", "s2", status="waiting", pid=PID)
+    running(world, "export-1", "export", "s2", status="waiting")
     transcript(world, "billing", "s1", [says("Fixing the export totals. More detail.")])
     transcript(world, "export", "s2", [asks("Merge it now?", "Yes", "No")])
     m = SessionManager(Store(world / "b.db"), project_root=world / "home", client_factory=FakeClaude())
@@ -133,10 +126,10 @@ def test_a_date_or_number_with_a_full_stop_does_not_end_the_sentence(world):
 async def test_a_session_on_remote_control_carries_the_link_that_opens_it_in_the_claude_app(world):
     running(world, "billing-ab", "billing", "s1", status="idle")
     running(world, "export-cd", "export", "s2", status="idle")
-    path = world / "live" / "billing-ab.json"
-    entry = json.loads(path.read_text())
+    path = session_file(world / "live", "billing-ab")
+    entry = json.loads(path.read_text(encoding="utf-8"))
     entry["bridgeSessionId"] = "session_01AbCdEf"
-    path.write_text(json.dumps(entry))
+    path.write_text(json.dumps(entry), encoding="utf-8", newline="")
     m = SessionManager(Store(world / "b.db"), project_root=world / "home", client_factory=FakeClaude())
     server = build_server(m, conversations=lambda **k: [], live_dir=world / "live", projects_dir=world / "projects")
     async with Client(server) as c:

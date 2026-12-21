@@ -7,6 +7,7 @@ import time
 import psutil
 import pytest
 from fakes import FakeClaude
+from live_files import live_session, session_pid
 from mcp.client import Client
 
 from claude_voice.server import build_server
@@ -913,6 +914,14 @@ def test_the_background_start_passes_model_and_effort_to_claude_code():
     ]
 
 
+def test_a_role_set_to_dont_ask_is_started_with_that_mode():
+    from claude_voice.transcripts import background_command
+
+    command = background_command("claude", "x", permission_mode="dontAsk")
+    assert command[command.index("--permission-mode") + 1] == "dontAsk"
+    assert "--permission-mode" not in background_command("claude", "x")
+
+
 async def test_starting_the_same_session_twice_gives_back_the_one_already_running(tmp_path, world):
     """A retry after an answer lost on the way must not open a second window."""
     starter = Starter(world[1])
@@ -944,9 +953,8 @@ async def test_a_window_the_bridge_opened_can_be_stopped_by_the_bridge(tmp_path,
     root, live = world
 
     async def in_a_window(cwd, name, **how):
-        (live / f"{name}.json").write_text(
-            json.dumps({"pid": PID, "sessionId": f"sid-{name}", "cwd": cwd, "name": name, "kind": "interactive"})
-        )
+        record = {"pid": session_pid(live, name), "sessionId": f"sid-{name}", "cwd": cwd, "name": name}
+        live_session(live, {**record, "kind": "interactive"})
 
     windows, stopper = Windows(live), Stopper(live)
     m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
@@ -963,7 +971,7 @@ async def test_a_window_the_bridge_opened_can_be_stopped_by_the_bridge(tmp_path,
     async with Client(server) as c:
         await c.call_tool("start_active_session", {"folder": "billing", "name": "inv"})
         out = (await c.call_tool("stop_active_session", {"name": "inv"})).structured_content
-    assert out["status"] == "stopped" and windows.closed == [PID] and stopper.calls == []
+    assert out["status"] == "stopped" and windows.closed == [session_pid(live, "inv")] and stopper.calls == []
 
 
 async def test_a_new_folder_is_made_only_when_asked(tmp_path, world):
@@ -989,21 +997,25 @@ async def test_a_new_folder_must_be_a_simple_name_under_the_root(tmp_path, world
 
 async def test_an_existing_folder_is_used_as_it_is_and_nothing_is_made(tmp_path, world):
     root, live = world
-    (root / "billing" / "keep.txt").write_text("mine")
+    (root / "billing" / "keep.txt").write_text("mine", encoding="utf-8", newline="")
     async with Client(bridge(tmp_path, world, Starter(live))) as c:
         out = (
             await c.call_tool("start_active_session", {"folder": "billing", "name": "b", "create_folder": True})
         ).structured_content
-    assert out["folder_created"] is False and (root / "billing" / "keep.txt").read_text() == "mine"
+    assert out["folder_created"] is False and (root / "billing" / "keep.txt").read_text(encoding="utf-8") == "mine"
 
 
 def test_trusting_a_folder_marks_only_that_folder_and_keeps_every_other_setting(tmp_path):
     from claude_voice import transcripts
 
     config = tmp_path / ".claude.json"
-    config.write_text(json.dumps({"theme": "dark", "projects": {"/old": {"hasTrustDialogAccepted": False, "x": 1}}}))
+    config.write_text(
+        json.dumps({"theme": "dark", "projects": {"/old": {"hasTrustDialogAccepted": False, "x": 1}}}),
+        encoding="utf-8",
+        newline="",
+    )
     transcripts.trust_folder(tmp_path / "new", config)
-    after = json.loads(config.read_text())
+    after = json.loads(config.read_text(encoding="utf-8"))
     assert after["theme"] == "dark" and after["projects"]["/old"] == {"hasTrustDialogAccepted": False, "x": 1}
     assert after["projects"][(tmp_path / "new").as_posix()]["hasTrustDialogAccepted"] is True
 
@@ -1087,11 +1099,8 @@ async def test_a_session_that_started_without_its_claude_ai_connectors_is_restar
 async def test_a_name_already_taken_elsewhere_gets_a_suffix_rather_than_a_clash(tmp_path, world):
     root, live = world
     (root / "other").mkdir()
-    (live / "busy.json").write_text(
-        json.dumps(
-            {"pid": PID, "sessionId": "sid-old", "cwd": str(root / "other"), "name": "invoices", "status": "idle"}
-        )
-    )
+    record = {"pid": session_pid(live, "busy"), "sessionId": "sid-old", "cwd": str(root / "other")}
+    live_session(live, {**record, "name": "invoices", "status": "idle"})
     starter = Starter(live)
     asked = {"folder": "billing", "name": "invoices", "owner_chose": True}
     async with Client(bridge(tmp_path, world, starter)) as c:

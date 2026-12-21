@@ -1,0 +1,5 @@
+[[rule]]
+name = "the guard package path is written in full and holds no link"
+file = "src/claude_voice/hook_entry.py"
+find = '^        if Path\(os\.path\.realpath\(part\)\) != part:$'
+replace = '        if False:'

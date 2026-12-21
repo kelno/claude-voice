@@ -1,12 +1,11 @@
 """cv: the sessions file read from a terminal, the same locally and over SSH."""
 
-import json
-import os
 import subprocess
 import tomllib
 from pathlib import Path
 
 import pytest
+from live_files import live_session, session_pid
 
 from claude_voice import cv, roster
 
@@ -29,9 +28,10 @@ def keep(home, *rows):
 
 
 def running(home, conversation, status="idle", tmux=None):
-    """A running session's record, as Claude Code writes it; this test's own process keeps it alive."""
-    record = {"pid": os.getpid(), "sessionId": conversation, "status": status, "tmux": tmux, "kind": "interactive"}
-    (home / ".claude" / "sessions" / f"{conversation}.json").write_text(json.dumps(record))
+    """A running session's record, as Claude Code writes it, kept alive by a process of its own."""
+    live = home / ".claude" / "sessions"
+    record = {"pid": session_pid(live, conversation), "sessionId": conversation, "status": status, "tmux": tmux}
+    live_session(live, {**record, "kind": "interactive"})
 
 
 class Tmux:
@@ -52,7 +52,7 @@ def cv_main(home, *args, tmux=None):
 
 
 def test_cv_is_installed_as_a_command_of_its_own():
-    scripts = tomllib.loads(PYPROJECT.read_text())["project"]["scripts"]
+    scripts = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["scripts"]
     assert scripts["cv"] == "claude_voice.cv:entry"
 
 
@@ -93,7 +93,7 @@ def test_cv_ls_with_no_sessions_file_says_the_bridge_writes_it(home, capsys):
 def test_cv_ls_with_an_unreadable_file_says_to_remove_it(home, capsys):
     path = home / ".local" / "state" / "claude-voice" / "sessions.toml"
     path.parent.mkdir(parents=True)
-    path.write_text("not = [toml")
+    path.write_text("not = [toml", encoding="utf-8", newline="")
     assert cv_main(home, "ls") == 1
     assert "remove it" in capsys.readouterr().err
 

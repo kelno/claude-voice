@@ -2,8 +2,9 @@ name: checks
 
 # pull_request covers every pull request; push:main covers a direct push to main.
 # A commit cannot be both, so the pair never runs the same commit twice.
-# A pull request runs Windows, Python 3.13 and the template only when its paths call for
-# them (scripts/ci_scope.py). Main and the nightly run always run every job, and catch the rest.
+# The owner's own pull request runs the quick checks only, and leaves Windows, the clean install,
+# Python 3.13, the template and quality to the batch it goes into (scripts/ci_scope.py, kind
+# member). A batch, a fork's pull request, dependabot, main and the nightly run run every job.
 on:
   pull_request:
   push:
@@ -28,27 +29,28 @@ permissions:
   contents: read
 
 jobs:
-  # Which of the slower jobs this run needs: all of them, except on a pull request whose
-  # paths none of them is there to catch.
+  # Which kind of run this is: a member (the owner's own pull request from this repository,
+  # not a batch) or full. It reads who wrote the pull request and where its branch is, never
+  # who pushed last. Every slower job is told whether it runs.
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      kind: ${{ steps.scope.outputs.kind }}
       windows: ${{ steps.scope.outputs.windows }}
       python313: ${{ steps.scope.outputs.python313 }}
       template: ${{ steps.scope.outputs.template }}
       quality: ${{ steps.scope.outputs.quality }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0       # the pull request's changed paths are read from its base
       - id: scope
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          OWNER: ${{ github.repository_owner }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
           HEAD_REF: ${{ github.head_ref }}
-          ACTOR: ${{ github.actor }}
         run: python3 scripts/ci_scope.py scope
 
   # Conventional Commits, over the commits this pull request adds.
@@ -91,7 +93,7 @@ jobs:
             # to have been written without care.
             echo "range=${{ github.sha }}" >> "$GITHUB_OUTPUT"
           fi
-      - uses: crate-ci/committed@faeed42f2e10c244533a01525f13c4d8b6ce383f # v1.1.11
+      - uses: crate-ci/committed@02af07ed1d11ad69a96ab75f08c9831a4e2c00da # v1.1.12
         with:
           args: --no-merge-commit
           commits: ${{ steps.range.outputs.range }}
@@ -116,43 +118,128 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           version: "0.12.13"
           python-version: "3.12"
       - run: uv sync --locked --all-extras
       - name: Types
-        run: uv run mypy src
+        run: uv run mypy src scripts
       - name: The suite
         run: uv run pytest -q -p no:cacheprovider --strict-markers
 
   # The README's five-minute start, run on an empty Ubuntu as a stranger would.
+  # A member leaves it to its batch. When the scope failed, its outputs are empty, and it runs.
   clean-install:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.kind != 'member' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/clean_install.py
 
-  quality:
-    # The ratchet compares with a base, and a nightly run has none, so it never runs at night.
-    # An ordinary pull request leaves it out: the mutation run and the ratchet run once, on the
-    # batch of approved pull requests (an integration/ branch) that main takes them in. A push
-    # to main and dependabot's own pull request still run it. When the scope job failed, its
-    # outputs are empty, and quality runs.
+  # The mutation run, split (mutation-shards-v1). This job selects the rules the change reaches
+  # once, judges removed rows, and deals the rows to six shards in a plan every shard reads.
+  # It runs when quality runs. Quality judges it and the shards, so the gate doesn't list them.
+  mutation-plan:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.quality != 'false' }}
     runs-on: ubuntu-latest
-    # No time limit, on purpose: this job holds the mutation run, which grows with every rule,
-    # and a run cut short proves nothing. Never cap it; remove a cap rather than raise it.
+    # No time limit, on purpose: a selection cut short proves nothing.
     permissions:
       contents: read
-      actions: read              # to fetch the levels main kept with its own run
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      head: ${{ steps.plan.outputs.head }}
+      size: ${{ steps.plan.outputs.size }}
+      shards: ${{ steps.plan.outputs.shards }}
+    env:
+      SHARDS: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0         # the selection reads every change since the base
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          version: "0.12.13"
+          python-version: "3.12"
+      - run: uv sync --locked --all-extras
+      # Each run mutates only the rules its change reaches since its own base: the pull
+      # request's base, or for a push the commit main was at before it (batch-only-checks v1.3).
+      - name: The rows each shard runs
+        id: plan
+        env:                     # the pull request's text, for its Row removed lines
+          ROWS_REMOVED: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: uv run python scripts/mutate.py --plan "$RUNNER_TEMP/plan.json" --files-changed-since "$BASE" --shards "$SHARDS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-plan
+          path: ${{ runner.temp }}/plan.json
+
+  # Each shard runs exactly its own rows from the plan, on the plan's commit, and sends one file.
+  # One failing shard stops none of the others. With no row planned, no shard runs.
+  mutation-shard:
+    needs: mutation-plan
+    if: ${{ !cancelled() && needs.mutation-plan.result == 'success' && needs.mutation-plan.outputs.count != '0' }}
+    runs-on: ubuntu-latest
+    # No time limit, on purpose: a shard holds part of the mutation run, and a run cut short
+    # proves nothing. Never cap it; remove a cap rather than raise it.
+    permissions:
+      contents: read
+      actions: read              # to fetch this run's plan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutation-plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.mutation-plan.outputs.head }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          version: "0.12.13"
+          python-version: "3.12"
+      - run: uv sync --locked --all-extras
+      - name: This run's plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name mutation-plan --dir "$RUNNER_TEMP/plan"
+      - name: This shard's rows
+        env:
+          SHARD: ${{ matrix.shard }}/${{ needs.mutation-plan.outputs.size }}
+          OUT: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+        run: uv run python scripts/mutate.py --plan "$RUNNER_TEMP/plan/plan.json" --shard "$SHARD" --json "$OUT"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+
+  quality:
+    # The ratchet compares with a base, and a nightly run has none, so it never runs at night.
+    # A member leaves it out: the mutation run and the ratchet run once, on the batch of
+    # approved pull requests (an integration/ branch) that main takes them in. Every full run
+    # runs it. When the scope job failed, its outputs are empty, and quality runs. It runs
+    # when a shard failed too, so that failure is judged here and never reads as skipped.
+    needs: [scope, mutation-plan, mutation-shard]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.quality != 'false' }}
+    runs-on: ubuntu-latest
+    # No time limit, on purpose: this job holds the suite, and a run cut short proves nothing.
+    # Never cap it; remove a cap rather than raise it.
+    permissions:
+      contents: read
+      actions: read              # to fetch the levels main kept, and this run's shard files
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0         # the base is measured in a copy when main's levels are missing
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           version: "0.12.13"
@@ -171,6 +258,25 @@ jobs:
               && break
           done
           ls "$RUNNER_TEMP/base" 2>/dev/null || echo "Main kept no levels for $BASE; the ratchet will measure it."
+      # The shards' files, fetched by their exact names, judged against the plan. The merge fails
+      # unless every shard came back complete, from this plan and commit, with every row killed by
+      # its own test; only then does it write one run's figures. The whole table runs weekly.
+      - name: The mutation shards, merged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          SHARDS: ${{ needs.mutation-plan.outputs.shards }}
+          MUTATIONS: ${{ runner.temp }}/mutations.json
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name mutation-plan --dir "$RUNNER_TEMP/plan" \
+            || echo "This run kept no plan."
+          for i in $(echo "$SHARDS" | tr -d '[],'); do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "mutation-shard-$i" --dir "$RUNNER_TEMP/shards" \
+              || echo "Shard $i sent no file."
+          done
+          uv run python scripts/mutate.py --plan "$RUNNER_TEMP/plan/plan.json" \
+            --merge "$RUNNER_TEMP"/shards/shard-*.json --json "$MUTATIONS"
+      # Each selected rule must be killed; no total is compared (batch-only-checks v1.3).
       - name: The quality ratchet
         env:                     # the pull request's text, for its Ratchet-Exception lines
           RATCHET_EXCEPTIONS: ${{ github.event.pull_request.body }}
@@ -178,22 +284,13 @@ jobs:
           LEVELS: ${{ runner.temp }}/base/levels.json
           OUT: ${{ runner.temp }}/levels.json
           MUTATIONS: ${{ runner.temp }}/mutations.json
-        run: uv run python scripts/ratchet.py check --base "$BASE" --levels "$LEVELS" --out "$OUT" --mutations "$MUTATIONS"
+        run: uv run python scripts/ratchet.py check --mutation merged --base "$BASE" --levels "$LEVELS" --out "$OUT" --mutations "$MUTATIONS"
       - name: Keep main's levels with this run
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: quality-levels
           path: ${{ runner.temp }}/levels.json
-          if-no-files-found: ignore
-      # The same run's mutation report, rule by rule, for the code-health page. A run that
-      # measured no mutations (a red suite stops the ratchet first) keeps none.
-      - name: Keep main's mutation report with this run
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: quality-mutations
-          path: ${{ runner.temp }}/mutations.json
           if-no-files-found: ignore
 
   # Main requires a "batch" status: a pass of quality on a batch the pull request was part of.
@@ -229,7 +326,7 @@ jobs:
     # short proves nothing. Never cap it; remove a cap rather than raise it.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           version: "0.12.13"
@@ -247,7 +344,7 @@ jobs:
         working-directory: packages/voice-checks
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           version: "0.12.13"
@@ -259,6 +356,13 @@ jobs:
         run: uv run mypy src
       - name: Its own tests
         run: uv run pytest -q -p no:cacheprovider --strict-markers --cov=voice_checks
+      - name: Only jobs named as running no tests have a time limit
+        run: >-
+          uv run voice-checks ci-limits --root ../..
+          --no-tests checks.yml:scope --no-tests checks.yml:commits
+          --no-tests checks.yml:dependabot-batch --no-tests checks.yml:gate
+      - name: No rule left switched off, in the bridge and in this package
+        run: uv run voice-checks left-behind --root ../.. && uv run voice-checks left-behind --root .
 
   checks:
     needs: scope
@@ -281,7 +385,7 @@ jobs:
         if: env.NEEDED == 'true'
         with:
           fetch-depth: 0         # the last-checked rule reads each page's commit date
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         if: env.NEEDED == 'true'
         with:
           enable-cache: true     # setup-python's own cache covers pip, not uv
@@ -296,17 +400,50 @@ jobs:
         run: uv run ruff check . && uv run ruff format --check .
       - name: Types
         if: env.NEEDED == 'true'
-        run: uv run mypy src
+        run: uv run mypy src scripts
       - name: The rules that guard the rules
         if: env.NEEDED == 'true'
         # Coverage is measured and printed, with no threshold yet: a number
         # picked before there is data is a guess with a gate on it.
-        run: uv run pytest -q -p no:cacheprovider --strict-markers --cov
+        # The PATH is the one a systemd user service starts with, plus uv's own folder, as the
+        # bridge's update has it. A test that needs a program from anywhere else fails here
+        # first, not during a live update (#431).
+        run: PATH="$(dirname "$(command -v uv)"):/usr/local/bin:/usr/bin:/bin" uv run pytest -q -p no:cacheprovider --strict-markers --cov
+
+  # Each commit whose message holds the line "Tool-surface: unchanged" offers the voice exactly
+  # what its parent did (split-build-server-v1, q3). The sums are printed here, so a reviewer
+  # reads them from this log, never from text a session wrote. Other commits are not compared.
+  tool-surface:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0         # each move commit is compared with its parent
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          version: "0.12.13"
+          python-version: "3.12"
+      - run: uv sync --locked --all-extras
+      - name: Each move commit keeps its parent's tool surface
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        # The nightly run and a branch's first push have no range, so there is nothing to compare.
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "no range on this run, so no move commit to compare"
+            exit 0
+          fi
+          uv run python scripts/tool_surface.py check "$BASE" "$HEAD"
 
   # The one job a branch rule can require instead of the many: it passes only when every
   # other job passed, or was left out because the scope said so.
   gate:
-    needs: [scope, commits, windows, clean-install, quality, template, voice-checks, checks]
+    needs: [scope, commits, windows, clean-install, quality, template, voice-checks, checks, tool-surface]
     if: ${{ always() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

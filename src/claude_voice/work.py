@@ -65,19 +65,10 @@ def waiting(path: Path | None = None) -> list[dict[str, Any]]:
     return items
 
 
-def _claude() -> str | None:
-    """Claude Code's command line: the owner's own first, since the copy bundled with the SDK
-    may be too old to say when the sign-in runs out. Both share the one sign-in."""
-    import claude_agent_sdk
-
-    bundled = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
-    return procs.find("claude") or (str(bundled) if bundled.exists() else None)
-
-
 def read_login_expiry() -> datetime | None:
     """When Claude Code's sign-in runs out, as `claude auth status` says; None when it cannot say.
     The date comes from Claude Code itself, so no file holding a secret is opened."""
-    cli = _claude()
+    cli = procs.claude()
     if not cli:
         return None
     try:
@@ -179,9 +170,13 @@ class Board:
         login_expiry: Callable[[], datetime | None] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         board_url: str | None = None,
+        causes: Callable[[], dict[str, str]] | None = None,
+        bridge_items: Callable[[], list[dict[str, Any]]] = list,
     ) -> None:
         self.repos = repos
+        self.causes = causes  # why each box came, by prompt id: boxes.Triager.causes; none here by default
         self.board_url = board_url  # the project board the page links to, already checked as https
+        self.bridge_items = bridge_items  # what the bridge itself knows waits, such as a plugin's tools
         self.waiting_file = waiting_file
         self.run = run
         self.clock = clock
@@ -194,13 +189,21 @@ class Board:
         if self._prs is None or self.clock() - self._prs[0] >= PR_SECONDS:
             self._prs = (self.clock(), *open_prs(self.repos, self.run))
         body = {
-            "waiting_on_owner": self._sign_in() + waiting(self.waiting_file),
+            "waiting_on_owner": self._with_causes(self._sign_in() + self.bridge_items() + waiting(self.waiting_file)),
             "open_prs": self._prs[1],
             "unreadable": self._prs[2],
             "board_url": self.board_url,
         }
         self._last = body
         return {"as_of": _now(), **body}
+
+    def _with_causes(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Each item that answers a box, with why that box came, from the bridge's own log."""
+        if self.causes is None:
+            return items
+        known = self.causes()
+        # RULE: a waiting item for a box shows why the box came
+        return [{**item, "cause": known[item["prompt"]]} if item.get("prompt") in known else item for item in items]
 
     def _sign_in(self) -> list[dict[str, Any]]:
         """The sign-in item when it is due, its date asked of Claude Code at most once an hour."""

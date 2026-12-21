@@ -100,13 +100,23 @@ Rolling sessions onto accepted rights builds on this record.
 It writes `.claude/settings.local.json` in each repository. That file stays out
 of git, so the rules are the owner's and not the project's.
 
-- **Adds, and takes away only a retired rule.** It writes three lists,
+- **Adds, and takes away only a retired rule or one that matches nothing.** It writes three lists,
   `permissions.allow`, `permissions.ask` and `permissions.deny`. The owner's own
   rules stay where they are, and every other setting in the file is kept. The
   one exception is a short list of retired rules in the table, under
   `retired.allow` and `retired.ask`. An older table wrote them, and they are
   gone now. Each is removed only from its own list, and only where the file has
   exactly that text; a rule that merely looks like it stays.
+  It also drops a rule that can never match, from any of the three lists. That
+  is a rule in the older prefix form ending in `:*` with a star before it, which
+  that form reads as a literal star. A working prefix rule such as `Bash(ls:*)`
+  stays. A `Write(...)` rule beside the same `Edit(...)` rule is dropped too,
+  since Claude Code checks the Write tool against Edit rules. A lone `Write(...)`
+  rule stays. Dropping one changes nothing a session may do, but the owner's accept
+  view still lists a dropped deny rule as widening, so it waits for the owner.
+  Each dropped rule is logged with its list, its text and the Claude Code
+  version these readings were checked on. A newer Claude Code may read rules
+  otherwise, so the log shows what to check again after an update.
 - **Each rule once.** A rule the file already has is not added again.
 - **A backup before each change, outside the repository.** It copies the old
   file to
@@ -153,8 +163,9 @@ why = "its own gate sorts the safe forms; approving stays denied"
 ```
 
 - **Only asks the table marks waivable.** The list is `"waivable asks"` in
-  `permissions.json`, and today it holds `Bash(gh pr review*)` alone. Widening
-  it is a change to the public table, with its own review.
+  `permissions.json`. Today it holds `Bash(gh pr review*)` and
+  `Bash(gh issue comment*)`, so a builder's folder can comment on issues without
+  a box each time. Widening it is a change to the public table, with its own review.
 - **A deny is never waived, and an allow is never touched.** The deny rules on
   approving a pull request stay exactly as they are when the review ask is
   waived.
@@ -185,7 +196,7 @@ as theirs.
 | --- | --- |
 | read files and folders | `cat`, `head`, `tail`, `grep`, `ls` and `wc`, to look at code |
 | git, looking only | status, diffs, logs, branches and the list of worktrees, read but not changed; a plain `git fetch` |
-| git, making work on a branch | adding and committing; new branches, switching branch, cherry-picks; `git rebase origin/main` and `--continue`; pruning and removing worktrees, and adding one in `~/claude-voice-worktrees/` |
+| git, making work on a branch | adding and committing; new branches, switching branch, cherry-picks; `git rebase origin/main` and `--continue`; pruning and removing worktrees, and adding one under the clone's own `.worktrees/` |
 | bringing main up to date, by fast-forward only | `git fetch origin`, with or without `main`; `git pull --ff-only`, with or without `origin main`; and `git merge --ff-only origin/main` |
 | GitHub, looking only | reading pull requests, their checks and status, workflow runs and watching one, issues, the repository and its releases |
 | pushing a session's own pull-request branch | `git push origin <branch>`, with `-u` or `-q -u`; `git push --force-with-lease origin <branch>`, with or without `-u`; and `gh pr update-branch <n> --rebase` |
@@ -237,11 +248,23 @@ The first is the phone's `sms_send_confirm`. It sends a text the voice has read
 back. The bridge offers a machine's tool with the machine's name in front, such
 as `phone-a_sms_send_confirm`. So the rule is written once for each machine in
 the table's own `machines` list and once for each machine in the bridge's
-settings, under both of the bridge's names. After `machines add` or
+settings, under both of the bridge's names. A phone approved on another
+laptop's agent is offered as `laptop-b_phone-a_sms_send_confirm`, so the rule is
+also written for each pair of those machines. When the settings can't be read,
+only the table's own machines are covered, and the command says which file to
+fix before running it again. After `machines add` or
 `machines approve` names a machine the table doesn't, the command says to run
 `claude-voice permissions` again, so its confirm is refused too. Drafting a text
 (`phone-a_sms_send_request`) and stopping it (`phone-a_sms_send_cancel`) are not
 refused: a draft sends nothing, and a stop can only keep a text from going.
+
+A tool that carries out the owner's answer is refused outright, under `device
+tools` › `acting in the owner's name`. That covers `approve`, `deny` and
+`answer_question`, and every tool ending in `_confirm`. A session holding the
+connector could otherwise approve its own prompt, or confirm a device action
+nobody said yes to. Only the voice, with the owner speaking, calls these. A new
+plugin with a `_confirm` tool adds it there, and a test reads the bridge's own
+tools to catch one that is missing.
 
 ### Forced pushes to a session's own branch
 
@@ -276,6 +299,23 @@ but names `main` or `master` is refused too, from the forms under `other pushes`
   process by its number with `kill <pid>` still asks. The `xargs` rule also
   refuses a few harmless forms, such as `xargs echo kill`. A refusal costs a
   reworded command, and a miss costs another session's work.
+- **Running OpenCode.** The `opencode` CLI signs in with the stored login of the
+  owner's OpenCode service. Any session could then start OpenCode sessions, or
+  answer a request with `always`. Only the bridge runs it, from its own process.
+  The table refuses the plain name, `opencode2`, the installed folder under
+  home, and `npx`, `bunx`, `pnpm dlx`, `npm exec` and `yarn dlx`. The session
+  hook also refuses any command whose program's base name starts with
+  `opencode`, including after `~`, `$HOME`, a launcher such as `timeout` or
+  `env`, and inside `bash -c` or `eval`. Where a launcher's option may or may
+  not take a value, both readings are judged. OpenCode's config, data, state and
+  cache folders are in the owner-run group. Its login and service files are
+  secrets. This is a slip guard only, since every session runs as the same
+  user. A session can still reach the server some other way, such as a copied
+  binary under another name. Forms such as `deno run npm:opencode-ai` or a
+  container started with `docker` are not covered either. Nor is a shell
+  started with `sudo -s` or `sudo -i` that reads its command from standard
+  input. The real fix is a system user for each session
+  (#640), or a server password the CLI doesn't store.
 - **History that cannot be got back.** A hard reset, discarding changes with
   `checkout --`, `git clean -f`, deleting or moving a branch, forcing a
   worktree away, and a `git switch` with `-f`, `--force`, `--discard-changes`
@@ -305,17 +345,41 @@ but names `main` or `master` is refused too, from the forms under `other pushes`
   file by its path. So are the commands that copy a file, `cp` and `rsync`,
   and those that print its bytes in another form, `base64`, `xxd` and `od`.
   The table lists these readers and the files once, and the bridge writes every
-  pair as a rule. The files are:
+  pair as a rule. The Read tool opens a file with no shell command at all, so
+  the bridge also refuses each file to it, folder and all. A Read rule without
+  `~/` or `//` in front counts from the session's own folder only. So
+  `secrets.yaml` is refused from the root, and a session here cannot read the
+  one in the garage door's repository. The files are:
 
 | File | Whose secret |
 | --- | --- |
 | `~/.config/claude-voice/env` | the bridge's login secret |
 | `~/.config/claude-voice/machines/` | the hub's keys for the other machines |
+| `~/.config/claude-voice/page-secret` | the phone page's own sign-in secret; sessions may not write it either |
 | `~/.config/dreame…` | the robot vacuum plugin's cloud sign-in |
 | `~/.config/tv-mcp…` | the TV plugin's keys |
-| `secrets.yaml` | the garage door's firmware secrets |
+| `~/.config/heatpump-mcp…`, `~/.config/xbox-mcp…`, `~/.config/ams-mcp…`, `~/.config/mister-mcp…`, `~/.config/garage-door…` | the heat pump, Xbox, power meter, MiSTer and garage door plugins' own files |
+| `secrets.yaml`, in any folder | the garage door's firmware secrets |
 | `~/.config/gh/hosts.yml` | the GitHub command line's sign-in |
 | `~/.claude/.credentials.json` | Claude Code's own sign-in |
+| `~/.config/messages-mcp/` | the messages plugin's keys, who may reach it, and its undo delay |
+| `~/.local/share/mautrix-meta/`, `~/.local/share/synapse/`, `~/.local/share/sms-bridge/` | the message bridges' keys and databases |
+| `~/.config/ntfy/`, `~/.local/share/ntfy/`, `~/.local/state/ntfy/` | the push server's settings, cache and user list |
+| `~/.local/state/messages-mcp/sent.jsonl` | the record of messages sent |
+
+- **Read tool only.** A file that a shell check uses as input, and that a
+  session never needs to read, is listed under `secrets."read tool only"`. The
+  Read tool is refused it, as it is a secret file. The shell readers are left
+  free, so the check that reads it still runs. The first is
+  `~/.config/personal-terms`, the word list the check before a push counts with
+  `grep -F -f`. Only the count comes back, never the words.
+
+Four of those files decide what the messages plugin may do. `door.toml` lists
+who may reach it, and `send.toml` sets how long a message waits before it goes.
+`matrix-login.json` holds the token that sends as the owner, and the server it
+goes to. The push server's `server.yml` keeps everyone out who isn't on its user
+list. No session may write any of them, with any tool or command. Only the owner
+changes them.
 
 - **Settings and secrets, read broadly with `sed`.** `sed -n` is refused for
   anything under a `.config` folder, and for any path that says `secrets`. These
@@ -344,8 +408,22 @@ only the role's entry in the owner's own roles file chooses between them.
 - **Own-clone**, set with `push_mode = "own-clone"` on the role. Every push
   address of `origin` must be the role's `upstream`, or the push is refused.
   Every push then asks the owner.
+- **Branches**, set with `push_mode = "branches"` on a builder's role. Its own
+  branch goes to `origin` with no box, as `git push [-u] origin <branch>` or
+  `git push origin <src>:refs/heads/<branch>`. Every other push is refused,
+  never asked. The rules are:
+  - Every push address of `origin` must be the role's `upstream`, after
+    pushurl, insteadOf and pushInsteadOf.
+  - A bare branch must be a branch of the clone, not a tag. It goes only while
+    `remote.origin.push` is unset.
+  - main, master, origin's default branch and `integration/` branches are
+    never pushed. The clone must know origin's default branch: `git remote
+    set-head origin --auto` sets it.
+  - The only options are `-u`, `--set-upstream`, `-q`, `--quiet`, `-v` and
+    `--verbose`. A force, a delete, a mass push or a git option before `push`
+    is refused.
 
-In both modes the guard reads a push's remotes only when the command is a
+In all modes the guard reads a push's remotes only when the command is a
 plain push, on one line, as a call of its own:
 
 - `git push <words>`, `git -C <folder> push <words>`, or either after one
@@ -367,6 +445,12 @@ plain shape to use instead, and asks in own-clone mode. Common forms are
 refused this way: `git push ... 2>&1`, `git push ... | tail -1` and
 `cd X; git push`. Run the push on its own, or with `&&` after the `cd`.
 
+This covers a push in the same command as a change of where a remote goes:
+`git remote set-url`, `remote add`, `remote rename`, or a `git config` write
+of a `remote.` or `url.` key. The guard reads the remotes before the command
+runs, so it would judge the old address. A push joined to such a change is
+refused in fork-only mode, and asks in own-clone mode.
+
 The shape rule judges only pushes the guard finds: `git push` itself, and one
 behind a wrapper such as `timeout` or `sh -c`. A push the guard cannot see,
 such as one inside a file run with `source` or `.`, text piped into a shell,
@@ -377,6 +461,39 @@ the session pushes with.
 
 The guard is a fence against a slip, not a wall. It cannot see a repository
 that was moved to another owner, since the old address then names someone else.
+
+### A builder stays in its own repository
+
+A role with `guard = true` is a builder, and the guard also keeps it to its own
+repository and folder. It refuses the role's `gh` or `git` command when that
+command:
+
+- names a repository other than the role's `upstream`: after `-R` or `--repo`,
+  in `GH_REPO`, in a `gh api repos/...` path, in a GitHub link, or in
+  `gh repo clone`, `view` or `fork`;
+- is `gh search` or `gh api graphql`, which reach more than one repository;
+- runs `gh` outside the role's folder, since gh takes its repository from there;
+- points `git -C` outside the folder, judged both as written and with links followed;
+- clones, fetches or pulls an address other than the upstream;
+- leaves its repository to the shell, through a variable, `$(...)` or `eval`.
+
+The refusal says where the question goes instead: one message to the programme's
+manager, with the repository, what is needed, and why. Reviewers and the manager
+have no such guard, so they still read across repositories.
+
+Each task gets a folder of its own inside the builder's clone, with
+`git worktree add .worktrees/<task> -b <branch>`. Inside the clone, the clone's
+rules cover it. The guard refuses a new worktree anywhere else, and one whose
+`.worktrees` folder is a link that leads out of the clone. Keep `.worktrees/`
+out of git with a line in the clone's `.git/info/exclude`; nothing is committed.
+The clone itself stays on `main`, since git checks a branch out in one worktree
+only, and the batch checks need a clean `main` there. Every task works on its
+own branch, in its own worktree.
+
+This guards against habit and is not a boundary. Every session runs as the same
+user, with a gh login that reaches every repository, so a session set on it can
+always get round a text check. A real boundary would be a token per builder,
+limited to its upstream. That choice is the owner's, for later.
 
 ## The session hook
 
@@ -411,6 +528,15 @@ So an issue asks when:
 - it names one of the owner's personal terms. The bridge passes the hook a terms
   file from its own settings, `personal_terms_file`. Only a count of matches is
   read, never the words. With no terms file, every issue asks.
+- its body file lies under `~/.config`, even one git tracks there.
+
+A comment on an issue, or a close of one, the hook never lets through. Only
+the folder's own allow lines can do that. The hook asks about one unless it has
+this shape: one bare issue number, then each flag apart from its value, and
+`--repo` once, last, naming the programme's own repository. A comment gives
+exactly one `--body-file`, and a close at most one `--reason`. No link, `#`,
+`$`, `~`, other flag or second body file is accepted. The body file passes the
+same checks as an issue's.
 
 Every other recursive remove it asks about, however it is spelled: in quotes,
 behind a backslash, `command` or `env`, by a full path, as `find -delete` or
@@ -444,8 +570,13 @@ session says about it.
   money, writes in another account, the rules and configuration, plugin
   approval, the owner's own list, the standing rules, anything that can't be
   read safely, main and admin, typing into another terminal, device tools, the
-  bridge's state, start-up and identity files, merges at night, the sandbox,
-  making something public, installs, and stopping processes.
+  bridge's state, start-up and identity files, the sandbox, making something
+  public, installs, and stopping processes.
+- **Line 15 is retired.** It sent a merge at night to the owner. Night work
+  became a standing rule on 02.12, so the hour no longer matters. A merge still
+  goes to the owner under lines 8 and 10. That holds for `gh pr merge` and for
+  a merge through GitHub's API, a `PUT` to a pull request's `merge` path. The
+  number stays, so counts by line keep their meaning.
 - **The shapes** say what a manager may answer at all: reading and editing
   inside the session's own repo, everyday git and test commands, the read
   tools with only the options on their list, and three bridge tools by name.
@@ -473,6 +604,19 @@ tool on a folder, is walked first, the way grep does it: no links followed, and
 file. So does a tree of over 20 000 entries, or one that takes over a second to
 walk.
 
+A session's place is the git checkout it runs in, and only when the repo it
+belongs to is one the org chart knows. A worktree, inside the repo or not,
+belongs to the repo that holds git's common folder, and only when that repo
+lists it as its own worktree. So a `.git` file written to point at a known repo
+counts for nothing. A worktree reads in its own checkout and in its repo, and
+writes only in its own checkout. A session anywhere else gets no shape at all.
+Relative paths are read against the folder the session runs in.
+
+Each git subcommand of a shape takes only the options on its own list. So
+`--output`, `--upload-pack` and `--exec` are no shape, and `git fetch` names a
+remote, never a URL or a path. `uv sync` takes only `--locked`, `--frozen`,
+`--all-extras`, `--dev` and `-q`.
+
 Where the data to judge a prompt doesn't exist yet, the answer is the owner.
 That covers a session's own branch and pull request, a plugin's money or
 read-only mark, and its scratchpad. Each such case has a test, so the change
@@ -480,6 +624,45 @@ that fills it in has to change the test on purpose.
 
 Each opened approval carries `routed`: `to` (always `owner` for now; older bridges wrote the owner's first name, so read any value but `manager` as the owner), the
 fixed-list `lines` it matched, the first as `line`, and `shape`.
+
+### Why a box came
+
+Each approval also carries `cause`, a moment after it opens. It is one of:
+
+- `ask rule: <rule>`, the folder's ask rule that matches the call;
+- `owner-only ask rule: <rule>`, a shipped ask that the table does not list under
+  `"waivable asks"`, so it stays the owner's to answer. The nightly report
+  never proposes cutting it;
+- `session hook asked`;
+- `not in auto mode`, for a session Claude Code runs in another mode;
+- `no rule matched (classifier or its pause)`;
+- `a deny matched: <rule>`, which should never make a box, so the bridge also
+  logs a warning.
+
+The rules are read as Claude Code reads them: the owner's own settings, then the
+project's shared and local ones. A voice session's box gets a cause too. Its
+folder is not known there, so only the owner's own rules count.
+
+The cause is advice. An answer is always read from the box itself, never from
+this line. Each box also gets one line in `~/.local/state/claude-voice/boxes.jsonl`,
+on this computer only. Past 2 MB the log moves to `boxes.jsonl.1` and a new one
+starts, so at most two are kept. The line holds the time, the prompt, the session, the
+tool, the mode, the cause, and what the box is about. A command is named by its
+first two words, and a file by its path. All box text is shown as data: on one
+line, without control characters, and cut at 200 characters. The work page adds
+the cause to a waiting item whose `prompt` names the box.
+
+Each night the manager runs `claude-voice boxes`. It groups the day's lines by
+session, tool, what and cause, with counts, and proposes one removal for each
+group. For an ask rule, that is weighing it in the ask cuts. For no rule, it is
+an allow row by pull request. For a session not in auto mode, it is starting it
+in auto. The report only proposes, and writes nothing.
+
+The matching is the bridge's own reading of Claude Code's rule syntax, from the
+permissions docs. A path rule's leading `/` is read from where its settings file
+applies: `~/.claude` for the owner's own rules, the project for a project's. It
+can be wrong at the edges, such as a chain of commands inside quotes. That is
+one more reason the cause is never what is pressed.
 
 ## What later runs as the owner
 
@@ -491,7 +674,8 @@ and `~/bin`, git's hooks and code-running settings, ssh and tmux settings,
 Claude Code's own settings, hooks and plugins, and the bridge's settings. The
 whole list is the group "what later runs as the owner" in `permissions.json`.
 
-Each path is refused to the Edit and Write tools, and to each command that
+Each path is refused to the Edit and Write tools by one `Edit(...)` rule, which
+Claude Code also applies to Write. It is refused to each command that
 writes a file there: `tee`, `cp`, `mv`, `install`, `ln`, `rsync`, `sed -i`,
 `dd`, `truncate`, `chmod` and `touch`. Moving into one of these folders with
 `cd`, `pushd` or a `-C` option is refused too. Every form of `crontab` is
@@ -501,9 +685,74 @@ refused. Two gaps are not caught here, and the command gate will close both:
 - a copy into such a folder that names only the folder, such as `cp x/.bashrc ~/`,
   `rsync -a d/ ~/` or `cp -t ~ .profile`.
 
+The bridge's own records of the roles it started are in the list too: its store,
+`bridge.db` with its journal files, and the sessions file `sessions.toml`, both
+in `~/.local/state/claude-voice`. A command that brings a role back trusts
+them, so a session can read them but not write them.
+
+This refusal has a limit, and it is accepted. It covers the Edit and Write tools
+and the plain writing commands above. A session runs as the same user as the
+bridge. So a program it starts from the shell, such as `sqlite3` or `python`,
+can still change `bridge.db`. Only a separate user for sessions would close
+that, and none is planned.
+
 A repository's own `.claude/settings.json` and `.claude/settings.local.json` are
 refused too, in every clone. The owner changes them by hand, or through
 `claude-voice permissions`.
+
+### What steers the next session
+
+Claude Code loads more than settings into the next session. It also loads
+hooks, skills, agents, commands, rules, output styles, the MCP list and the
+instruction files. A session that writes one steers the next session before
+anyone has seen it. So, in every clone and at home:
+
+| Where | What | Edit, Write and shell |
+| --- | --- | --- |
+| any clone | `.claude/hooks`, `agents`, `commands`, `rules`, `output-styles`, `.mcp.json`, `CLAUDE.local.md` in any folder | refused |
+| any clone | `.claude/skills`, `CLAUDE.md` in any folder, `.claude/CLAUDE.md`, `AGENTS.md` | asked |
+| home | all of the above under `~/.claude`, and `~/.claude/CLAUDE.md` | refused |
+
+The asked ones are tracked in a repository, and a pull request reviews them.
+A local edit still steers the next session before that review, so the owner
+is asked each time.
+
+The deny and ask rules catch the Edit and Write tools and the plain shell
+forms. The session hook catches the rest. It reads every word of a shell
+command that names a path, follows `..` and links, and judges where it lands.
+A word it can't resolve counts as locked. Only a plain read passes:
+
+- one of `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `ls` and `stat`, or
+  `git diff`, `log`, `show`, `status` and `blame`;
+- on its own, with no chain, pipe, redirection, substitution or wrapper such as
+  `env`, `xargs` or `sh -c`;
+- with none of the options that write or run: `--output`, `--ext-diff`,
+  `--textconv` and `rg --pre`.
+
+`git grep` and `git cat-file` also pass, but only with options from a fixed list.
+git accepts any unique start of a long option, so a list of refused ones can't hold.
+`git grep` may search with plain flags such as `-n`, `-F`, `-e` and `--cached`.
+`git cat-file` may show one object with `-p`, `-t`, `-s` or `-e`.
+
+Anything else that names such a path is refused, or asked for the tracked ones.
+That covers `find .claude -delete` and `sed`.
+
+Each word is read as bash reads it. `$'...'` escapes are decoded, braces are
+expanded (`.{c,}laude` is `.claude`), and globs are matched. A path is judged
+both as written and as resolved, so a steering folder linked elsewhere is still
+locked. Where a skill or hook under `~/.claude` is a link, what it points to is
+locked too. A brace too big to expand, and a parameter such as `${X:-.cla}ude`,
+count as locked.
+
+Some edges stay open, and sessions running as their own user close them:
+
+- a program that builds a path itself, such as `python -c`;
+- a command that writes what a file or a commit says: `git apply`, `am`,
+  `checkout`, `merge`, `pull` and `stash`, `patch`, `tar x` and `unzip`;
+- a plain variable other than `HOME`.
+
+The memory folder under `~/.claude/projects` stays writable on purpose, since
+sessions keep their notes there.
 
 Some of the bridge's own files run as the owner from the owner's checkout, in
 every session's hooks. They are the session hook, the git helper it loads, the
@@ -511,11 +760,27 @@ phone hook, the GitHub command check and the org rules. In that checkout, a
 session can't write them. In a worktree it can, since nothing runs from there.
 The list is the group "own checkout" in `permissions.json`.
 
+Installing the phone hook asks the owner first, by its own file or by the
+bridge's command. The hook then runs as the owner on every call. These asks
+catch the usual spellings only. The lane users are the real boundary against a
+script that writes the settings by hand.
+
 git settings that run code are refused in the settings file for the global
 forms. The session hook refuses them in every form, including `git -c` and
 `git --config-env`. The one
 value it lets through is `git config core.hooksPath .githooks`, the setup line
 in CONTRIBUTING.
+
+The session hook also checks a push's arguments. It refuses a push that deletes
+or force-updates a branch on the remote, in every spelling git accepts:
+shortened and stuck-together options, a refspec that starts with `:` or `+`, and
+settings given with `git -c` for that one push. A branch is deleted only on the
+owner's yes, asked through the manager. `--force-with-lease` and `HEAD:<branch>`
+keep the rules they had.
+
+Both git checks read a git command wherever it stands in the line, including one
+that another command runs. They also refuse git settings handed in through the
+environment, and settings that decide what a push sends.
 
 The bridge runs git itself too, in folders a session can write to: to sort a
 prompt, for the live view's git status, for the work cards, in the session hook
@@ -523,13 +788,30 @@ and in the updater. Every such git runs with `core.fsmonitor` and hooks switched
 off, and reads no system-wide settings file. In a repository whose own settings
 name a program anyway, such as a filter or diff driver, git is skipped. The log
 says which repository and which setting, and the live view shows no git status
-for it. A test fails if a module runs git any other way.
+for it. A fetch reaches a remote only over https or from a local clone, and a
+repository whose own settings allow another way is skipped. A test fails if a
+module runs git any other way.
 
 That check runs just before git does, so a session that changes its settings in
 between is not caught. It is a known limit until sessions run as their own user.
 
 These paths are written the POSIX way, so they don't cover a session running on
 native Windows yet. The session hook's git checks are tested on Windows too.
+
+### The floor under an OpenCode session
+
+Each OpenCode session the bridge starts gets a permission file of its own. The
+bridge writes it into `~/.local/state/claude-voice/opencode`, which only the
+owner can open and sessions can't write. It is never the project's own
+`opencode.json`. In it:
+
+- a shell command and an edit each ask first;
+- a folder outside the session's own is refused;
+- reads and edits of `~/.claude`, `~/.config/gh`, `~/.ssh`, `~/.opencode`,
+  OpenCode's own folders and the bridge's are refused.
+
+The session runs as the owner, so this floor guards against slips, not intent.
+The guard plugin and sessions running as their own user are the real boundary.
 
 The bridge's settings change only through its own commands. A key that changes
 what a plugin runs is set only back to what the owner approved by typing. The

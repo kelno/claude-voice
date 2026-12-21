@@ -14,6 +14,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal
 
+from .page_secret import MARK_SETTING as PAGE_MARK
+
 QUIET = 600.0  # seconds a freed session number rests before another session gets it
 
 SCHEMA = """
@@ -73,6 +75,20 @@ CREATE TABLE IF NOT EXISTS old_names(
   claude_session_id TEXT NOT NULL,
   renamed_at REAL NOT NULL
 );
+-- Which role holds which issue (claims.py), and each change to a claim.
+CREATE TABLE IF NOT EXISTS claims(
+  repo TEXT NOT NULL,
+  issue INTEGER NOT NULL,
+  holder TEXT NOT NULL,
+  taken_at REAL NOT NULL,
+  renewed_at REAL NOT NULL,
+  files TEXT NOT NULL,
+  PRIMARY KEY(repo, issue)
+);
+CREATE TABLE IF NOT EXISTS claim_log(
+  ts REAL NOT NULL, repo TEXT NOT NULL, issue INTEGER NOT NULL,
+  holder TEXT NOT NULL, event TEXT NOT NULL, detail TEXT
+);
 """
 
 
@@ -115,13 +131,50 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
 
-    def add_web_session(self, token_hash: str, seconds: float) -> None:
+    def add_web_session(self, token_hash: str, seconds: float, *, mark: str | None = None) -> bool:
+        """Keep a page sign-in. With `mark`, the page secret's mark the typed secret was compared
+        against, it is kept only while the stored mark is still that one (#623 f3)."""
         now = self.clock()
         with self.db:
             self.db.execute("DELETE FROM web_sessions WHERE expires_at < ?", (now,))
+            if mark is not None:
+                stored = self.get_setting(PAGE_MARK)
+                # RULE: a sign-in racing a rotation leaves no row
+                if stored is not None and stored != mark:
+                    return False
+                if stored is None:  # the first sign-in under a page secret: older rows go
+                    self.db.execute("DELETE FROM web_sessions")
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO settings VALUES (?, ?, ?)", (PAGE_MARK, json.dumps(mark), now)
+                    )
             self.db.execute("INSERT INTO web_sessions VALUES (?, ?, ?)", (token_hash, now, now + seconds))
+        return True
 
-    def web_session_valid(self, token_hash: str) -> bool:
+    def _page_mark(self, mark: str) -> None:
+        """Store the page secret's mark; when it differs from the stored one, end every page
+        sign-in in the same transaction. One guarded statement, so two checks can't both drop.
+        Each page request checks its cookie, so the usual case, an unchanged mark, is a read
+        alone: a write would take the write lock and wait behind every other write."""
+        # RULE: checking a page sign in writes nothing while the mark is unchanged
+        if self.get_setting(PAGE_MARK) == mark:
+            return
+        with self.db:
+            changed = self.db.execute(
+                "INSERT INTO settings VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,"
+                " updated_at=excluded.updated_at WHERE settings.value IS NOT excluded.value",
+                (PAGE_MARK, json.dumps(mark), self.clock()),
+            ).rowcount
+            # RULE: a changed page secret mark ends every page sign in at once
+            if changed:
+                self.db.execute("DELETE FROM web_sessions")
+
+    def web_session_valid(self, token_hash: str, mark: str | None) -> bool:
+        """Whether a page cookie is good under the page secret's current mark (#623 p8).
+        Without a mark, no secret is usable and no cookie passes."""
+        # RULE: no page sign in is valid while the page secret is missing or refused
+        if mark is None:
+            return False
+        self._page_mark(mark)
         row = self.db.execute(
             "SELECT 1 FROM web_sessions WHERE token_hash = ? AND expires_at >= ?", (token_hash, self.clock())
         ).fetchone()
@@ -134,6 +187,16 @@ class Store:
     def set_setting(self, key: str, value: Any) -> None:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?, ?)", (key, json.dumps(value), self.clock()))
+
+    def replace_setting(self, key: str, was: Any, value: Any) -> bool:
+        """Write `value` only if the stored value is still `was`, in one statement, so a write
+        by another thread or process in between is never overwritten. False when it was not."""
+        with self.db:
+            done = self.db.execute(
+                "UPDATE settings SET value = ?, updated_at = ? WHERE key = ? AND value = ?",
+                (json.dumps(value), self.clock(), key, json.dumps(was)),
+            )
+        return done.rowcount == 1
 
     def save_call_totals(self, rows: list[tuple[str, str, int, int, list[int]]], flushed_to: str) -> None:
         """Set each (day, tool)'s counts, and the time they are counted up to, in one transaction."""
@@ -259,14 +322,6 @@ class Store:
             (name_or_id, name_or_id),
         ).fetchone()
         return dict(row) if row else None
-
-    def is_role(self, claude_session_id: str) -> bool:
-        """Whether the bridge launched this session as a role. A session started by voice is not
-        one: it is recorded as started, but only a role launch writes the `role:<name>` setting."""
-        rows = self.db.execute("SELECT value FROM settings WHERE key LIKE 'role:%'").fetchall()
-        # RULE: only a session started as a role waits for the approver
-        return any(_role_id(row[0]) == claude_session_id for row in rows)
-
     def rename(self, claude_session_id: str, was: str, name: str, old: Iterable[str]) -> None:
         """Session `claude_session_id`, which Claude Code calls `was`, is now `name`; the
         names in `old` still reach it."""
@@ -288,11 +343,3 @@ class Store:
             out.setdefault(r[1], []).append(r[0])
         return out
 
-
-def _role_id(value: str) -> str | None:
-    """The session id a `role:<name>` setting holds, or None for one that holds none."""
-    try:
-        held = json.loads(value)
-    except ValueError:
-        return None
-    return str(held["id"]) if isinstance(held, dict) and held.get("id") else None

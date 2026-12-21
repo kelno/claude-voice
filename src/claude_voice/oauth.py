@@ -36,6 +36,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .page_secret import PageSecret
 from .store import Store
 
 # How long an access token lasts before the client must refresh it. A client that fails to
@@ -100,6 +101,13 @@ class _PendingConsent:
 
 
 class OAuthProvider:
+    def consent_secret_ok(self, typed: str) -> bool:
+        """Whether the consent form's secret is right: the page secret when the bridge has one."""
+        if self.page_secret is not None:
+            # RULE: the consent form takes the page secret and refuses the bridges token
+            return self.page_secret.matches(typed)
+        return hmac.compare_digest(typed.encode(), self.login_secret.encode())
+
     def __init__(
         self,
         store: Store,
@@ -108,11 +116,14 @@ class OAuthProvider:
         clock: Callable[[], float] = time.time,
         static_token: str | None = None,
         access_ttl: int = ACCESS_TTL,
+        page_secret: PageSecret | None = None,
     ) -> None:
         self.db = store.db
         self.access_ttl = access_ttl
         self.db.executescript(SCHEMA)
         self.login_secret = login_secret
+        # The page's own secret (#623): consent takes it, never the bridge's token.
+        self.page_secret = page_secret
         self.public_url = public_url.rstrip("/")
         self.clock = clock
         self.static_token = static_token
@@ -121,8 +132,6 @@ class OAuthProvider:
         self._failures: list[float] = []
         self._locked_until = 0.0
         self._lockout = 0.0
-        # A token the bridge keeps elsewhere, such as the approver's own: the client it names.
-        self.kept_elsewhere: Callable[[str], str | None] = lambda token: None
 
     # -- clients -------------------------------------------------------------
 
@@ -219,7 +228,7 @@ class OAuthProvider:
             wait = _how_long(self._locked_until - now)
             return HTMLResponse(_page(f"Too many wrong tries. Wait {wait} and start again."), 429)
 
-        if not hmac.compare_digest(str(form.get("secret", "")).encode(), self.login_secret.encode()):
+        if not self.consent_secret_ok(str(form.get("secret", ""))):
             left = self._count_wrong_secret(pending, now)
             return HTMLResponse(_consent_form(request_id, pending, error=f"Wrong secret. {left} tries left."), 401)
 
@@ -305,8 +314,6 @@ class OAuthProvider:
     async def load_access_token(self, token: str) -> AccessToken | None:
         if self.static_token and hmac.compare_digest(token.encode(), self.static_token.encode()):
             return AccessToken(token=token, client_id="static-token", scopes=[SCOPE], subject="owner")
-        if client := self.kept_elsewhere(token):
-            return AccessToken(token=token, client_id=client, scopes=[SCOPE], subject=client)
         row = self._load(token, "access")
         if row is None:
             log.info("oauth access refused: unknown or expired access token")

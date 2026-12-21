@@ -1,0 +1,184 @@
+"""The phone page's own secret (#623): a file of its own that no session can read or set.
+
+The page and the OAuth consent form sign in with it, never with the bridge's login token,
+so a session that learns the token still cannot sign the page in or approve an app.
+
+The file is read again only when its inode, modification time, size, mode or owner changes.
+A chmod or chown changes neither the time nor the size, so both are in the key too. Each change
+the bridge sees is news for the voice and a line in the log, so a change the owner did not
+make shows at once. The secret itself is never logged or said.
+
+Known limit: the deny rules and the session hook read command text, so they guard against
+slips rather than a determined session. Running each working session as a system user of its
+own (#640) is the real fix.
+"""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import hmac
+import logging
+import os
+import secrets
+import stat
+import sys
+import tempfile
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import TextIO
+
+log = logging.getLogger(__name__)
+
+#: Where the page secret lives. Its parent folder is the bridge's own settings folder.
+PAGE_SECRET = Path("~/.config/claude-voice/page-secret")
+#: The one command that makes or rotates it, typed by the owner.
+NEW = "claude-voice page-secret new"
+#: How many hex characters of the secret's hash mark which secret a sign-in was made with.
+MARK_CHARS = 16
+#: The bridge database setting that keeps the mark the page sign-ins were made under (p8).
+MARK_SETTING = "page_secret_mark"
+#: Only POSIX has file owners and modes worth checking, and O_NOFOLLOW.
+POSIX = os.name == "posix"
+
+
+def _now() -> str:
+    return datetime.now().strftime("%H:%M")
+
+
+def without_line_end(text: str) -> str:
+    """The secret in a file's text: one line end taken off, "\\r\\n" or "\\n", and nothing more."""
+    # A file written by hand on Windows ends in "\r\n"; that is the one newline too.
+    # RULE: a page secret written with a windows line end matches without it
+    if text.endswith("\r\n"):
+        return text[:-2]
+    # RULE: only one trailing newline is taken off the page secret
+    return text[:-1] if text.endswith("\n") else text
+
+
+class PageSecret:
+    """The page secret as the file holds it now, checked each time it is asked for."""
+
+    def __init__(self, path: Path, on_change: Callable[[str], None] | None = None, clock: Callable[[], str] = _now):
+        self.path = Path(path)
+        self.on_change = on_change
+        self.clock = clock
+        self._key: tuple[int, ...] | None = None
+        self._secret: str | None = None
+        self._problem: str | None = None
+        self._mark: str | None = None
+
+    # -- reading ------------------------------------------------------------------------
+
+    def _open(self) -> int | None:
+        """A descriptor for the file itself, or None after noting why there is none."""
+        flags = os.O_RDONLY | (getattr(os, "O_NOFOLLOW", 0) if POSIX else 0)
+        try:
+            # RULE: the page secret is opened without following a link
+            return os.open(self.path, flags)
+        except FileNotFoundError:
+            self._forget(f"no page secret yet; run `{NEW}`")
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                self._forget(f"the page secret is a link, which the bridge never follows; run `{NEW}`")
+            else:
+                self._forget(f"the page secret could not be read ({exc.strerror}); run `{NEW}`")
+        return None
+
+    def _forget(self, problem: str) -> None:
+        self._key, self._secret, self._problem = None, None, problem
+
+    @staticmethod
+    def _wrong(st: os.stat_result) -> str | None:
+        """Why a file of this owner and mode is refused, or None when it may be used."""
+        if sys.platform == "win32" or not POSIX:  # the platform test is what mypy narrows on
+            return None
+        # RULE: a page secret owned by someone else is refused
+        if st.st_uid != os.geteuid():
+            return f"the page secret's owner is not the user the bridge runs as; run `{NEW}`"
+        # RULE: a page secret others may read is refused
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            return f"the page secret must be mode 0600, readable by its owner alone; run `{NEW}`"
+        return None
+
+    def _read(self) -> None:
+        fd = self._open()
+        if fd is None:
+            return
+        with os.fdopen(fd, "rb") as file:
+            st = os.fstat(file.fileno())
+            # RULE: a page secret made readable after it was read is refused at once
+            key = (st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, st.st_uid)
+            if key == self._key:
+                return
+            wrong = self._wrong(st)
+            if wrong:
+                self._forget(wrong)
+                return
+            raw = file.read()
+        secret = without_line_end(raw.decode("utf-8", errors="replace"))
+        if not secret:
+            self._forget(f"the page secret is empty; run `{NEW}`")
+            return
+        self._key, self._secret, self._problem = key, secret, None
+        self._marked(hashlib.sha256(secret.encode()).hexdigest()[:MARK_CHARS])
+
+    def _marked(self, mark: str) -> None:
+        before, self._mark = self._mark, mark
+        if before is None or hmac.compare_digest(before, mark):
+            return
+        # RULE: each change of the page secret is news once and never names it
+        said = f"the page secret changed at {self.clock()}; if you did not run `{NEW}`, run it now"
+        log.warning(said)
+        if self.on_change is not None:
+            self.on_change(said)
+
+    # -- asking -------------------------------------------------------------------------
+
+    def matches(self, typed: str) -> bool:
+        """Whether `typed` is the page secret, compared whole and in constant time."""
+        self._read()
+        # RULE: the page signs in with its own secret and never with the bridges token
+        return self._secret is not None and hmac.compare_digest(typed.encode(), self._secret.encode())
+
+    def mark(self) -> str | None:
+        """Which secret the file holds now, as a short hash; None when there is none to use."""
+        self._read()
+        return self._mark if self._secret is not None else None
+
+    def problem(self) -> str | None:
+        """Why no sign-in can pass, with the command that fixes it; None when all is well."""
+        self._read()
+        return self._problem
+
+
+def phone_yes(setting: bool, secret: PageSecret) -> bool:
+    """Whether the page's yes for a refused call is taken: never without a usable page secret."""
+    # RULE: without a page secret the pages yes stays off whatever the setting
+    return setting and secret.problem() is None
+
+
+def new(path: Path, *, typed: bool, out: TextIO) -> str:
+    """Make a fresh page secret, private from its first byte, and show it once on `out`."""
+    # RULE: a new page secret is refused without a typed terminal
+    if not typed:
+        raise SystemExit(f"`{NEW}` runs only in a terminal the owner types in, and shows the secret there")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    made = secrets.token_urlsafe(32)
+    # RULE: a new page secret is for the owner alone from its first byte
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".page-secret-")
+    try:
+        # newline="" keeps the bare newline on Windows too; the reader takes off one "\n" or "\r\n".
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as file:
+            file.write(made + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    out.write(f"The page secret, shown this once. Type it on the phone page:\n{made}\n")
+    out.flush()
+    return made

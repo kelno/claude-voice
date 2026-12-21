@@ -53,6 +53,7 @@ def desk(tmp_path, fake, git=None, mode_on=True, clock=None):
         git=lambda folder: dict(git or LEVEL),
         mode=mode,
         questions=devmode.Questions(clock=clock),
+        tip=lambda spec: None,  # GitHub agrees: the checkout is at its tip (test_plugin_tip)
     )
     return made, holder, server, approvals
 
@@ -120,8 +121,10 @@ async def test_a_restarted_plugin_whose_inputs_changed_is_not_offered(tmp_path):
     made, holder, server, _ = desk(tmp_path, before)
     holder["fake"] = after
     out = await made.restart("garage")
-    assert not out["ok"] and "approve" in out["say"]
-    assert not any(n.startswith("garage") for n in await tool_names(server))
+    # The changed tool waits for approval while the unchanged one keeps running.
+    assert out["ok"] and "1 waiting for your approval: garage_request" in out["say"]
+    names = await tool_names(server)
+    assert "garage_request" not in names and "garage_status" in names
 
 
 async def test_a_restart_that_finds_the_plugin_not_started_says_try_again_and_asks_no_approval(tmp_path):
@@ -188,7 +191,7 @@ def test_developer_mode_is_kept_across_a_restart_of_the_bridge(tmp_path):
     devmode.DeveloperMode(tmp_path / "dev.json", clock=clock).switch_on()
     again = devmode.DeveloperMode(tmp_path / "dev.json", clock=clock)
     assert again.state()["on"]
-    assert json.loads((tmp_path / "dev.json").read_text())["until"] == clock.now + 8 * 3600
+    assert json.loads((tmp_path / "dev.json").read_text(encoding="utf-8"))["until"] == clock.now + 8 * 3600
 
 
 def test_a_question_token_works_once_and_only_for_two_minutes():
@@ -247,6 +250,29 @@ async def test_a_changed_plugin_is_approved_by_voice_and_offered_at_once(tmp_pat
     assert not again["ok"]  # the token is spent
 
 
+async def test_a_voice_approval_keeps_the_commit_the_question_was_asked_at(tmp_path):
+    made, _, approvals = await changed_desk(tmp_path)
+    asked = await made.approve_request("claude_app", "garage")
+    assert (await made.approve_confirm("claude_app", asked["token"]))["ok"]
+    assert plugins.approval_of(GARAGE, approvals)["commit"] == "abc1234"
+
+
+async def test_a_tool_waiting_since_the_settings_named_it_is_read_out_and_approved_by_voice(tmp_path):
+    fake, _ = stand_in()
+    made, _, server, _ = desk(tmp_path, fake)
+    wider = PluginSpec(**{**GARAGE.__dict__, "tools": [*GARAGE.tools, "garage_arm"]})
+    made.specs = lambda: [wider]
+    await made.restart("garage")
+    assert "garage_arm" not in await tool_names(server)
+    asked = await made.approve_request("claude_app", "garage")
+    assert asked["ok"] and "new: garage_arm" in asked["say"]
+    assert "garage_status" not in asked["say"]
+    assert (await made.approve_confirm("claude_app", asked["token"]))["ok"]
+    assert "garage_arm" in await tool_names(server)
+    nothing = await made.approve_request("claude_app", "garage")
+    assert not nothing["ok"] and "Nothing" in nothing["say"]
+
+
 async def test_a_changed_plugin_is_approved_by_voice_only_in_developer_mode(tmp_path):
     made, *_ = await changed_desk(tmp_path, mode_on=False)
     out = await made.approve_request("claude_app", "garage")
@@ -270,6 +296,14 @@ async def test_only_a_clean_checkout_level_with_its_followed_branch_is_approved_
         made, *_ = await changed_desk(tmp_path / str(id(git)), git=git)
         out = await made.approve_request("claude_app", "garage")
         assert not out["ok"], git
+
+
+async def test_a_refusal_for_unsaved_changes_names_the_files_at_most_five(tmp_path):
+    files = [f"f{n}.py" for n in range(7)]
+    git = {**LEVEL, "dirty": True, "changed_paths": files, "changed_files": 9}
+    made, *_ = await changed_desk(tmp_path, git=git)
+    said = (await made.approve_request("claude_app", "garage"))["say"]
+    assert all(f in said for f in files[:5]) and "f5.py" not in said and "and 4 more" in said
 
 
 async def test_code_that_moved_after_the_question_is_not_approved(tmp_path):
@@ -297,8 +331,12 @@ async def test_a_new_command_or_folder_is_never_approved_by_voice(tmp_path):
 def old_format(approvals):
     """Cut every approval in `approvals` back to what the bridge wrote before developer mode:
     the plugin's start and its tools' inputs, nothing else."""
-    body = json.loads(approvals.read_text())
-    approvals.write_text(json.dumps({n: {"runs": a["runs"], "inputs": a["inputs"]} for n, a in body.items()}))
+    body = json.loads(approvals.read_text(encoding="utf-8"))
+    approvals.write_text(
+        json.dumps({n: {"runs": a["runs"], "inputs": a["inputs"]} for n, a in body.items()}),
+        encoding="utf-8",
+        newline="",
+    )
 
 
 async def test_an_approval_from_before_this_version_is_approved_once_more_and_by_voice(tmp_path):
@@ -310,7 +348,10 @@ async def test_an_approval_from_before_this_version_is_approved_once_more_and_by
     old_format(approvals)
     out = await made.restart("garage")
     assert not out["ok"] and "tools changed" in out["say"]
-    assert set(json.loads(approvals.read_text())["garage"]) == {"runs", "inputs"}  # nothing written for it
+    assert set(json.loads(approvals.read_text(encoding="utf-8"))["garage"]) == {
+        "runs",
+        "inputs",
+    }  # nothing written for it
     asked = await made.approve_request("claude_app", "garage")
     assert asked["ok"] and "garage_status" in asked["say"]
     out = await made.approve_confirm("claude_app", asked["token"])

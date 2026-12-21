@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 import pytest
+from fresh_runner import fresh_runner
 
 ROOT = pathlib.Path(__file__).parent.parent
 
@@ -31,12 +32,10 @@ def test_it_writes_files_it_cannot_delete(tmp_path):
 
 
 def _mutate(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location("mutate_temp", ROOT / "scripts/mutate.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = fresh_runner("mutate_temp")
     project = tmp_path / "project"
     (project / "tests").mkdir(parents=True)
-    (project / "tests" / "test_leaves_files.py").write_text(LEAVES_FILES)
+    (project / "tests" / "test_leaves_files.py").write_text(LEAVES_FILES, encoding="utf-8", newline="")
     monkeypatch.setattr(module, "ROOT", project)
     monkeypatch.setattr(module, "MUTATE_TMP", tmp_path / "mutate-tmp")
     return module
@@ -73,12 +72,14 @@ def test_a_mutant_s_leaked_temporary_folder_stays_inside_the_run_s_own_folder(tm
     monkeypatch.setattr(tempfile, "tempdir", None)  # gettempdir() caches its first answer
     mutate = _mutate(tmp_path, monkeypatch)
     ran = tmp_path / "ran"  # outside both folders, so it outlives the run
-    (mutate.ROOT / "tests" / "test_leaves_files.py").write_text(LEAKS_A_FOLDER.format(ran=str(ran)))
+    (mutate.ROOT / "tests" / "test_leaves_files.py").write_text(
+        LEAKS_A_FOLDER.format(ran=str(ran)), encoding="utf-8", newline=""
+    )
     monkeypatch.setattr(mutate, "MUTATE_TMP", outer / "mutate-tmp")
     failed, _ = mutate.run_suite()
     assert failed == 0
     # No failures is also what a run that collected nothing gives; this says the leak happened.
-    assert mutate.MUTATE_TMP in pathlib.Path(ran.read_text()).parents
+    assert mutate.MUTATE_TMP in pathlib.Path(ran.read_text(encoding="utf-8")).parents
     left = sorted(p.relative_to(outer).as_posix() for p in outer.rglob("*"))
     assert left == ["mutate-tmp"]
 
@@ -89,9 +90,11 @@ def test_removing_a_run_s_files_never_changes_a_folder_it_links_to(tmp_path, mon
     outside = tmp_path / "outside"
     outside.mkdir()
     outside.chmod(0o755)
-    (outside / "kept.txt").write_text("x")
+    (outside / "kept.txt").write_text("x", encoding="utf-8", newline="")
     (mutate.ROOT / "tests" / "test_links_out.py").write_text(
-        f"def test_it_links_out(tmp_path):\n    (tmp_path / 'link').symlink_to({str(outside)!r})\n"
+        f"def test_it_links_out(tmp_path):\n    (tmp_path / 'link').symlink_to({str(outside)!r})\n",
+        encoding="utf-8",
+        newline="",
     )
     failed, _ = mutate.run_suite()
     assert failed == 0
@@ -102,7 +105,7 @@ def test_a_killed_run_s_temporary_files_are_swept_at_the_next_start(tmp_path, mo
     mutate = _mutate(tmp_path, monkeypatch)
     left = mutate.MUTATE_TMP / "run-left-by-a-killed-run"
     (left / "shut").mkdir(parents=True)
-    (left / "shut" / "inside.txt").write_text("x")
+    (left / "shut" / "inside.txt").write_text("x", encoding="utf-8", newline="")
     os.chmod(left / "shut", 0)
     mutate.sweep()
     assert not left.exists()
@@ -117,7 +120,7 @@ def test_the_temporary_files_live_outside_the_checkout():
 
 
 def test_a_passing_test_keeps_no_temporary_files():
-    settings = (ROOT / "pyproject.toml").read_text()
+    settings = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'tmp_path_retention_policy = "failed"' in settings
     assert "tmp_path_retention_count = 1" in settings
 
@@ -125,10 +128,10 @@ def test_a_passing_test_keeps_no_temporary_files():
 SLOW = "import time\n\ndef test_it_takes_a_while():\n    time.sleep(60)\n"
 
 STOPPED_RUN = """
-import importlib.util, pathlib, sys
-spec = importlib.util.spec_from_file_location("mutate_stopped", sys.argv[1])
-mutate = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mutate)
+import pathlib, sys, types
+mutate = types.ModuleType("mutate_stopped")
+mutate.__file__ = sys.argv[1]
+exec(compile(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"), sys.argv[1], "exec"), mutate.__dict__)
 mutate.ROOT = pathlib.Path(sys.argv[2])
 mutate.MUTATE_TMP = pathlib.Path(sys.argv[3])
 mutate.stop_cleanly()
@@ -149,9 +152,9 @@ def test_a_stopped_mutation_run_still_cleans_up(tmp_path):
 
     project, scratch = tmp_path / "project", tmp_path / "mutate-tmp"
     (project / "tests").mkdir(parents=True)
-    (project / "tests" / "test_slow.py").write_text(SLOW)
+    (project / "tests" / "test_slow.py").write_text(SLOW, encoding="utf-8", newline="")
     script = tmp_path / "stopped_run.py"
-    script.write_text(STOPPED_RUN)
+    script.write_text(STOPPED_RUN, encoding="utf-8", newline="")
     run = subprocess.Popen([sys.executable, str(script), str(ROOT / "scripts/mutate.py"), str(project), str(scratch)])
     try:
         deadline = time.monotonic() + 60

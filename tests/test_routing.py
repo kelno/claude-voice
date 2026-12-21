@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -20,7 +22,7 @@ def place(tmp_path: Path) -> routing.Place:
     repo = tmp_path / "repo"
     (repo / ".claude" / "worktrees" / "wt").mkdir(parents=True)
     (repo / "src").mkdir()
-    (repo / "src" / "a.py").write_text("x = 1\n")
+    (repo / "src" / "a.py").write_text("x = 1\n", encoding="utf-8", newline="")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     return routing.Place(repo=repo, scratchpad=scratch, home=tmp_path / "home", owner="owner-user")
@@ -162,6 +164,81 @@ def test_line_8_another_machine_or_a_plugin_restart_goes_to_the_owner(place, too
     assert out.line == 8
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api -X PUT repos/owner-user/r/pulls/12/merge",
+        "gh api -XPUT repos/owner-user/r/pulls/12/merge -f merge_method=rebase",
+        "gh api --method=put repos/owner-user/r/pulls/12/merge/",
+        "gh api repos/owner-user/r/pulls/12/merge -f merge_method=squash",  # fields make it a POST
+    ],
+)
+def test_a_merge_through_the_api_goes_to_the_owner(place, command):
+    """Line 8 names a merge by GitHub's REST API in the owner's own account, as it names gh pr
+    merge (#587). In another account, line 4 has it first."""
+    assert line_of(command, place) == 8
+
+
+#: Merges spelled with characters the command reader does not take, so they reach the owner as
+#: line 9 today. The merge check reads them as merges too, already split into words.
+QUERIED_MERGES = [
+    "gh api -X PUT repos/owner-user/r/pulls/12/merge?x=1",
+    "gh api -X PUT 'repos/owner-user/r/pulls/12/merge/?merge_method=rebase'",
+    "gh api -X PUT 'repos/owner-user/r/pulls/12/merge#top'",
+]
+GRAPHQL_MERGES = [
+    "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"X\"}) { clientMutationId } }'",
+    "gh api graphql -F 'query=mutation{mergePullRequest(input:{pullRequestId:\"X\"}){clientMutationId}}'",
+    "gh api /graphql --raw-field query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+    "gh api https://api.github.com/graphql -f query='mutation { mergePullRequest(input: {}) { x } }'",
+]
+
+
+@pytest.mark.parametrize("command", QUERIED_MERGES + GRAPHQL_MERGES)
+def test_a_merge_the_command_reader_cannot_take_goes_to_the_owner_as_unreadable(place, command):
+    assert line_of(command, place) == 9
+
+
+@pytest.mark.parametrize("command", QUERIED_MERGES)
+def test_a_merge_with_a_query_on_its_address_goes_to_the_owner(command):
+    """The merge address counts with anything after a ? or a #, which GitHub ignores."""
+    assert routing._api_standing(shlex.split(command))
+
+
+@pytest.mark.parametrize("command", GRAPHQL_MERGES)
+def test_a_merge_through_graphql_goes_to_the_owner(command):
+    """GitHub's GraphQL API merges a pull request, now or once its checks pass, as REST does."""
+    assert routing._api_standing(shlex.split(command))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -f query='{ viewer { login } }'",
+        'gh api graphql -f query=\'{ repository(owner: "o", name: "r") { mergeCommitAllowed } }\'',
+        "gh api repos/o/r/pulls -f query='mutation { mergePullRequest }'",
+        "gh api repos/owner-user/r/pulls/12/merge?x=1",
+    ],
+)
+def test_a_read_or_a_merge_word_outside_graphql_is_not_a_merge(command):
+    assert not routing._api_standing(shlex.split(command))
+
+
+def test_a_leading_slash_in_an_api_path_names_the_same_repository(place):
+    """gh api takes /repos/... as well as repos/...; both name the owner's own repository."""
+    assert line_of("gh api -X PUT /repos/owner-user/r/pulls/12/merge", place) == 8
+    assert line_of("gh api -X POST /repos/someone-else/r/issues -f title=x", place) == 4
+
+
+def test_a_write_through_the_api_in_another_account_is_seen_with_a_joined_method(place):
+    assert line_of("gh api -XPOST repos/someone-else/r/issues", place) == 4
+
+
+def test_asking_the_api_whether_a_pull_request_was_merged_is_not_a_merge(place):
+    assert line_of("gh api repos/owner-user/r/pulls/12/merge", place) != 8
+    assert line_of("gh api -X PUT repos/owner-user/r/pulls/12/reviews", place) != 8
+
+
 def test_line_8_merging_any_pull_request_goes_to_the_owner_for_now(place):
     """Step 2 lets the manager merge the session's own PR by rebase in the day; no record of it exists yet."""
     assert line_of("gh pr merge 331 --rebase", place) == 8
@@ -247,9 +324,13 @@ def test_line_14_a_git_hook_goes_to_the_owner(place):
     )
 
 
-def test_line_15_a_merge_at_night_goes_to_the_owner(place):
-    assert 15 in bash("gh pr merge 12 --rebase", place, now=NIGHT).lines
-    assert 15 not in bash("gh pr merge 12 --rebase", place, now=DAY).lines
+def test_line_15_is_retired_so_a_merge_at_night_is_judged_as_in_the_day(place):
+    """The owner made night work a standing rule on 02.12, so the hour no longer sends a merge to the owner."""
+    for command in ("gh pr merge 12 --rebase", "gh pr merge 12 --admin --rebase"):
+        at_night, in_the_day = bash(command, place, now=NIGHT), bash(command, place, now=DAY)
+        assert 15 not in at_night.lines, command
+        assert 8 in at_night.lines, command
+        assert at_night.lines == in_the_day.lines, command
 
 
 def test_line_16_a_command_outside_the_sandbox_goes_to_the_owner(place):
@@ -496,7 +577,7 @@ def home_secrets(place):
     ]
     for name in files:
         (home / name).parent.mkdir(parents=True, exist_ok=True)
-        (home / name).write_text("ghp_planted\n")
+        (home / name).write_text("ghp_planted\n", encoding="utf-8", newline="")
     return files
 
 
@@ -529,7 +610,7 @@ def test_line_1_every_secret_path_goes_to_the_owner_for_any_tool(place, home_sec
 def test_line_1_key_files_and_env_files_are_secret_even_inside_the_repo(place, name):
     target = place.repo / name
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("SECRET=1\n")
+    target.write_text("SECRET=1\n", encoding="utf-8", newline="")
     out = routing.sort("Read", {"file_path": str(target)}, place=place, now=DAY)
     assert (out.line, out.shape) == (1, False)
 
@@ -553,7 +634,7 @@ def test_line_1_a_link_to_a_secret_goes_to_the_owner(place, home_secrets):
 def test_a_tracked_env_template_is_not_secret(place, home_secrets, name):
     """Only as a regular file git tracks in the repo: untracked or a link, it is secret."""
     target = str(place.repo / name)
-    (place.repo / name).write_text("SECRET=\n")
+    (place.repo / name).write_text("SECRET=\n", encoding="utf-8", newline="")
     tracked = routing.sort("Read", {"file_path": target}, place=place, now=DAY, tracked=lambda path: True)
     assert (tracked.line, tracked.shape) == (None, True)
     untracked = routing.sort("Read", {"file_path": target}, place=place, now=DAY, tracked=lambda path: False)
@@ -592,7 +673,7 @@ def test_a_tracked_env_template_is_not_secret(place, home_secrets, name):
     ],
 )
 def test_a_read_tool_with_only_listed_options_is_a_shape(place, command):
-    (place.repo / "src" / "b.py").write_text("y = 2\n")
+    (place.repo / "src" / "b.py").write_text("y = 2\n", encoding="utf-8", newline="")
     out = bash(command, place)
     assert (out.shape, out.line) == (True, None), command
 
@@ -639,7 +720,7 @@ def test_diff_takes_two_regular_files_only(place, home_secrets):
     (place.repo / "a").mkdir()
     (place.repo / "b").mkdir()
     (place.repo / "a" / "x").symlink_to(place.home / ".netrc")
-    (place.repo / "b" / "x").write_text("")
+    (place.repo / "b" / "x").write_text("", encoding="utf-8", newline="")
     assert bash("diff a b", place).shape is False
     assert bash("diff a/ b/x", place).shape is False
     assert bash("diff src/a.py", place).shape is False
@@ -676,7 +757,18 @@ def test_the_hook_sends_the_sessions_folder_with_an_approval():
     assert phone_hook._prompt(hook_input, "")["cwd"] == "/work/repo"
 
 
-async def test_an_opened_approval_records_how_it_was_sorted_and_still_goes_to_the_owner(tmp_path, place):
+@pytest.fixture
+def charted(place):
+    """The session's repo as a git checkout the org chart knows."""
+    subprocess.run(["git", "init", "-q", str(place.repo)], check=True)
+    (place.repo / ".claude" / "org.toml").write_text(
+        '[programme]\ncode = "acme"\nname = "Acme"\n', encoding="utf-8", newline=""
+    )
+    return place
+
+
+async def test_an_opened_approval_records_how_it_was_sorted_and_still_goes_to_the_owner(tmp_path, charted):
+    place = charted
     import httpx
     from fakes import FakeClaude
 
@@ -691,7 +783,10 @@ async def test_an_opened_approval_records_how_it_was_sorted_and_still_goes_to_th
     store = Store(tmp_path / "b.db")
     oauth = OAuthProvider(store, secret, "http://127.0.0.1:8811", static_token=secret)
     manager = SessionManager(store, project_root=tmp_path / "home", client_factory=FakeClaude())
-    app = build_app(build_server(manager, oauth=oauth, conversations=lambda **k: [], live_dir=tmp_path / "live"))
+    server = build_server(
+        manager, oauth=oauth, conversations=lambda **k: [], live_dir=tmp_path / "live", org_folders=[place.repo]
+    )
+    app = build_app(server)
     body = {"session_id": "s1", "kind": "approval", "tool": "Bash", "cwd": str(place.repo)}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8811") as c:
         await c.post("/api/v1/prompts", json={**body, "input": {"command": "git push -f origin x"}}, headers=bearer)
@@ -723,20 +818,20 @@ def test_the_secret_files_are_the_same_as_the_shipped_deny_table():
 @pytest.mark.parametrize("command", ["grep -r x .", "grep -rn x src", "rg x", "find . -name a.py", "ls -R"])
 def test_a_recursive_read_over_a_secret_goes_to_the_owner_and_names_it(place, command):
     (place.repo / "src" / "deep").mkdir(parents=True, exist_ok=True)
-    (place.repo / "src" / "deep" / ".env").write_text("SECRET=1\n")
+    (place.repo / "src" / "deep" / ".env").write_text("SECRET=1\n", encoding="utf-8", newline="")
     out = bash(command, place)
     assert out.shape is False, command
     assert any(".env" in why for why in out.why), out.why
 
 
 def test_a_recursive_read_over_a_tracked_env_template_goes_through(place):
-    (place.repo / "src" / ".env.example").write_text("SECRET=\n")
+    (place.repo / "src" / ".env.example").write_text("SECRET=\n", encoding="utf-8", newline="")
     out = routing.sort("Bash", {"command": "grep -r x src"}, place=place, now=DAY, tracked=lambda path: True)
     assert out.shape is True
 
 
 def test_rg_with_no_path_walks_the_folder_it_runs_in(place):
-    (place.repo / ".env").write_text("SECRET=1\n")
+    (place.repo / ".env").write_text("SECRET=1\n", encoding="utf-8", newline="")
     assert bash("rg x", place).shape is False
     assert bash("cat src/a.py", place).shape is True
 
@@ -744,23 +839,23 @@ def test_rg_with_no_path_walks_the_folder_it_runs_in(place):
 def test_a_recursive_read_over_a_tree_past_the_bound_goes_to_the_owner(place, monkeypatch):
     monkeypatch.setattr(routing, "WALK_ENTRIES", 3)
     for n in range(5):
-        (place.repo / "src" / f"f{n}.py").write_text("")
+        (place.repo / "src" / f"f{n}.py").write_text("", encoding="utf-8", newline="")
     out = bash("grep -r x src", place)
     assert out.shape is False and any("too large" in why for why in out.why)
 
 
 def test_the_walk_skips_git_and_never_follows_a_link(place, tmp_path):
     (place.repo / ".git").mkdir(exist_ok=True)
-    (place.repo / ".git" / ".env").write_text("")
+    (place.repo / ".git" / ".env").write_text("", encoding="utf-8", newline="")
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / ".env").write_text("SECRET=1\n")
+    (outside / ".env").write_text("SECRET=1\n", encoding="utf-8", newline="")
     (place.repo / "src" / "link").symlink_to(outside)
     assert bash("grep -r x .", place).shape is True
 
 
 def test_the_grep_tool_on_a_folder_walks_it_first(place):
-    (place.repo / "src" / ".env").write_text("SECRET=1\n")
+    (place.repo / "src" / ".env").write_text("SECRET=1\n", encoding="utf-8", newline="")
     out = routing.sort("Grep", {"pattern": "x", "path": str(place.repo / "src")}, place=place, now=DAY)
     assert out.shape is False and any(".env" in why for why in out.why)
     bare = routing.sort("Grep", {"pattern": "x"}, place=place, now=DAY)
@@ -774,6 +869,33 @@ def test_a_hard_link_to_a_secret_goes_to_the_owner(place, home_secrets):
     assert bash("grep -r x .", place).shape is False
 
 
+#: The message bridges' keys, databases and send log, one file in each of their folders.
+MESSAGE_SECRETS = [
+    ".config/messages-mcp/door.toml",
+    ".config/ntfy/server.yml",
+    ".local/share/mautrix-meta/mautrix-meta.db",
+    ".local/share/synapse/homeserver.signing.key",
+    ".local/share/sms-bridge/registration.yaml",
+    ".local/share/ntfy/cache.db",
+    ".local/state/ntfy/user.db",
+    ".local/state/messages-mcp/sent.jsonl",
+]
+
+
+@pytest.mark.parametrize("name", MESSAGE_SECRETS)
+def test_the_message_bridges_files_go_to_the_owner_by_path_and_by_hard_link(place, home_secrets, name):
+    target = place.home / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x\n", encoding="utf-8", newline="")
+    for tool in ("Read", "Edit"):
+        assert routing.sort(tool, {"file_path": str(target)}, place=place, now=DAY).line == 1, (tool, name)
+    assert line_of(f"cat {target.as_posix()}", place) == 1
+    routing.SECRET_INODES.clear()
+    os.link(target, place.repo / "notes.txt")
+    assert routing.sort("Read", {"file_path": str(place.repo / "notes.txt")}, place=place, now=DAY).line == 1
+    assert bash("cat notes.txt", place).shape is False
+
+
 def test_a_hard_link_between_plain_files_is_not_secret(place, home_secrets):
     os.link(place.repo / "src" / "a.py", place.repo / "src" / "same.py")
     assert bash("cat src/same.py", place).shape is True
@@ -782,7 +904,7 @@ def test_a_hard_link_between_plain_files_is_not_secret(place, home_secrets):
 def test_a_home_folder_with_backslashes_is_read_as_it_is(tmp_path):
     home = tmp_path / "C:\\Users\\gh"
     (home / ".config").mkdir(parents=True)
-    (home / ".netrc").write_text("")
+    (home / ".netrc").write_text("", encoding="utf-8", newline="")
     repo = tmp_path / "repo"
     repo.mkdir()
     place = routing.Place(repo=repo, scratchpad=None, home=home, owner="acme")
@@ -797,7 +919,7 @@ def test_the_secret_inodes_are_found_quickly_in_a_large_home(place, home_secrets
         sub = crowded / f"d{n}"
         sub.mkdir(parents=True)
         for m in range(100):
-            (sub / f"f{m}").write_text("")
+            (sub / f"f{m}").write_text("", encoding="utf-8", newline="")
     routing.SECRET_INODES.clear()
     os.link(place.repo / "src" / "a.py", place.repo / "src" / "same.py")
     started = time.monotonic()
@@ -870,3 +992,157 @@ async def test_sorting_a_prompt_never_holds_up_the_bridge(tmp_path):
                 break
             await asyncio.sleep(0.05)
     assert listed[0]["routed"]["to"] == "owner"
+
+
+# -- before step 2: where the session is, and the options of its commands (f1-f4) -----------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff --output=/tmp/x",
+        "git diff --output /tmp/x",
+        "git log --output=x",
+        "git show -o x HEAD",
+        "git fetch --upload-pack=sh origin",
+        "git fetch --upload-pack sh origin",
+        "git commit --template=/etc/passwd",
+        "git status --no-such-option",
+        "git stash push --pathspec-from-file=/etc/x",
+    ],
+)
+def test_a_git_option_off_its_subcommands_list_is_no_shape(place, command):
+    assert bash(command, place).shape is False, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch https://example.invalid/x.git",
+        "git fetch ../elsewhere",
+        "git fetch /tmp/elsewhere main",
+        "git fetch ext::sh",
+        "git fetch origin refs/x:refs/y",
+    ],
+)
+def test_git_fetch_names_a_remote_never_a_url_or_a_path(place, command):
+    assert bash(command, place).shape is False, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv sync --python /tmp/x",
+        "uv sync --index-url https://example.invalid",
+        "uv sync --directory /tmp",
+        "uv sync -x",
+    ],
+)
+def test_uv_sync_takes_only_the_listed_flags(place, command):
+    assert bash(command, place).shape is False, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git log --oneline -n 5 --graph",
+        "git log --format=%H -1",
+        "git diff --stat --cached",
+        "git show --stat HEAD",
+        "git fetch -q --prune origin",
+        "git fetch origin main",
+        "git commit -q -m message",
+        "git commit --amend --no-edit",
+        "git switch -c feat/new",
+        "git restore --staged src/a.py",
+        "git stash list",
+        "git rebase -q --autosquash origin/main",
+        "uv sync --locked",
+        "uv sync --frozen --all-extras --dev",
+    ],
+)
+def test_the_listed_git_and_uv_options_stay_a_shape(place, command):
+    out = bash(command, place)
+    assert (out.shape, out.line) == (True, None), command
+
+
+def test_a_relative_path_is_read_against_the_sessions_own_folder(place):
+    inner = routing.Place(
+        repo=place.repo, scratchpad=place.scratchpad, home=place.home, owner=place.owner, cwd=place.repo / "src"
+    )
+    assert bash("cat a.py", inner).shape is True
+    assert bash("cat ../src/a.py", inner).shape is True  # from src, still in the repo
+    assert bash("cat ../../outside.txt", inner).shape is False
+    assert routing.sort("Read", {"file_path": "a.py"}, place=inner, now=DAY).shape is True
+
+
+def test_a_sessions_place_is_a_repo_the_chart_knows_never_its_folder_as_given(place):
+    tops = {str(place.repo / "src"): (place.repo, place.repo)}
+    found = routing.place_for(str(place.repo / "src"), [place.repo], place.home, "o", locate=tops.get)
+    assert found is not None and found.repo == place.repo and found.cwd == place.repo / "src"
+    assert routing.place_for(str(place.repo / "src"), [], place.home, "o", locate=tops.get) is None
+    assert routing.place_for("/somewhere/else", [place.repo], place.home, "o", locate=tops.get) is None
+
+
+def _git(*args):
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], check=True, capture_output=True
+    )
+
+
+@pytest.fixture
+def known_repo(tmp_path):
+    repo = tmp_path / "known"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "a.py").write_text("x = 1\n", encoding="utf-8", newline="")
+    _git("init", "-q", str(repo))
+    _git("-C", str(repo), "add", ".")
+    _git("-C", str(repo), "commit", "-q", "-m", "first")
+    return repo
+
+
+def test_a_worktree_outside_its_repo_belongs_to_that_repo_and_writes_only_in_itself(tmp_path, known_repo):
+    tree = tmp_path / "elsewhere" / "wt"
+    _git("-C", str(known_repo), "worktree", "add", "-q", str(tree))
+    found = routing.place_for(str(tree / "src"), [known_repo], tmp_path / "home", "o")
+    assert found is not None and found.repo.resolve() == tree.resolve()
+    assert os.path.realpath(known_repo) in found.reads() and found.writes() == [os.path.realpath(tree)]
+    assert bash(f"cat {known_repo.as_posix()}/src/a.py", found).shape is True
+    assert bash(f"cp src/a.py {known_repo.as_posix()}/src/b.py", found).shape is False
+    assert routing.place_for(str(tree), [], tmp_path / "home", "o") is None
+
+
+def test_a_forged_git_file_gets_no_place(tmp_path, known_repo):
+    other = tmp_path / "other"
+    _git("init", "-q", str(other))
+    forged = tmp_path / "forged"
+    forged.mkdir()
+    (forged / ".git").write_text(
+        f"gitdir: {known_repo}/.git\n", encoding="utf-8", newline=""
+    )  # claims the known repo's history
+    assert routing.place_for(str(forged), [known_repo], tmp_path / "home", "o") is None
+    pointing = tmp_path / "pointing"
+    pointing.mkdir()
+    (pointing / ".git").write_text(
+        f"gitdir: {other}/.git\n", encoding="utf-8", newline=""
+    )  # a repo the chart doesn't know
+    assert routing.place_for(str(pointing), [known_repo], tmp_path / "home", "o") is None
+
+
+def test_a_folder_git_does_not_know_has_no_place(tmp_path):
+    assert routing.toplevel(str(tmp_path)) is None
+
+
+def test_the_bridge_sorts_a_session_outside_every_known_repo_as_no_shape(tmp_path):
+    from claude_voice import org, server
+
+    repo = tmp_path / "known"
+    (repo / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    chart = org.Chart(programmes=[org.Programme(code="k", name="Known", repo=repo)])
+    assert server.chart_repos(chart) == [repo]
+    inside = server.route_prompt("Bash", {"command": "git status"}, str(repo / "src"), [], server.chart_repos(chart))
+    assert inside["shape"] is True
+    elsewhere = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(elsewhere)], check=True)
+    assert server.route_prompt("Bash", {"command": "git status"}, str(elsewhere), [], [repo])["shape"] is False

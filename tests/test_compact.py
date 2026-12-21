@@ -635,7 +635,7 @@ async def test_a_session_s_name_is_looked_up_among_running_and_compacting_sessio
     other = {**bridge["entry"], "pid": 9, "sessionId": "sid-9", "name": "Desk", "status": "idle"}
     other = {**other, "kind": "interactive", "entrypoint": "claude-desktop"}
     (bridge["live"] / "9.json").write_text(json.dumps(other), encoding="utf-8")
-    later = transcripts.transcript_path("sid-9", other["cwd"], bridge["projects"])
+    later = transcripts.transcript_path(bridge["projects"], other["cwd"], "sid-9")
     later.write_text("{}\n", encoding="utf-8")
     os.utime(later, (time.time() + 3600, time.time() + 3600))
     bridge["store"].rename("sid-7", "desk", "desk", ["old-desk"])

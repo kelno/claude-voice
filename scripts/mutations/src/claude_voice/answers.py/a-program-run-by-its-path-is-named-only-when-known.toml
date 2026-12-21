@@ -1,0 +1,5 @@
+[[rule]]
+name = "a program run by its path is named only when known"
+file = "src/claude_voice/answers.py"
+find = '^\s*return path.name if path.name in SUBCOMMAND_PROGRAMS else None$'
+replace = '    return path.name'

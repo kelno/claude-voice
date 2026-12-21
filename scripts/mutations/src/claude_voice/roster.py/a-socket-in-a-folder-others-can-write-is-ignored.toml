@@ -1,0 +1,5 @@
+[[rule]]
+name = "a socket in a folder others can write is ignored"
+file = "src/claude_voice/roster.py"
+find = '^    return _owned\(folder, owner, stat\.S_ISDIR\) and stat\.S_IMODE\(folder\.st_mode\) == 0o700$'
+replace = '    return _owned(folder, owner, stat.S_ISDIR)'

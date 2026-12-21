@@ -85,6 +85,9 @@ send_here = ["quality", "facts"]
   A folder with a root or a drive, such as `/x`, `\x` or `C:/x`, is refused on
   every system, Windows included. A folder that is not relative is left out,
   with a warning.
+- A name is said aloud and written into a manager's lines, so it is a plain
+  name: letters, digits, spaces and `. , ' ( ) -`, up to 64 characters. Any
+  other name is left out with a warning, and the code stands in for it.
 - A remote is matched against the `git remote` addresses of the session's
   folder, when no folder matched.
 - `send_here` says what to send to the role: `facts`, `proposals`,
@@ -149,6 +152,72 @@ one is flagged again. A work list that cannot be read for a moment, such as
 one being written, leaves the episode as it stands. Only the programme's name and the two counts are ever
 sent, never an item's text. The bridge remembers the episodes it flagged while
 it runs, so a restart in the middle of one flags it once more.
+
+### One idle builder
+
+The same look also watches each builder role on its own, while others work.
+When all three of these hold, the programme's manager gets one line: "Builder
+B6 idle 15 min, holding nothing; 1 free item waiting."
+
+- **Idle.** Every running session of the role has been idle for
+  `idle_after_min`. A role with no running session is left to the check above.
+- **Holds nothing.** The role holds no live claim from `cv claim`, and no taken
+  line names its exact code.
+- **A free item waits.** An item is free with no taken, done or blocked line
+  under it. If its own line names an issue, as `#12` or `arm#12`, nobody may
+  hold a live claim on that issue. A bare `#12` counts as claimed when any
+  repository of the programme has a claim on number 12.
+
+When every builder is idle, only the line above is sent, never one per role.
+When a claim on the programme's repositories is held by a name that is none of
+its role codes, nothing is sent, since who holds what cannot be told. Only the
+role's name and the count leave the bridge, never an item's text. The episode
+ends when the role moves, takes a claim or a taken line, or no free item is
+left. Claims that cannot be read for a moment leave every episode as it stands.
+
+### A silent manager
+
+The same look also watches each programme's manager. When every running
+session of the `manager` role has been idle for 30 minutes, and the work list
+has items taken and not done, or waiting, the voice gets one `whats_new` item
+of kind `silent_manager`: "Acme Robots: the manager has been silent 30 minutes
+while 1 item is taken and 2 wait." It comes once per episode, with the same
+night rule. A manager that is busy, or waiting on a question, is never silent.
+A programme with no manager running is left alone. Nothing is sent to any
+session, and nothing is restarted or stopped.
+
+### A role with no movement
+
+A taken line in the work list names the role that took the item, by its code:
+`b6: taken 10:15`. The code must equal a role code in that programme's org file
+exactly. A session name, a title, another case or another programme's code
+names nothing.
+
+An issue a role holds with `cv claim` counts as taken too. The holder is the
+role the bridge started, never a name a session typed, and it must also equal a
+role code in the org file. Once the claim is released, the item is no longer
+taken.
+
+A claim also lapses when every running session of its holder has shown no
+movement for two hours. Movement is a transcript that grew or a status that
+changed; a session inside a tool call is moving. A holder with no running
+session keeps its claim. Another role may then take the issue, and only the old
+holder's sessions are told.
+
+Only a builder the bridge started as its role can claim. The bridge's health
+check names each running builder role it did not start that way, with the fix:
+close that session and start it again by its role.
+
+When none of that role's running sessions has moved for 30 minutes, the
+programme's manager gets one line: "Builder B6 has shown no movement for 30 min
+on a taken item." Movement means the conversation grew or the status changed.
+A session whose last entry is a tool call with no result yet never counts as
+still, so a long test run is left alone. A role with no running session is left
+to the idle check above.
+
+Only the role's name from the org file is sent, never the item's text. The
+episode ends when the role moves, or the item is done or no longer taken. The
+bridge never types into the working session, and stops or restarts nothing.
 
 ## Which files the bridge reads
 

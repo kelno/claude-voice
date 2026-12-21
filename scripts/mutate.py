@@ -14,6 +14,17 @@ repository root:
 main's run; in a check, the readable table also goes to the run's summary page.
 Neither is ever committed.
 
+`--changed-since origin/main` runs only the rows added or changed since that
+commit, so a batch finds a weak test in minutes before it is pushed. It writes
+no evidence, since it measures only part of the table.
+
+`--files-changed-since SHA` is what continuous integration runs (batch-only-checks
+v1.1 §8 to v1.4). It takes every rule whose row, source file or test files changed,
+or whose test imports a changed module under tests/. A change to a gate file or to
+what judges the run takes every rule, and so does a SHA that is not an ancestor here.
+A row deleted, or moved out of the rows, fails the run unless the pull request's body,
+in ROWS_REMOVED, has `Row removed: <rule> - <reason>`.
+
 A kill is not enough on its own. A mutation breaks whatever it breaks, and it
 can break a test for an incidental reason — a documented example whose output
 happened to change — leaving a rule looking guarded when nothing guards it. So
@@ -25,9 +36,11 @@ what requires that test to exist in the first place.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -39,7 +52,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -113,6 +126,83 @@ def all_rows(table: pathlib.Path = TABLE, folder: pathlib.Path = ROWS) -> list[d
     return [rule for _, rule in found]
 
 
+def named_row(rows: list[dict], name: str) -> list[dict]:
+    """The one row called `name`, to prove it alone before a push."""
+    found = [rule for rule in rows if rule["name"] == name]
+    if not found:
+        raise SystemExit(f"no row is named {name!r}; a row's name is its `name =` line")
+    return found
+
+
+def new_or_changed(now: list[dict], before: list[dict]) -> list[dict]:
+    """The rows in `now` that are not word for word among `before`."""
+    return [rule for rule in now if rule not in before]
+
+
+def _git(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
+    # A file monitor the repository's own settings name would otherwise start with diff and ls-files.
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "core.fsmonitor=false", *args], capture_output=True, text=True, check=False
+    )
+
+
+def changed_since(ref: str, root: pathlib.Path = ROOT) -> list[dict]:
+    """The rows added or changed since the commit `ref`, in the order a full run takes them.
+
+    Only files git says changed are read at `ref`, so a run over a batch costs one read per
+    changed row file. Git is asked for names and raw file contents only, never a diff tool,
+    filter or file monitor a repository's own settings could name. `ref` is turned into a
+    commit id first, so git never reads it as one of its own options.
+    """
+    resolved = _git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
+    if resolved.returncode:
+        raise SystemExit(f"--changed-since {ref[:40]!r} is not a commit")
+    commit = resolved.stdout.strip()
+    before: list[dict] = []
+    now: list[dict] = []
+    for was, is_now in _row_texts(commit, root):
+        before += tomllib.loads(was).get("rule", []) if was else []
+        now += tomllib.loads(is_now).get("rule", []) if is_now else []
+    fresh = new_or_changed(now, before)
+    return [rule for rule in all_rows(root / TABLE.relative_to(ROOT), root / ROWS.relative_to(ROOT)) if rule in fresh]
+
+
+def _row_texts(commit: str, root: pathlib.Path) -> list[tuple[str, str]]:
+    """Each row file changed since `commit`: its text then and now, empty where it was not."""
+    where = [TABLE.relative_to(ROOT).as_posix(), ROWS.relative_to(ROOT).as_posix()]
+    listed = _git(root, "diff", "--name-only", "--no-ext-diff", "--no-renames", commit, "--", *where)
+    named = _git(root, "ls-files", "--others", "--exclude-standard", "--", *where)
+    if listed.returncode or named.returncode:
+        raise SystemExit(f"git could not list the changed rows: {(listed.stderr or named.stderr).strip()[:200]}")
+    texts = []
+    for name in sorted(set(listed.stdout.splitlines()) | set(named.stdout.splitlines())):
+        old = _git(root, "cat-file", "blob", f"{commit}:{name}")
+        now = (root / name).read_text(encoding="utf-8") if (root / name).exists() else ""
+        texts.append((old.stdout if old.returncode == 0 else "", now))
+    return texts
+
+
+#: A pull request's line naming a row it removes on purpose, and why (batch-only-checks v1.4).
+ROW_REMOVED = re.compile(r"^Row removed: (.+?) - \S", re.MULTILINE)
+
+
+def removals_named(body: str) -> set[str]:
+    """The rules a pull request's body names as removed on purpose."""
+    return {name.strip() for name in ROW_REMOVED.findall(body)}
+
+
+def removed_rows(commit: str, named: set[str], root: pathlib.Path = ROOT) -> list[str]:
+    """Each row deleted since `commit`, or moved out of the rows, that the body gives no reason for.
+
+    A row moved within the rows keeps its name and is no removal: it is selected as changed.
+    """
+    texts = _row_texts(commit, root)
+    said = _load(VOICE_CHECKS / "gates.py").row_changes([was for was, _ in texts], [now for _, now in texts])
+    excused = {f"deletes the row {name!r}" for name in named}
+    # RULE: a removed mutation row fails the selected run unless the body names it
+    return [line for line in said if not line.startswith("changes the row") and line not in excused]
+
+
 def misfiled(folder: pathlib.Path = ROWS) -> list[str]:
     """Row files that hold other than one row, or sit where their rule does not put them."""
     found = []
@@ -149,36 +239,206 @@ def switched_off(text: str, rule: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
-#: A rule's marker in the source, as the evidence checks read it.
-MARKER = re.compile(r"^[ \t]*#\s*RULE:\s*(.+?)\s*$")
+def _load(path: pathlib.Path) -> Any:
+    """A module loaded by its path: the bridge installs neither voice-checks nor its own scripts."""
+    spec = importlib.util.spec_from_file_location(f"mutate_{path.stem}", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"can't load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-#: How far from its marker, either way, a rule's own line is looked for.
-NEAR = 8
+VOICE_CHECKS = ROOT / "packages" / "voice-checks" / "src" / "voice_checks"
+
+#: A rule's marker in the source, as the evidence checks read it. Spelled once, in voice-checks.
+MARKER: re.Pattern[str] = _load(VOICE_CHECKS / "left_behind.py").MARKER
+
+#: What judges a mutation run, beside the gate files. A change to one runs the whole table.
+JUDGES = ("scripts/mutate.py", "scripts/shards.py", "scripts/ratchet.py", "tests/conftest.py", "tests/fakes*.py")
+#: Gate paths that select only their own rules: a row selects itself, and a script its rules.
+OWN_RULES_ONLY = ("**/scripts/mutations/**", "scripts/**")
 
 
-def left_behind(text: str, rule: dict[str, object]) -> int | None:
-    """The line where a stopped run left this rule switched off, or None.
+def matches(path: str, globs: Iterable[str]) -> bool:
+    """Whether a repo-relative path is one of the globs, read as the gate list reads them."""
+    return bool(_load(VOICE_CHECKS / "gates.py").gate(path, globs))
 
-    A rule's line sits near its marker, nearly always just below it. When no line near
-    the marker matches the row's pattern any more, but one is the row's replacement, the
-    run swapped the line in and never put it back. The replacement on its own proves
-    nothing: `return None` or `pass` stand in many files on purpose.
+
+def whole_table_paths(root: pathlib.Path = ROOT) -> list[str]:
+    """The paths whose change runs every rule (batch-only-checks v1.3 b).
+
+    The gate files, the judges of the run, and every path that runs every check in CI.
     """
-    lines = text.splitlines()
-    marks = [i for i, line in enumerate(lines) if (m := MARKER.search(line)) and m.group(1) == rule["name"]]
-    if not marks:
+    gates = _load(VOICE_CHECKS / "gates.py").paths(root)
+    # RULE: a change to a script or a row selects only its own rules
+    kept = [glob for glob in gates if glob not in OWN_RULES_ONLY]
+    return sorted({*kept, *JUDGES, *_load(ROOT / "scripts" / "ci_scope.py").EVERYTHING})
+
+
+def imported_files(test_file: pathlib.Path, root: pathlib.Path = ROOT) -> set[str]:
+    """The files under tests/ that a test file imports, read from its text without running it."""
+    tree = ast.parse(test_file.read_text(encoding="utf-8"))
+    names = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    names |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+    found = set()
+    for name in names:
+        dotted = name.removeprefix("tests.").replace(".", "/")
+        for place in (f"tests/{dotted}.py", f"tests/{dotted}/__init__.py"):
+            if (root / place).is_file():
+                found.add(place)
+    return found
+
+
+def source_imports(source: pathlib.Path, root: pathlib.Path = ROOT) -> set[str]:
+    """The files under src/ that a source file imports, read from its text without running it.
+
+    Used only with --follow-source-imports (batch-only-checks v1.2 f3), off until measured.
+    """
+    if not source.is_file():
+        return set()
+    dotted: set[str] = set()
+    for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            dotted |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            dotted |= _from_names(node, source, root)
+    places = (f"src/{name.replace('.', '/')}{end}" for name in dotted for end in (".py", "/__init__.py"))
+    return {place for place in places if (root / place).is_file()}
+
+
+def _from_names(node: ast.ImportFrom, source: pathlib.Path, root: pathlib.Path) -> set[str]:
+    """The dotted names a `from` import may mean: its module, and each name as a module in it."""
+    module = node.module or ""
+    if node.level:
+        package = ".".join(source.relative_to(root / "src").parent.parts[: -(node.level - 1) or None])
+        module = f"{package}.{module}".strip(".")
+    return {module, *(f"{module}.{alias.name}" for alias in node.names)}
+
+
+def _source_reached(rule: dict, changed: set[str], sources_of: Callable[[str], set[str]] | None) -> bool:
+    """With the option on, whether the rule's source imports a changed module."""
+    # RULE: with the option a rule whose source imports a changed module is selected
+    return sources_of is not None and bool(changed.intersection(sources_of(rule["file"])))
+
+
+def _touches(rule: dict, changed: set[str], files_of: Callable[[str], list[str]], imports_of: Callable) -> bool:
+    """Whether a change reaches what a rule's verdict rests on: its source, its tests, their helpers."""
+    # RULE: a rule whose source changed is selected
+    if rule["file"] in changed:
+        return True
+    tests = files_of(test_name_for(rule["name"]))
+    # RULE: a rule whose test file changed is selected
+    if changed.intersection(tests):
+        return True
+    # RULE: a rule whose test imports a changed tests module is selected
+    return any(changed.intersection(imports_of(test)) for test in tests)
+
+
+def _rows_changed(rows: list[dict], touched: set[str], fresh: list[dict]) -> list[dict]:
+    """The rows added or changed, and those whose file changed: a row moved within the rows is
+    word for word the same, so its file's old place is what changed."""
+    where = ROWS.relative_to(ROOT).as_posix()
+    return [rule for rule in rows if rule in fresh or f"{where}/{row_path(rule)}" in touched]
+
+
+def selected(
+    rows: list[dict],
+    changed: list[str],
+    fresh: list[dict],
+    whole: Iterable[str],
+    files_of: Callable[[str], list[str]],
+    imports_of: Callable[[str], set[str]],
+    sources_of: Callable[[str], set[str]] | None = None,
+) -> list[dict]:
+    """The rows a change reaches, in their order; every row when it reaches what judges them all.
+
+    `fresh` holds the rows added or changed; `files_of` gives a test's files, `imports_of` a
+    test file's helpers under tests/, and `sources_of`, when given, a source file's imports.
+    """
+    # RULE: a change to a whole table path selects every rule
+    if any(matches(path, whole) for path in changed):
+        return list(rows)
+    touched = set(changed)
+    picked = _rows_changed(rows, touched, fresh)
+    picked += [rule for rule in rows if _source_reached(rule, touched, sources_of)]
+    # RULE: a rule whose row changed is selected
+    return [rule for rule in rows if rule in picked or _touches(rule, touched, files_of, imports_of)]
+
+
+def selection_base(before: str, root: pathlib.Path = ROOT) -> str | None:
+    """The commit a run selects from, or None when the change cannot be traced and runs everything.
+
+    A push names `before`: all zeros for a new branch, a commit gone from the clone, or one a
+    forced push left off the branch. None of those says what changed, so none selects.
+    """
+    if not re.fullmatch(r"[0-9a-f]{7,64}", before) or set(before) == {"0"}:
         return None
-    near = [i for i in range(max(marks[0] - NEAR, 0), min(marks[0] + NEAR + 1, len(lines))) if i != marks[0]]
-    if any(re.search(str(rule["find"]), lines[i]) for i in near):
+    known = _git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{before}^{{commit}}")
+    if known.returncode:
         return None
-    replacement = str(rule["replace"]).strip()
-    below = sorted(near, key=lambda i: (i < marks[0], abs(i - marks[0])))  # below the marker first
-    return next((i for i in below if lines[i].strip() == replacement), None)
+    commit = known.stdout.strip()
+    ancestor = _git(root, "merge-base", "--is-ancestor", commit, "HEAD")
+    # RULE: a push that cannot be traced runs the whole table
+    return commit if ancestor.returncode == 0 else None
+
+
+def files_changed(base: str, root: pathlib.Path = ROOT) -> list[str]:
+    """Every file changed since `base`, a moved file under both its names, and new untracked ones.
+
+    It diffs the checkout against `base`. On a pull request the checkout is GitHub's merge
+    commit, so a change main made after `base` is counted too, which selects more, never less.
+    """
+    listed = _git(root, "diff", "--name-only", "--no-ext-diff", "--no-renames", base)
+    named = _git(root, "ls-files", "--others", "--exclude-standard")
+    if listed.returncode or named.returncode:
+        raise SystemExit(f"git could not list the changed files: {(listed.stderr or named.stderr).strip()[:200]}")
+    return sorted(set(listed.stdout.splitlines()) | set(named.stdout.splitlines()))
+
+
+def select_since(ref: str, root: pathlib.Path = ROOT, follow_sources: bool = False) -> list[dict]:
+    """The rows whose rule a change since `ref` reaches; every row when it cannot be traced."""
+    rows = all_rows(root / TABLE.relative_to(ROOT), root / ROWS.relative_to(ROOT))
+    base = selection_base(ref, root)
+    if base is None:
+        print(f"{ref[:12]!r} is not on this branch's history here, so every rule runs")  # noqa: T201
+        return rows
+    return selected(
+        rows,
+        files_changed(base, root),
+        changed_since(base, root),
+        whole_table_paths(root),
+        files_naming,
+        lambda path: imported_files(root / path, root),
+        (lambda path: source_imports(root / path, root)) if follow_sources else None,
+    )
+
+
+def repeated_markers(path: str, text: str) -> list[str]:
+    """Each rule marked more than once in one file, with the lines of its first two markers.
+
+    The checks read a rule's first marker only, so a second one would never be read.
+    """
+    first: dict[str, int] = {}
+    said = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if (m := MARKER.search(line)) is None:
+            continue
+        if m.group(1) not in first:
+            first[m.group(1)] = number
+        elif first[m.group(1)] > 0:
+            said.append(f"{path}: {m.group(1)!r} is marked on lines {first[m.group(1)]} and {number}")
+            first[m.group(1)] = 0  # named once, however many more follow
+    return said
 
 
 def ambiguous(text: str, rule: dict[str, object]) -> str | None:
-    """Why a row's pattern leaves its line unclear, or None when it names one line.
+    """Why a row's pattern leaves its line unclear, as one sentence, or None when it does not.
+
+    The sentence comes back only when the pattern matches two or more lines and the row has
+    no occurrence. It is None when the row names an occurrence, which settles the line, and
+    when the pattern matches one line or none. A pattern that matches nothing is not judged
+    here: line_of stops the run when it looks for that rule's line.
 
     A pattern on several lines with no occurrence took the first of them. New code above
     the rule, with the same words, then took the rule's place, and the run tested that.
@@ -246,6 +506,44 @@ def sweep() -> None:
         _remove(left)
 
 
+#: The runner's own source. Its rows switch its own lines off in turn, as any other file's do.
+SELF = "scripts/mutate.py"
+
+
+def check_self() -> None:
+    """Put the runner back first, if a run was killed while one of its own lines was off.
+
+    Every other repair stands on this one, so no row ever switches it off. The process now
+    running was read from the mutated file, so once the file is back it starts over.
+    """
+    if not RECOVERY.is_file():
+        return
+    kept = json.loads(RECOVERY.read_text(encoding="utf-8"))
+    path = ROOT / SELF
+    if kept["file"] != SELF or path.read_bytes() == kept["original"].encode("utf-8"):
+        return
+    if path.read_bytes() != kept["mutated"].encode("utf-8"):
+        msg = (
+            f"{SELF} was left mutated by a killed run and has changed since; not touching it."
+            f" Put it back with: git -C {ROOT} restore {SELF}"
+        )
+        raise SystemExit(msg)
+    path.write_bytes(kept["original"].encode("utf-8"))
+    RECOVERY.unlink()
+    print(f"repaired {SELF}, left mutated by a run that was killed; starting again", flush=True)  # noqa: T201
+    os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])  # noqa: S606 - the same run, restored
+
+
+def in_order(rows: list[dict]) -> list[dict]:
+    """Every row, the runner's own last, each group in the order it came.
+
+    A row of the runner's own is the one that can leave the runner itself broken when a run
+    is killed. Last, every other file's evidence is already gathered by then.
+    """
+    # RULE: the runner's own rows run last
+    return sorted(rows, key=lambda rule: rule["file"] == SELF)
+
+
 def repair() -> None:
     """Put back a file an earlier run was killed in the middle of mutating."""
     if not RECOVERY.is_file():
@@ -253,7 +551,7 @@ def repair() -> None:
     kept = json.loads(RECOVERY.read_text(encoding="utf-8"))
     path = ROOT / kept["file"]
     if path.read_text(encoding="utf-8") == kept["mutated"]:
-        path.write_text(kept["original"], encoding="utf-8")
+        path.write_text(kept["original"], encoding="utf-8", newline="")
         print(f"repaired {kept['file']}, left mutated by a run that was killed")  # noqa: T201
     else:
         print(f"{kept['file']} was left mutated and has since changed; not touching it")  # noqa: T201
@@ -267,7 +565,7 @@ def restore(path: pathlib.Path, original: str, mutated: str) -> bool:
         # which is a silent way to lose somebody's work.
         # RULE: a file changed during the run is never restored over
         return False
-    path.write_text(original, encoding="utf-8")
+    path.write_text(original, encoding="utf-8", newline="")
     return True
 
 
@@ -304,9 +602,7 @@ def run_suite(targets: list[str] | None = None) -> tuple[int, list[str]]:
     temporary.mkdir()
     # A mutant that switches off a cleanup leaks into the suite's temporary folder. Pointing that
     # here keeps the leak in this run's folder, removed below, out of the machine's.
-    # Not marked as a rule: none of this file's rules has a mutation row yet, so a marker would
-    # claim evidence nobody gathers. Its test is
-    # test_a_mutant_s_leaked_temporary_folder_stays_inside_the_run_s_own_folder.
+    # RULE: a mutant's leaked temporary folder stays inside the run's own folder
     env["TMPDIR"] = str(temporary)
     try:
         hung = _pytest(targets or [], temporary, output, env)
@@ -407,23 +703,294 @@ def stop_cleanly() -> None:
             signal.signal(getattr(signal, name), stop)
 
 
-def main() -> int:
-    """Mutate every rule in turn, restore the tree, and report."""
+def _checked(parser: argparse.ArgumentParser) -> argparse.Namespace:
+    """The command line, refused where its options cannot go together."""
+    args = parser.parse_args()
+    if args.changed_since and args.changed_since.startswith("-"):
+        # git would read such a ref as one of its own options, such as --output=FILE
+        parser.error("--changed-since takes a commit, not an option")
+    if args.changed_since and (args.json or args.write):
+        parser.error("--changed-since runs only some rows, so it writes no evidence; drop --json and --write")
+    if args.files_changed_since is not None and (args.changed_since or args.write):
+        parser.error("--files-changed-since runs a selection: not with --changed-since, and it writes no evidence")
+    if args.row is not None:
+        _check_one_row(parser, args)
+    if args.plan is not None:
+        _check_sharded(parser, args)
+    elif args.shard or args.merge:
+        parser.error("--shard and --merge need --plan, the file the plan step wrote")
+    return args
+
+
+def _check_one_row(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """A run of one row proves that row only: it writes nothing, and takes no other selection."""
+    if args.json or args.write:
+        parser.error("--row runs one row, so it writes no evidence; drop --json and --write")
+    if args.changed_since or args.files_changed_since is not None:
+        parser.error("--row names its one row; drop --changed-since and --files-changed-since")
+
+
+def judges_removals(event: str) -> bool:
+    """Whether this run judges removed rows: a pull request does, with the body that names them.
+
+    Main's push has no body. The batch that removed a row was judged on its pull request, so the
+    push that lands it is not judged again.
+    """
+    # RULE: removed rows are judged on pull requests and not again on mains push
+    return event != "push"
+
+
+def _unnamed_removals(since: str, root: pathlib.Path = ROOT) -> bool:
+    """Say each row removed since `since` that the body in ROWS_REMOVED gives no reason for."""
+    base = selection_base(since, root)
+    judged = judges_removals(os.environ.get("GITHUB_EVENT_NAME", ""))
+    # RULE: a base that cannot be traced fails the removed row check
+    untraced = judged and base is None
+    if untraced:
+        print(f"REMOVED  {since[:12]!r} cannot be traced here, so no row can be shown kept")  # noqa: T201
+    gone = removed_rows(base, removals_named(os.environ.get("ROWS_REMOVED", "")), root) if judged and base else []
+    for line in gone:
+        print(f"REMOVED  {line}")  # noqa: T201
+        # RULE: a removed row is named in the log as well
+        print(f"mutation: {line}", file=sys.stderr)  # noqa: T201
+    if gone:
+        print("Name each on a line of the body: Row removed: <rule> - <reason>")  # noqa: T201
+    return bool(gone) or untraced
+
+
+def _nothing_selected(since: str, to: pathlib.Path | None) -> int:
+    """A selection that reaches no rule passes, and says so in the tally the ratchet reads."""
+    print(f"no rule's row, source or tests changed since {since[:12]}")  # noqa: T201
+    # RULE: a selection that reaches no rule passes the ratchet
+    print("\n0/0 rules turned off the test that names them")  # noqa: T201
+    publish(to, [])
+    return 0
+
+
+def _chosen(changed_since_ref: str | None, files_since: str | None, follow_sources: bool = False) -> list[dict]:
+    """The rows this run takes: a selection, the rows changed, or every row."""
+    if files_since is not None:
+        return select_since(files_since, follow_sources=follow_sources)
+    return changed_since(changed_since_ref) if changed_since_ref else all_rows()
+
+
+def _parser() -> argparse.ArgumentParser:
+    """The command line this check takes."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", type=pathlib.Path, help="write the evidence table here")
     parser.add_argument("--json", type=pathlib.Path, help="write the run's figures here, for the checks to keep")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--changed-since",
+        metavar="REF",
+        help="run only the rows added or changed since this commit, such as origin/main, before a push",
+    )
+    parser.add_argument(
+        "--files-changed-since",
+        metavar="SHA",
+        help="run only the rules whose row, source or tests changed since this commit; every rule"
+        " when it is not an ancestor here. ROWS_REMOVED holds the body that names removed rows",
+    )
+    parser.add_argument(
+        "--follow-source-imports",
+        action="store_true",
+        help="with --files-changed-since, also the rules whose source imports a changed src/ module;"
+        " off until two batches have measured it",
+    )
+    parser.add_argument(
+        "--row", metavar="NAME", help="run only the row with this name, to prove its test before a push"
+    )
+    parser.add_argument(
+        "--plan",
+        type=pathlib.Path,
+        metavar="FILE",
+        help="the shard plan: written with --files-changed-since, read with --shard or --merge",
+    )
+    parser.add_argument("--shards", type=int, default=6, help="with --plan, how many shards the rows are dealt to")
+    parser.add_argument("--shard", metavar="I/N", help="run shard I of N from --plan; --json is its file")
+    parser.add_argument(
+        "--merge",
+        type=pathlib.Path,
+        nargs="+",
+        metavar="SHARD_FILE",
+        help="judge every shard's file against --plan; --json gets the figures of one run",
+    )
+    return parser
 
+
+def _check_sharded(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """A sharded run is one of three steps, each with only the options it reads."""
+    if args.shard and args.merge:
+        parser.error("--shard runs one shard and --merge judges them all; give one")
+    if args.changed_since or args.write or args.row is not None:
+        parser.error("--plan is CI's split run; drop --changed-since, --write and --row")
+    if (args.shard or args.merge) and (args.json is None or args.files_changed_since is not None):
+        parser.error("--shard and --merge read the plan's selection and need --json to write to")
+    if not (args.shard or args.merge) and args.files_changed_since is None:
+        parser.error("--plan alone writes the plan, from --files-changed-since")
+    if args.shards < 1:
+        parser.error("--shards takes one or more")
+
+
+def main() -> int:
+    """Mutate every rule in turn, restore the tree, and report."""
+    args = _checked(_parser())
+
+    check_self()
     stop_cleanly()
     repair()
     sweep()
+    if args.plan is not None:
+        return _sharded(args)
+    if args.files_changed_since is not None and _unnamed_removals(args.files_changed_since):
+        return 1
+    chosen = _chosen(args.changed_since, args.files_changed_since, args.follow_source_imports)
+    rules = in_order(named_row(chosen, args.row) if args.row is not None else chosen)
     # RULE: an empty rule table is not a crash
-    # A scaffolded repository starts with a table of comments and no rows.
-    rules = all_rows()
     if not rules:
-        print(f"no rules in {ROWS.relative_to(ROOT)} yet; add one file per rule the code enforces")  # noqa: T201
+        return _none_to_run(args)
+    results, bad_rows, lost = _run_rules(rules)
+    failing = _tally(results, bad_rows, lost)
+    if args.write:
+        args.write.write_text(report(results, *_weak(results)), encoding="utf-8", newline="")
+    publish(args.json, results)
+    return 1 if failing else 0
+
+
+def _none_to_run(args: argparse.Namespace) -> int:
+    """What a run with no rule to take says and returns: a selection, or a table with no rows."""
+    if args.files_changed_since is not None:
+        return _nothing_selected(args.files_changed_since, args.json)
+    if args.changed_since:
+        print(f"no rows added or changed since {args.changed_since}")  # noqa: T201
         return 0
-    results = []
+    # A scaffolded repository starts with a table of comments and no rows.
+    print(f"no rules in {ROWS.relative_to(ROOT).as_posix()} yet; add one file per rule the code enforces")  # noqa: T201
+    return 0
+
+
+def _split() -> Any:
+    """The shard rules, read from disk afresh, as a row of their own may have switched one off."""
+    spec = importlib.util.spec_from_file_location("mutation_shards", ROOT / "scripts/shards.py")
+    assert spec is not None and spec.loader is not None  # noqa: S101 - the file sits beside this one
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _head() -> str:
+    """The commit this checkout stands on."""
+    return _git(ROOT, "rev-parse", "HEAD").stdout.strip()
+
+
+def _sharded(args: argparse.Namespace) -> int:
+    """One of the three steps of CI's split run: the plan, one shard, or the merge."""
+    split = _split()
+    if args.merge:
+        return _merge(split, args)
+    if args.shard:
+        return _shard(split, args)
+    return _plan(split, args)
+
+
+def _plan(split: Any, args: argparse.Namespace) -> int:
+    """Select the rows once, deal them to the shards, and write the plan every shard reads."""
+    since = args.files_changed_since
+    if _unnamed_removals(since):
+        return 1
+    chosen = in_order(select_since(since, follow_sources=args.follow_source_imports))
+    rows = split.keyed([(str(row_path(rule)), rule) for rule in chosen])
+    run = f"{os.environ.get('GITHUB_RUN_ID', 'local')}.{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
+    planned = split.plan(rows, since, _head(), args.shards, run, SELF)
+    args.plan.write_text(json.dumps(planned, indent=2) + "\n", encoding="utf-8", newline="")
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with pathlib.Path(out).open("a", encoding="utf-8", newline="") as page:
+            page.write("".join(f"{line}\n" for line in split.outputs(planned)))
+    print(f"planned {planned['count']} rows in {args.shards} shards")  # noqa: T201
+    return 0
+
+
+def _shard(split: Any, args: argparse.Namespace) -> int:
+    """Run one shard's own rows, on the plan's commit only, and write its file once all are back."""
+    planned = json.loads(args.plan.read_text(encoding="utf-8"))
+    found = re.fullmatch(r"(\d+)/(\d+)", args.shard)
+    if not found or int(found[2]) != planned["shards"] or int(found[1]) >= planned["shards"]:
+        raise SystemExit(f"--shard {args.shard} is not one of the plan's {planned['shards']} shards")
+    problem = split.head_problem(planned, _head())
+    if problem:
+        raise SystemExit(problem)
+    index = int(found[1])
+    rules = split.shard_rows(planned, index)
+    results, bad_rows, lost = _run_rules(rules)
+    failing = _tally(results, bad_rows, lost)
+    rows = _statuses(planned["lists"][index], rules, results, bad_rows, lost)
+    args.json.write_text(
+        json.dumps(split.shard_file(planned, index, rows), indent=2) + "\n", encoding="utf-8", newline=""
+    )
+    return 1 if failing else 0
+
+
+def _statuses(keys: list[str], rules: list[dict], results: list[Result], bad: list[str], lost: list[str]) -> list[dict]:
+    """Each of a shard's rows with what became of it, in the shard's order."""
+    ran = {result[0]: result for result in results}
+    rows = []
+    for key, rule in zip(keys, rules, strict=True):
+        row: dict[str, Any] = {"key": key, "name": rule["name"], "file": rule["file"]}
+        if rule["name"] in bad:
+            row["status"] = "BROKEN"
+        elif rule["name"] in ran:
+            _, _, count, own, by_own = ran[rule["name"]]
+            verdict = "KILLED" if by_own else ("BY LUCK" if count else "SURVIVED")
+            row |= {"tests_red": count, "own_test": own, "own_test_red": by_own}
+            row["status"] = "CHANGED" if rule["file"] in lost else verdict
+        rows.append(row)
+    return rows
+
+
+def _shard_doc(path: pathlib.Path) -> Any:
+    """One shard's file as sent, or None when it is missing or not JSON."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _merge(split: Any, args: argparse.Namespace) -> int:
+    """Judge every shard's file against the plan; write one run's figures only when all pass."""
+    planned = _shard_doc(args.plan)
+    if not isinstance(planned, dict):
+        print("mutation: there is no plan; the plan job's log says why", file=sys.stderr)  # noqa: T201
+        return 1
+    sent: dict[int, Any] = {}
+    problems = []
+    for path in args.merge:
+        doc = _shard_doc(path)
+        index = doc.get("index") if isinstance(doc, dict) else None
+        if isinstance(index, int) and index not in sent:
+            sent[index] = doc
+        elif doc is not None:
+            problems.append(f"{path.name} is not one shard's own file")
+    problems += split.merge_problems(planned, sent, json.loads(os.environ.get("NEEDS") or "{}"))
+    for problem in problems:
+        print(f"mutation: {problem}", file=sys.stderr)  # noqa: T201
+    if problems:
+        return 1
+    results = split.results(planned, sent)
+    _tally(results, [], [])
+    publish(args.json, results)
+    return 0
+
+
+#: One rule's run: its name, its file, the tests gone red, its own test's name, and whether that one went red.
+Result = tuple[str, str, int, str, bool]
+
+
+def _run_rules(rules: list[dict]) -> tuple[list[Result], list[str], list[str]]:
+    """Turn each rule's line off in turn and run its tests, putting the line back after.
+
+    Gives the results, the rows that could not be run, and the files changed while mutated.
+    """
+    results: list[Result] = []
     lost: list[str] = []
     bad_rows: list[str] = []
     standing: tuple[pathlib.Path, str, str] | None = None
@@ -434,21 +1001,15 @@ def main() -> int:
             # bulk snapshot taken up front is restored over anything edited
             # since, and losing an edit that way costs more than the run.
             text = path.read_text(encoding="utf-8")
-            unclear = ambiguous(text, rule)
-            if unclear:
+            mutated, fault = _mutated_or_fault(text, rule)
+            if fault:
                 bad_rows.append(rule["name"])
-                print(f"BROKEN   {rule['name']}: {unclear}")  # noqa: T201
-                continue
-            mutated = switched_off(text, rule)
-            why = broken(rule["file"], mutated)
-            if why:
-                bad_rows.append(rule["name"])
-                print(f"BROKEN   {rule['name']}: the replacement is not valid code ({why})")  # noqa: T201
+                print(f"BROKEN   {rule['name']}: {fault}")  # noqa: T201
                 continue
             RECOVERY.write_text(
-                json.dumps({"file": rule["file"], "original": text, "mutated": mutated}), encoding="utf-8"
+                json.dumps({"file": rule["file"], "original": text, "mutated": mutated}), encoding="utf-8", newline=""
             )
-            path.write_text(mutated, encoding="utf-8")
+            path.write_text(mutated, encoding="utf-8", newline="")
             standing = (path, text, mutated)
             # Only the files holding the rule's own test: the suite once per rule outgrew
             # the time the check has. A rule with no test of its own runs the whole suite.
@@ -457,17 +1018,38 @@ def main() -> int:
                 lost.append(rule["file"])
             standing = None
             RECOVERY.unlink(missing_ok=True)
-            # A kill by some other test is not evidence about this rule.
-            own = test_name_for(rule["name"])
-            by_its_own = own in failed
-            results.append((rule["name"], rule["file"], count, own, by_its_own))
-            verdict = "KILLED  " if by_its_own else ("BY LUCK " if count else "SURVIVED")
-            print(f"{verdict} {rule['name']}: {count}")  # noqa: T201
+            results.append(_judged(rule, count, failed))
     finally:
         if standing is not None:
             restore(*standing)
         RECOVERY.unlink(missing_ok=True)
+    return results, bad_rows, lost
 
+
+def _mutated_or_fault(text: str, rule: dict) -> tuple[str, str | None]:
+    """The file with the rule's line off, or why the row cannot be run, as one sentence."""
+    unclear = ambiguous(text, rule)
+    if unclear:
+        return "", unclear
+    mutated = switched_off(text, rule)
+    why = broken(rule["file"], mutated)
+    if why:
+        return mutated, f"the replacement is not valid code ({why})"
+    return mutated, None
+
+
+def _judged(rule: dict, count: int, failed: list[str]) -> Result:
+    """One rule's result, said as its verdict."""
+    # A kill by some other test is not evidence about this rule.
+    own = test_name_for(rule["name"])
+    by_its_own = own in failed
+    verdict = "KILLED  " if by_its_own else ("BY LUCK " if count else "SURVIVED")
+    print(f"{verdict} {rule['name']}: {count}")  # noqa: T201
+    return (rule["name"], rule["file"], count, own, by_its_own)
+
+
+def _tally(results: list[Result], bad_rows: list[str], lost: list[str]) -> bool:
+    """Say how the run went, and whether any of it fails the check."""
     survived, lucky = _weak(results)
     proven = len(results) - len(survived) - len(lucky)
     print(f"\n{proven}/{len(results)} rules turned off the test that names them")  # noqa: T201
@@ -484,14 +1066,7 @@ def main() -> int:
     if lost:
         print("CHANGED WHILE MUTATED, so left as they are:", ", ".join(sorted(set(lost))))  # noqa: T201
         print("Edit the tree while this runs and the result is not about your code.")  # noqa: T201
-    if args.write:
-        args.write.write_text(report(results, survived, lucky), encoding="utf-8")
-    publish(args.json, results)
-    return 1 if survived or lucky or lost or bad_rows else 0
-
-
-#: One rule's run: its name, its file, the tests gone red, its own test's name, and whether that one went red.
-Result = tuple[str, str, int, str, bool]
+    return bool(survived or lucky or lost or bad_rows)
 
 
 def _weak(results: list[Result]) -> tuple[list[str], list[str]]:
@@ -514,10 +1089,10 @@ def figures(results: list[Result]) -> dict[str, Any]:
 def publish(to: pathlib.Path | None, results: list[Result]) -> None:
     """Give the run to the checks: its figures to `to`, its table to the run's summary page."""
     if to:
-        to.write_text(json.dumps(figures(results), indent=2) + "\n", encoding="utf-8")
+        to.write_text(json.dumps(figures(results), indent=2) + "\n", encoding="utf-8", newline="")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        with pathlib.Path(summary).open("a", encoding="utf-8") as page:
+        with pathlib.Path(summary).open("a", encoding="utf-8", newline="") as page:
             page.write(report(results, *_weak(results)))
 
 

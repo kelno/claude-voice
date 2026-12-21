@@ -38,7 +38,7 @@ needs_sh = pytest.mark.skipif(SH is None, reason="no sh to run the hook with (on
 
 def run_hook(tmp_path, message):
     file = tmp_path / "COMMIT_EDITMSG"
-    file.write_text(message, encoding="utf-8")
+    file.write_text(message, encoding="utf-8", newline="")
     return subprocess.run([str(SH), str(HOOK), str(file)], cwd=ROOT, capture_output=True, text=True)
 
 

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a socket owned by another user is ignored"
+file = "src/claude_voice/roster.py"
+find = '^    if not _owned\(sock, owner, stat\.S_ISSOCK\):$'
+replace = '    if False:'

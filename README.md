@@ -158,6 +158,11 @@ tailscale serve --bg --tcp=8813 tcp://127.0.0.1:8811
 `--bg` keeps the ports across restarts. The bridge's `check_dependencies` tool
 and `/api/v1/doctor` say whether such a port is there.
 
+On the laptop itself, open the page at `http://127.0.0.1:8812/ui/`. That is the
+bridge's local port, the only one where the page may open a session's terminal.
+Use `127.0.0.1`, not `localhost`, which may lead to an address the port is not
+on. Never forward the local port: `claude-voice check` fails while it is.
+
 ## How it behaves
 
 - **Every session is an ordinary Claude Code session.** New work and resumed
@@ -269,6 +274,7 @@ also the default.
 | `CLAUDE_VOICE_PUBLIC_URL` | `https://<first public host>` | the address clients reach the bridge at |
 | `CLAUDE_VOICE_PUBLIC_HOSTS` | — | comma-separated hostnames the tunnel serves |
 | `CLAUDE_VOICE_HOST` / `_PORT` | `127.0.0.1` / `8811` | keep it on this computer and tunnel in |
+| `CLAUDE_VOICE_LOCAL_PORT` | `8812` | the local port, always on `127.0.0.1` and never forwarded; the laptop's own page opens here. The bridge's request log shows `127.0.0.1` for every forwarded request, which is expected |
 | `CLAUDE_VOICE_COURIER_NAME` | `Owner via claude-voice` | the sender name a session sees when the voice messages it, e.g. `Owner via stemmen` |
 | `CLAUDE_VOICE_UI_ORIGINS` | — | comma-separated origins of a companion app served elsewhere, allowed to call the [event API](docs/event-api.md) across sites |
 | `CLAUDE_VOICE_UI_DIR` | — | a folder with a companion app's built files, served at `/ui/` |
@@ -445,22 +451,49 @@ support session started before the bridge recorded that folder is refused until 
 again with `start_role`. Every check is logged to `decision-checks.jsonl` beside it, for you to read after.
 The reasons are in `src/claude_voice/decisions.py`.
 
+### Why the day's boxes came
+
+The bridge logs why each permission box reached you, one line per box in
+`~/.local/state/claude-voice/boxes.jsonl`. Each night the manager reads the day's boxes,
+grouped with counts, and one proposal for each group to make it go away:
+
+```console
+$ claude-voice boxes --day 1999-01-01
+No boxes reached the owner on 1999-01-01.
+```
+
+The report only proposes, and writes nothing. Without `--day` it reports yesterday, in local
+time. The causes are in docs/permissions.md, "Why a box came".
+
 ## Answer questions and approvals from the phone
 
 With the companion app open, a session's choice box or permission prompt can be
 answered on the phone instead of at the terminal. A hook in your Claude Code
 settings hands it to the bridge; with the app closed it steps aside and the box
-shows in the terminal as before. Install it once, from the bridge's checkout:
+shows in the terminal as before. Install it once:
 
 <!-- not run: changes the reader's Claude Code settings -->
 ```
-uv run python -m claude_voice.phone_hook --install
+claude-voice phone-hook install
 ```
 
-It merges two hooks into `~/.claude/settings.json`, keeps everything already
-there, and saves the old file as `settings.json.bak`. The hooks run the file
+The hook runs as you on every tool call, so it is installed only from the clone that
+`[paths] claude_voice` names in `~/.config/claude-voice/config.toml`. That clone must be
+a main checkout, not a linked worktree, which a session may change. Its HEAD must be on
+main, with the hook file as committed. The hook line names that clone's file, wherever
+the command itself runs from. The hook goes into `~/.claude/settings.json`, or into the
+clone's `.claude/settings.local.json` when you name it; any other file is refused:
+
+```console
+$ claude-voice phone-hook install /tmp/elsewhere.json
+claude-voice: refused: /tmp/elsewhere.json is neither ~/.claude/settings.json nor <clone>/.claude/settings.local.json. Nothing was written.
+```
+
+It merges two hooks into the settings file, keeps everything already there, and saves
+the old file as `settings.json.bak`. A refusal writes nothing. The hooks run the file
 itself with the system's `python3 -I -S`, so they load nothing but the standard
-library. Running it again replaces an older phone hook line. The app and the API answer
+library. Running it again replaces an older phone hook line. The hook's own
+`--install` no longer installs; it names this command. The app and the API answer
 only this computer and the tailnet, behind the login, and every answer is
 logged. Anyone signed in to the app can approve commands on this computer, so
 sign in only on your own devices.
@@ -510,9 +543,10 @@ claude_voice_mobile = "~/src/claude-voice-mobile"  # the phone app's clone; defa
 remote_control = true                        # a started session can be opened in the Claude app
 launch = "background"                        # or "terminal"
 terminal_command = "kitty --directory {cwd}" # default: gnome-terminal, kgx, konsole or xterm, the first found
+max_workers = 12                             # no builder starts while this many Claude Code sessions run; default: no cap
 
 [budgets]                                    # seconds each kind of client is answered within
-claude_app = 10
+claude_app = 8
 voice_app = 120
 default = 60
 ```
@@ -528,13 +562,13 @@ start can ask otherwise; the terminal command is set only here.
 
 Each kind of client is answered within its own time budget, set in a `[budgets]`
 section. The Claude app drops a tool call after about 30 seconds, and its clock
-may already have run while it reconnected, so it gets 10 (`claude_app`). The
+may already have run while it reconnected, so it gets 8 (`claude_app`). The
 voice app waits longer and gets 120 (`voice_app`); anything else gets
 `default`, 60. A message that takes Claude Code longer to deliver is answered
 "sending" and delivered in the background. Its `say` tells the caller the
 message is on its way but not yet confirmed, and that wait_for_session, with
-the next_after it was given, waits for its reply. A wait for a session's answer ends at the budget with
-"still working".
+the next_after it was given, waits for its reply. A wait for a session's answer ends at the budget,
+counted from the start of the call, with "still working".
 
 Your own rules for the voice go in the file `voice_instructions_file` names,
 outside this repository: which session takes your proposals, which role answers
@@ -597,6 +631,7 @@ them as soon as you open it in this folder; type `/` to see them by name.
 | `code-quality` | A measure on the code-health page is amber or red | Measures it locally, fixes the worst one test-first and lands the fix |
 | `write-commit` | Every commit and every pull request description | Writes the message for a reader who has never seen the project |
 | `review-contribution` | A pull request comes from outside the project | Reviews it, runs its code only in a sandbox, merges it and thanks the author |
+| `batch` | Building, rebuilding, merging or deploying a batch of approved changes | Gives the builder's and the manager's steps, and links to the guide for the reasons |
 | `org-chart` | Sessions that belong together should show as one programme | Writes the programme file the bridge's org chart reads, after the owner's yes |
 | `manage` | You are the session the owner talks to about the bridge and its plugins | Keeps the overview, passes decisions on and collects the owner's questions |
 
@@ -630,12 +665,15 @@ clients are told the tool list changed:
 claude-voice plugins approve garage
 ```
 
-The approval covers exactly that command, folder and list of tools, what each tool
-takes as the plugin describes it then, and every word the voice reads from the plugin:
-each tool's description and the plugin's own instructions. Once approved, the command
-starts the plugin and prints those inputs and words. Change any of them, or let the
-plugin give a tool a new input or rewrite what a tool or its instructions say, and it
-must be approved again: until then the bridge offers none of its tools and logs why.
+The approval covers exactly that command, folder, branch and list of tools, what each
+tool takes as the plugin describes it then, and every word the voice reads from the
+plugin: each tool's description and the plugin's own instructions. Once approved, the
+command starts the plugin and prints those inputs and words. Move its command, folder
+or branch, and the plugin stops until it is approved again. Add a tool, or let the
+plugin give a tool a new input or rewrite what a tool says, and only that tool waits:
+the others stay offered. You hear about a waiting tool once, and `health` and the work
+page list it until you approve it. A change to the plugin's own instructions reaches
+every tool, so all of them wait. The bridge logs why each one waits.
 `claude-voice plugins list` starts each plugin and checks it the same way, so it says
 `approved` only when a restart would offer the plugin's tools. The bridge never holds a plugin's secrets:
 the plugin reads its own, and starts with only a small default environment. Each
@@ -660,10 +698,13 @@ Once a plugin is approved, three things can happen to it
   hours, can be switched off at once from anywhere, and `health` and the work page
   show it. The voice then names each changed tool and approves on your yes. It works
   only from the Claude app, never from a program on this computer, and only when the
-  plugin's checkout is clean and level with the branch it follows (`branch`). Any
-  file git does not know about counts as unclean, a backup included, so keep such
-  files out of the plugin's folder or list them in its `.git/info/exclude`.
-- **A new plugin, or a new command or folder.** Always typed, as above.
+  plugin's checkout is clean and at the tip of the branch it follows (`branch`) as
+  GitHub has it. The bridge asks GitHub when the question is asked and again at your
+  yes, for the repository in its own list of known plugins; if GitHub cannot be
+  read, you type the approval instead. Any file git does not know about counts as
+  unclean, a backup included, so keep such files out of the plugin's folder or list
+  them in its `.git/info/exclude`.
+- **A new plugin, or a new command, folder or branch.** Always typed, as above.
 
 To take an approval back, run `claude-voice plugins revoke garage`. A running bridge
 stops offering the plugin's tools within a few seconds, and it waits for a typed
@@ -673,6 +714,32 @@ An approval written by an older version of the bridge did not cover the words th
 voice reads. So after upgrading, every plugin waits for one more approval, typed as
 above or by voice in developer mode, because its command and folder are still known.
 Until then its tools are not offered, and `claude-voice plugins list` says `tools changed`.
+
+An approval from before the branch counted is given the branch your settings name
+now, once, at the bridge's first start after the upgrade, so no plugin stops. You
+hear in one line which plugins that put on a branch other than main; if one is wrong,
+take it back with `claude-voice plugins revoke`
+([ADR-CV-020](decisions/ADR-CV-020-a-plugins-tools-come-from-its-manifest-and-wait-alone.md)).
+
+### Changing a plugin's tools
+
+A plugin's tools come only from its own manifest. When a plugin gains a tool, this
+sets its list in the settings file, with no list typed:
+
+<!-- not run: it changes the bridge's settings file -->
+```
+claude-voice plugins tools weather --from-manifest
+```
+
+It reads the manifest in the plugin's checkout, which must be clean and level with
+the branch it follows, and refuses when the manifest names another plugin or command.
+It adds only the tools new to the manifest since you last approved the plugin, so a
+tool you left out stays out, and it removes the tools the manifest dropped. Each
+approval keeps the manifest's list for that comparison, so the command asks for one
+approval first on a plugin approved before this. It keeps a copy of the settings
+file in `~/.local/state/claude-voice/backups/bridge-config/` and prints how to put it
+back. It never approves: a new tool waits for you, as above.
+`claude-voice plugins set <name> tools …` is refused and points here.
 
 ### Installing a plugin in one command
 
@@ -713,6 +780,24 @@ runs only in a terminal of your own:
 $ claude-voice plugins install fuel --from ~/fuel-mcp
 claude-voice: plugins install asks you questions; run it in a terminal of your own, not from Claude Code or through a pipe.
 ```
+
+A plugin of your own that needs no answer from you can be installed with no one at a
+terminal, by a session as well:
+
+<!-- not run: it changes the bridge's settings file -->
+```
+claude-voice plugins install weather --no-ask
+```
+
+It runs only for a plugin in the bridge's list of known plugins
+(`src/claude_voice/known_plugins.toml`), from its folder in your home, named after its
+repository. The checkout must be clean, level with its branch, and push only to that
+repository. And install must have nothing to ask: a home position and a plugin
+config that are already there count, and a plugin key is the plugin's own step,
+printed for you at the end. Otherwise it refuses before writing anything and names
+the command for you to run. It writes the same settings entry as above, with the same
+backup and undo line. It never approves: you type `claude-voice plugins approve
+weather`, as for any new plugin.
 
 To list them:
 
