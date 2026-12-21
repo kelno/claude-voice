@@ -356,6 +356,12 @@ SWITCHED_OFF = frozenset(
         "claims_list",
         "plugins_status",
         "use_read_tool",
+        # An argument is switched off as "tool.argument": the tool stays, the argument leaves its
+        # schema. Upstream's start_role arguments from the 2026-12-21 resync: claiming an issue
+        # first, and waking the role's own last conversation.
+        "start_role.issue",
+        "start_role.repo",
+        "start_role.resume",
     }
 )
 # The states of a followed session that keep the relay waiting on it: still working on its
@@ -2918,15 +2924,22 @@ def build_server(
     titled = titles.titled(mcp, titles.load())  # each tool's display title, from the shared table
 
     def tool(**kwargs: Any) -> Callable[[Callable[..., Any]], Any]:
-        """Register a tool, unless the fork switched it off: then its code stays, offered to no one."""
+        """Register a tool, unless the fork switched it off: then its code stays, offered to no one.
+        A switched-off argument ("tool.argument") keeps its default and leaves the tool's schema."""
         register = titled(**kwargs)
 
         def add(fn: Callable[..., Any]) -> Any:
             if fn.__name__ in switched_off:
                 return fn
             out = register(fn)
-            # RULE: a wait's description gives the limit the bridge is configured with
             added = mcp._tool_manager.get_tool(fn.__name__)
+            # RULE: a switched-off argument is offered to no one
+            hidden = {n.removeprefix(f"{fn.__name__}.") for n in switched_off if n.startswith(f"{fn.__name__}.")}
+            if added and hidden:
+                for name in hidden:
+                    added.parameters.get("properties", {}).pop(name, None)
+                added.parameters["required"] = [n for n in added.parameters.get("required", []) if n not in hidden]
+            # RULE: a wait's description gives the limit the bridge is configured with
             wait = added.parameters.get("properties", {}).get("wait_seconds") if added else None
             if wait and "description" in wait:
                 wait["description"] = wait["description"].format(claude_app=repos.budgets.seconds("claude_app"))

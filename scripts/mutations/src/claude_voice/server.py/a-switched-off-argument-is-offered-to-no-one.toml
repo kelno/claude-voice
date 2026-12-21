@@ -1,0 +1,5 @@
+[[rule]]
+name = "a switched-off argument is offered to no one"
+file = "src/claude_voice/server.py"
+find = 'added.parameters.get("properties", {}).pop(name, None)'
+replace = 'pass'
