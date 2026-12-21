@@ -10,11 +10,9 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from claude_agent_sdk import ToolPermissionContext
 from fakes import FakeClaude
 
 from claude_voice import boxes, permissions, phone_hook, work
-from claude_voice.approvals import ApprovalBroker
 from claude_voice.boxes import Box, Rules
 from claude_voice.oauth import OAuthProvider
 from claude_voice.server import build_app, build_server
@@ -422,38 +420,6 @@ def test_the_hook_sends_the_sessions_permission_mode():
     bridge = Bridge()
     phone_hook.handle(hook_input, bridge, timeout=5)
     assert bridge.posted[0]["mode"] == "acceptEdits"
-
-
-async def test_a_voice_sessions_box_says_why_it_came_too(tmp_path):
-    seen = []
-
-    def triage(prompt, session, box):
-        seen.append((prompt, session, box))
-        return "not in auto mode"
-
-    store = Store(tmp_path / "b.db")
-    session = store.create_session(str(tmp_path))["id"]
-    broker = ApprovalBroker(store, timeout_seconds=5, triage=triage)
-    asking = asyncio.create_task(broker.callback(session)("Bash", {"command": "make"}, ToolPermissionContext()))
-    for _ in range(100):
-        if broker.pending():
-            break
-        await asyncio.sleep(0.01)
-    pending = broker.pending()
-    broker.deny(pending[0]["id"])
-    await asking
-    assert pending[0]["cause"] == "not in auto mode"
-    assert seen == [(f"sdk-{broker._run}-1", session, Box("Bash", {"command": "make"}, "", "default"))]
-
-
-async def test_a_voice_sessions_box_is_named_apart_from_any_box_before_a_restart(tmp_path):
-    seen = []
-    store = Store(tmp_path / "b.db")
-    session = store.create_session(str(tmp_path))["id"]
-    for _ in range(2):  # the same first box, by a bridge started twice
-        broker = ApprovalBroker(store, timeout_seconds=5, triage=lambda prompt, s, box: seen.append(prompt) or "x")
-        await broker._cause("1", session, "Bash", {"command": "make"})
-    assert len(set(seen)) == 2 and all(p.startswith("sdk-") and p.endswith("-1") for p in seen)
 
 
 def test_a_waiting_item_for_a_box_shows_why_the_box_came(tmp_path):

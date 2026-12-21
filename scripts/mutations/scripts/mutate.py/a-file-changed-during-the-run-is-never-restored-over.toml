@@ -3,3 +3,4 @@ name = "a file changed during the run is never restored over"
 file = "scripts/mutate.py"
 find = '^\s*return False$'
 replace = 'pass'
+occurrence = 1

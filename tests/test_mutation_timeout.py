@@ -67,6 +67,19 @@ def test_a_row_whose_tests_hang_is_stopped_with_everything_it_started(tmp_path, 
         time.sleep(0.1)
 
 
+def test_a_coloured_failure_line_is_still_attributed(tmp_path, monkeypatch):
+    # Upstream's test of this rule stands in for subprocess.run; here pytest writes into a file.
+    mutate = _mutate(tmp_path, monkeypatch)
+    coloured = "\x1b[31mFAILED\x1b[0m tests/test_x.py::test_it[a] - assert\n\x1b[31m1 failed\x1b[0m in 0.1s\n"
+
+    def pytest(targets, temporary, output, env):
+        output.write_text(coloured, encoding="utf-8")
+        return False
+
+    monkeypatch.setattr(mutate, "_pytest", pytest)
+    assert mutate.run_suite() == (1, ["test_it"])
+
+
 def _running(pid: int) -> bool:
     try:
         return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
