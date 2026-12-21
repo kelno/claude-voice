@@ -58,7 +58,7 @@ def get(path, url):
 @contextlib.contextmanager
 def serving(hook, app=hello):
     """A bridge serving `app`, with the hook's socket at `hook`, once it has started."""
-    web = server.web_server(app, "127.0.0.1", free_port(), hook_socket=hook)
+    web = server.web_server(app, "127.0.0.1", free_port(), None, hook_socket=hook)  # as served: no local port
     worker = threading.Thread(target=web.run, daemon=True)
     worker.start()
     try:
@@ -123,7 +123,7 @@ def test_the_hook_reaches_the_bridge_only_over_its_owner_only_socket(monkeypatch
             made.append(socket_path)
 
     monkeypatch.setattr(phone_hook, "HttpBridge", Recorder)
-    monkeypatch.setattr(phone_hook, "handle", lambda hook_input, bridge, spoken_to="": {})
+    monkeypatch.setattr(phone_hook, "handle", lambda hook_input, bridge, spoken_to="", missed=None: {})
     monkeypatch.setenv("CLAUDE_VOICE_TOKEN", "t" * 40)
     monkeypatch.setattr(sys, "argv", ["phone_hook.py"])
     monkeypatch.setattr(sys, "stdin", type("In", (), {"read": lambda self: "{}"})())

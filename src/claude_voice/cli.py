@@ -146,6 +146,8 @@ def _local_port_check(cfg: Config | None, serve_status: Callable[[], dict[str, A
     """Whether the local port, the one that counts as this computer, is kept off the tailnet.
     Without `serve_status`, it asks `tailscale serve` itself."""
     port = cfg.local_port if cfg else api.LOCAL_PORT
+    if port is None:  # the fork's: no local port unless CLAUDE_VOICE_LOCAL_PORT sets one
+        return {"name": "local_port", "ok": True, "required": True, "detail": "no local port is opened", "fix": ""}
     forwards = doctor.local_port_forwards((serve_status or doctor.serve_status)(), port)
     detail = "; ".join(f["detail"] for f in forwards) or f"the local port {port} is not forwarded"
     fix = " ".join(f["fix"] for f in forwards)

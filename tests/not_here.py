@@ -30,6 +30,11 @@ SAME_NAMES = (
     "the fork has calls of its own named decide, grant and refused, which a scan by name can't tell"
     " from the refused-call queue's; tests/test_owner_yes_reach.py runs the scan without them"
 )
+LOCAL_PORT_OFF = "the fork opens no local port unless CLAUDE_VOICE_LOCAL_PORT sets one (tests/test_local_port_off.py)"
+HOOK_SOCKET = (
+    "the fork's hook reaches the bridge only over its owner-only socket, never a port (ADR-CV-113);"
+    " tests/test_hook_socket.py covers how it reaches the bridge"
+)
 NO_BRIDGE_RECORDS = "the fork retired sessions run inside the bridge, and with them the bridge's own session records"
 POSIX_ONLY = "POSIX paths only: on Windows a backslash is a separator, so the folder isn't a child of tmp_path"
 
@@ -58,6 +63,8 @@ NOT_HERE = {
     "tests/test_answers.py::test_the_voice_never_answers_a_box_a_terminal_sessions_hook_holds": NO_BROKER,
     "tests/test_mutate_own_rules.py::test_a_coloured_failure_line_is_still_attributed": POPEN_SUITE,
     "tests/test_refused_api.py::test_no_voice_tool_reaches_the_owner_s_yes": SAME_NAMES,
+    "tests/test_local_port.py::test_the_local_port_is_8812_unless_set": LOCAL_PORT_OFF,
+    "tests/test_phone_hook_edges.py::test_the_hook_asks_the_bridge_on_its_port_and_prints_the_answer": HOOK_SOCKET,
     (
         "tests/test_permissions.py::test_a_session_can_never_answer_or_confirm_for_the_owner_through_the_connector"
     ): NO_BROKER,

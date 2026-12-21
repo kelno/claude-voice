@@ -875,7 +875,9 @@ class Config:
     transport: str
     host: str = "127.0.0.1"
     port: int = 8811
-    local_port: int = api.LOCAL_PORT  # bound to 127.0.0.1 only; the one port that counts as here
+    # Bound to 127.0.0.1 only, the one port that counts as here. The fork's: off unless set, since
+    # its bridge never listens on loopback (ADR-CV-113, UPSTREAM.md).
+    local_port: int | None = None
     token: str | None = None
     public_hosts: list[str] = field(default_factory=list)
     public_url: str = ""
@@ -958,7 +960,8 @@ def load_config(env: Mapping[str, str], transport: str, *, need_root: bool = Tru
         transport=transport,
         host=env.get("CLAUDE_VOICE_HOST", "127.0.0.1"),
         port=int(env.get("CLAUDE_VOICE_PORT", "8811")),
-        local_port=int(env.get("CLAUDE_VOICE_LOCAL_PORT", str(api.LOCAL_PORT))),
+        # RULE: the local port is opened only when one is set
+        local_port=int(env["CLAUDE_VOICE_LOCAL_PORT"]) if env.get("CLAUDE_VOICE_LOCAL_PORT") else None,
         token=env.get("CLAUDE_VOICE_TOKEN"),
         public_hosts=[h for h in env.get("CLAUDE_VOICE_PUBLIC_HOSTS", "").split(",") if h],
     )
@@ -1798,7 +1801,7 @@ def build_server(
     bridge_port: int = 8811,
     bridge_host: str = "127.0.0.1",
     switched_off: frozenset[str] = SWITCHED_OFF,
-    local_port: int = api.LOCAL_PORT,
+    local_port: int | None = api.LOCAL_PORT,
     statusline_dir: Path = usage.STATUSLINE_DIR,
     presence: Presence | None = None,
     update_log: Path = updater.LOG,
@@ -7311,7 +7314,8 @@ def serve_forever(cfg: Config) -> None:
     app = build_app(server, cfg.public_hosts, ui_origins=cfg.ui_origins, ui_dir=cfg.ui_dir)
     configure_logging(cfg.db.parent / LOG_FILE)
     envfile.warn(log)
-    warn_forwarded_local_port(cfg.local_port)
+    if cfg.local_port is not None:
+        warn_forwarded_local_port(cfg.local_port)
     calls = calllog.CallLog(
         config.STATE_DIR / calllog.FILE,
         store,
@@ -7385,18 +7389,20 @@ class WebServer:
 
 
 def web_server(
-    app: Any, host: str, port: int, local_port: int = api.LOCAL_PORT, hook_socket: Path | None = None
+    app: Any, host: str, port: int, local_port: int | None = api.LOCAL_PORT, hook_socket: Path | None = None
 ) -> WebServer:
     """The HTTP server, which stops within seconds of being asked: it waits that long for
     open requests, then closes the rest, so a restart never hangs on a stream. It answers on
     `port` at `host` and on `local_port` at 127.0.0.1, the only port a request may count as from
-    this computer on; with `hook_socket`, on that Unix socket too, for the permission hook."""
+    this computer on, unless that is None; with `hook_socket`, on that Unix socket too, for the
+    permission hook."""
     import uvicorn
 
     public = _bound(host, port)
+    sockets = [public]
     try:
         # RULE: the local socket is bound to 127.0.0.1 whatever the host
-        local = _bound("127.0.0.1", local_port)
+        sockets += [] if local_port is None else [_bound("127.0.0.1", local_port)]
     except OSError as exc:
         public.close()
         raise ConfigError(
@@ -7413,7 +7419,6 @@ def web_server(
         # RULE: the bridge stops within seconds even with a stream open
         timeout_graceful_shutdown=SHUTDOWN_SECONDS,
     )
-    sockets = [public, local]
     if hook_socket is not None:
         # The bridge's own port is bound first: a second bridge on it stops there, before the hook's socket.
         hook = _hook_listener(hook_socket)

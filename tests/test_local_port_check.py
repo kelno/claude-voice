@@ -68,7 +68,7 @@ def test_the_fix_names_the_forward_to_switch_off():
 
 
 def test_check_fails_while_the_local_port_is_forwarded(tmp_path):
-    env = {"CLAUDE_VOICE_ROOT": str(tmp_path)}
+    env = {"CLAUDE_VOICE_ROOT": str(tmp_path), "CLAUDE_VOICE_LOCAL_PORT": "8812"}  # the fork opens none unless set
     _, found = cli.checks(env, "stdio", lambda: (True, "signed in"), serve_status=lambda: tcp("127.0.0.1:8812"))
     (port,) = [c for c in found if c["name"] == "local_port"]
     assert port["ok"] is False and port["required"] is True

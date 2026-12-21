@@ -166,7 +166,7 @@ def _own(port: Any, scheme: str = "") -> set[str]:
     return {f"{scheme}{name}:{port}" for name in LOCAL_NAMES}
 
 
-def from_here(scope: Scope, local_port: int) -> bool:
+def from_here(scope: Scope, local_port: int | None) -> bool:
     """Whether a request comes from this computer itself (ADR-CV-012). It must have arrived
     on the bridge's local port, which is bound to 127.0.0.1 and never forwarded: the socket
     says so, never a header. Tailscale and a preview server forward the phone's requests from
@@ -348,7 +348,7 @@ class EventApi:
         triage: Callable[[str, str, boxes.Box], str] | None = None,
         calls: Callable[[], Any] | None = None,
         offered: Callable[[], list[str]] | None = None,
-        local_port: int = LOCAL_PORT,
+        local_port: int | None = LOCAL_PORT,
         refused: Callable[[str, bool, str], tuple[int, dict[str, Any]]] | None = None,
         offers: Callable[[], list[dict[str, Any]]] | None = None,
         page_secret: PageSecret | None = None,

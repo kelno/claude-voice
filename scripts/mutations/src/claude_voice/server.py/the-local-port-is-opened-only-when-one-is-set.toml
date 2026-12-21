@@ -1,0 +1,5 @@
+[[rule]]
+name = "the local port is opened only when one is set"
+file = "src/claude_voice/server.py"
+find = '^\s*local_port=int\(env\["CLAUDE_VOICE_LOCAL_PORT"\]\) if env\.get\("CLAUDE_VOICE_LOCAL_PORT"\) else None,$'
+replace = 'local_port=int(env.get("CLAUDE_VOICE_LOCAL_PORT", str(api.LOCAL_PORT))),'
