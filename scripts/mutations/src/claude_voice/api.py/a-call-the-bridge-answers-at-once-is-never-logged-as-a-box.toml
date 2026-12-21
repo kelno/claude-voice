@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call the bridge answers at once is never logged as a box"
+file = "src/claude_voice/api.py"
+find = '^\s*if kind == "approval" and answer is None:$'
+replace = 'if kind == "approval":'

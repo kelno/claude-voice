@@ -779,6 +779,9 @@ class EventApi:
         prompt["input"], prompt["cut"] = self._readable(prompt["tool"], body.get("input"))
         # The whole input, and the folder it would run in, kept for sorting. Never published.
         prompt["raw_input"], prompt["cwd"] = body.get("input"), str(body.get("cwd") or "")
+
+    def _sort_and_label(self, prompt: dict[str, Any], body: dict[str, Any]) -> None:
+        """Sort an approval and log why its box came; the fork's: only once it is left open."""
         # Sorting and labelling read folders, so they run in a thread and land on the prompt later.
         if self.route is not None:
             self._aside(self._sort(prompt, body))
@@ -847,6 +850,9 @@ class EventApi:
         # The fork's: a background session's approval is answered here and now, and never enters the
         # book, so nothing else can see or answer it (blocked_calls.py).
         answer = await self.decide(prompt)
+        # RULE: a call the bridge answers at once is never logged as a box
+        if kind == "approval" and answer is None:
+            self._sort_and_label(prompt, body)
         # RULE: a prompt the bridge answers is never open to another answer
         if answer is not None:
             return JSONResponse({"id": prompt["id"], "wait": False, "answer": answer})
