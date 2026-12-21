@@ -2894,7 +2894,7 @@ def build_server(
 
     # The guide, with the owner's own rules for the voice when a file holds them: the Claude app
     # doesn't pass the server's instructions to the model, so they reach it through the guide.
-    told = voice_instructions(repos.voice_instructions_file)
+    own_rules = voice_instructions(repos.voice_instructions_file)
     relay_note_files = relay_notes.configured(repos.file)  # the owner's notes for relays (relay_notes.py)
     beads_dir = beads_store.configured(repos.file)  # a beads store fleet_recap carries on request (beads.py)
     across = fleet.Fleet()  # the other machines, filled in once they are started below
@@ -2913,7 +2913,7 @@ def build_server(
             result_notes(
                 news_line,
                 lambda: calling_transcript(),
-                told,
+                own_rules,
                 lambda c, a: who(c, a),
                 lambda: relay_notes.text(relay_note_files),
             ),
@@ -3003,7 +3003,7 @@ def build_server(
         """Read this first, since it holds the relay's rules for using this bridge.
         If a result already carried the guide, skip the call, because it is the same text. Read it
         again when unsure how a role or a rule works."""
-        return {"guide": told}
+        return {"guide": own_rules}
 
     @tool(annotations=READ_ONLY)
     def list_folders(
