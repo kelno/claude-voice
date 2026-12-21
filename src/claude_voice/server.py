@@ -4636,13 +4636,23 @@ def build_server(
                 raise confirm.NotSeenYet(tool, receipt, retried=held is not None)
             await asyncio.sleep(confirm.FIND_PAUSE)
 
-    def tell_the_relay(name: str, summary: str, link: str) -> str:
+    def tell_the_relay(name: str, summary: str, link: str, for_a_call: bool = False) -> str:
         """How the relay gets the owner's OK, either way: the one home of that line, which confirm_ask and
         confirm_link both return, so a relay handed only a code still learns that an OK typed
         at the PC counts (owner, 2026-11-15). Not aloud: relays read a code or link aloud, which the
         owner can do nothing with (ledger F93). It travels from agent to agent until it reaches the
         one talking to the owner, so it says itself to pass it on whole: a retold line lost its
-        instruction before (owner, 2026-11-17). Its rule: ledger P146."""
+        instruction before (owner, 2026-11-17). Its rule: ledger P146. A request `for_a_call` Claude
+        Code refused offers the link alone, since the bridge lets that call through on the passkey."""
+        # RULE: the line for a blocked call's request names only the passkey
+        if for_a_call:
+            return (
+                "If you don't talk to the owner yourself, pass this whole line on word for word to whoever does,"
+                " and do nothing else with it. Please get the owner's confirmation. Send the owner the link below"
+                " as text in the chat, and aloud say only that it's there and, in a few words, what it asks them"
+                f' to confirm: "{summary}". Only their passkey on that page lets the call through, so an OK typed'
+                f' in the session "{name}" doesn\'t. Link: {link}'
+            )
         return (
             "If you don't talk to the owner yourself, pass this whole line on word for word to whoever does,"
             " and do nothing else with it. Please get the owner's confirmation. If the owner has told you"
@@ -4688,7 +4698,7 @@ def build_server(
         except ValueError as exc:
             raise ToolError(str(exc)) from None
         name = str(d.get("name") or d["sessionId"])
-        relay = tell_the_relay(name, asked["summary"], link_to(asked))
+        relay = tell_the_relay(name, asked["summary"], link_to(asked), bool(call))
         return {
             "code": asked["code"],
             "link": link_to(asked),
@@ -4713,13 +4723,14 @@ def build_server(
         state = confirmations.state(req)
         if state != "pending":
             raise ToolError(f"Request {req['code']} is {state}, and the session asks again if it still needs it.")
+        a_call = bool(req["payload"].get("call"))
         return {
             "code": req["code"],
             "link": link_to(req),
             "summary": req["summary"],
             "from": req["asker"],
             # RULE: the relay gets one confirmation line from either tool
-            "tell_the_relay": tell_the_relay(req["asker"], req["summary"], link_to(req)),
+            "tell_the_relay": tell_the_relay(req["asker"], req["summary"], link_to(req), a_call),
             "note": "If carrying it out raises a permission prompt shown at the PC, that still waits for the owner"
             " there.",
         }

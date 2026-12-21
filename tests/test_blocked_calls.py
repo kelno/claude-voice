@@ -470,6 +470,27 @@ async def test_a_request_naming_a_blocked_call_keeps_that_call_as_claude_code_as
     assert unknown["isError"] and "Make the call again" in unknown["content"][0]["text"]
 
 
+async def test_the_line_for_a_blocked_call_s_request_names_only_the_passkey(bridge):  # noqa: F811
+    # The line offered "type their OK in the session" as for any request, but only the passkey lets a
+    # refused call through, so a typed OK left the session refused again (the live try of 2026-12-21).
+    listed(bridge, kind="bg")
+    async with reached(bridge["server"]) as app:
+        refused = (await app.post("/api/v1/prompts", json=removal(), headers=BEARER)).json()["answer"]
+        transcript(bridge["projects"], bridge["cwd"], "sid-7", "toolu_ask")
+        ask = {"summary": "Delete the old prototype folder", "blocked_call": ref_in(refused)}
+        asked = outcome(await call(app, "confirm_ask", ask, tool_use_id="toolu_ask"))
+        linked = outcome(await call(app, "confirm_link", {"code": asked["code"]}))
+        transcript(bridge["projects"], bridge["cwd"], "sid-7", "toolu_plain")
+        usual = outcome(await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_plain"))
+    line = asked["tell_the_relay"]
+    assert line == linked["tell_the_relay"] and "type their OK" not in line
+    assert (
+        'Only their passkey on that page lets the call through, so an OK typed in the session "desk" doesn\'t' in line
+    )
+    assert asked["link"] in line and "Delete the old prototype folder" in line
+    assert "type their OK" in usual["tell_the_relay"]
+
+
 async def test_a_prompt_left_to_claude_code_s_box_is_told_with_where_the_owner_answers_it(bridge):  # noqa: F811
     listed(bridge, kind="bg")
     async with reached(bridge["server"]) as app:
