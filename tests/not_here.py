@@ -14,10 +14,6 @@ MAILBOX = (
     " fork's session tools don't take `ack` (UPSTREAM.md)"
 )
 OLD_SKILL = "the fork switches every upstream skill off by name, upstream's pointer write-plugin included"
-NO_GREP = (
-    "counts terms with Git for Windows' grep, which exits with code 1536 and no output when"
-    " Python starts it outside Git Bash; upstream runs this tool on Linux, never in CI"
-)
 NO_BROKER = "the fork has no approval broker: approve, deny and the bridge's own approvals are retired (UPSTREAM.md)"
 REPEAT_ASKS = (
     "upstream's repeat protection for ask_active_session (asks_open) is built on upstream's version"
@@ -26,6 +22,10 @@ REPEAT_ASKS = (
 POPEN_SUITE = (
     "the fork runs each row's pytest through Popen into a file, so a hung row can be stopped;"
     " tests/test_mutation_timeout.py holds this test for that path"
+)
+SENT_TEXT = (
+    "compares the text sent with the ask alone, while the fork's message carries its note under it;"
+    " what it asserts, every ask sent and a failed one again, holds here"
 )
 SAME_NAMES = (
     "the fork has calls of its own named decide, grant and refused, which a scan by name can't tell"
@@ -40,7 +40,6 @@ NO_PATH_ENV = (
     "its stand-in for systemctl runs `env` with no PATH, which NixOS's sh can't find: env lives only in /usr/bin there"
 )
 NO_BRIDGE_RECORDS = "the fork retired sessions run inside the bridge, and with them the bridge's own session records"
-POSIX_ONLY = "POSIX paths only: on Windows a backslash is a separator, so the folder isn't a child of tmp_path"
 
 NOT_HERE = {
     "tests/test_api.py::test_the_phone_pages_stream_never_marks_a_reply_heard": MAILBOX,
@@ -60,9 +59,7 @@ NOT_HERE = {
     "tests/test_mailbox_sessions.py::test_a_reply_from_a_session_under_an_older_name_still_reaches_whats_new": MAILBOX,
     "tests/test_mailbox_sessions.py::test_an_ack_on_one_sessions_tool_confirms_a_reply_from_any_session": MAILBOX,
     "tests/test_plugin_skill.py::test_no_file_links_to_the_old_skill_after_the_move": OLD_SKILL,
-    "tests/test_review_prep.py::test_terms_are_counted_never_shown": NO_GREP,
     "tests/test_stalled_bridge.py::test_an_approval_for_an_unknown_session_does_not_silence_the_others": NO_BROKER,
-    "tests/test_routing.py::test_a_home_folder_with_backslashes_is_read_as_it_is": POSIX_ONLY,
     "tests/test_ask.py::test_a_closed_bridge_record_never_stands_in_for_a_session_running_now": NO_BRIDGE_RECORDS,
     "tests/test_answers.py::test_the_voice_never_answers_a_box_a_terminal_sessions_hook_holds": NO_BROKER,
     "tests/test_mutate_own_rules.py::test_a_coloured_failure_line_is_still_attributed": POPEN_SUITE,
@@ -73,16 +70,16 @@ NOT_HERE = {
     (
         "tests/test_permissions.py::test_a_session_can_never_answer_or_confirm_for_the_owner_through_the_connector"
     ): NO_BROKER,
+    "tests/test_ask_in_budget.py::test_a_different_ask_to_a_session_still_working_is_sent": SENT_TEXT,
+    "tests/test_ask_in_budget.py::test_an_ask_that_could_not_be_delivered_is_sent_again_when_asked_again": SENT_TEXT,
     **{
         f"tests/test_ask_in_budget.py::test_{name}": REPEAT_ASKS
         for name in (
             "an_ask_whose_delivery_outlasts_the_callers_budget_is_answered_as_sending",
             "an_ask_repeated_while_the_first_still_works_sends_nothing",
             "an_ask_repeated_while_the_first_is_still_sending_is_not_sent_again",
-            "an_ask_that_could_not_be_delivered_is_sent_again_when_asked_again",
             "an_ask_whose_delivery_fails_after_answering_sending_is_sent_again_when_asked_again",
             "an_ask_clears_the_record_of_asks_older_than_the_repeat_window",
-            "a_different_ask_to_a_session_still_working_is_sent",
         )
     },
 }
