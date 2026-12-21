@@ -6,7 +6,6 @@ import sys
 
 import pytest
 from fakes import FakeClaude
-from mcp.client import Client
 
 from claude_voice import stuck
 from claude_voice.presence import Desktop, Presence
@@ -97,13 +96,11 @@ def make_bridge(tmp_path, pids, mode='permission_mode = "dontAsk"', launch=("fix
 
 
 async def news(server, cursor):
-    async with Client(server) as c:
-        return (await c.call_tool("whats_new", {"cursor": cursor})).structured_content
+    return server.feed_news(cursor)  # the fork has no whats_new; the companion API's feed reads the same
 
 
 async def cursor_now(server):
-    async with Client(server) as c:
-        return (await c.call_tool("whats_new", {})).structured_content["cursor"]
+    return server.feed_news()["cursor"]  # the fork has no whats_new; the companion API's feed reads the same
 
 
 async def settle(server):

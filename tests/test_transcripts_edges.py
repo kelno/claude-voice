@@ -21,6 +21,9 @@ from claude_voice.transcripts import (
     pending_tool,
     read_raw_transcript,
 )
+from claude_voice.transcripts import (
+    summarize as the_real_summarize,  # the suite swaps transcripts.summarize
+)
 
 CWD = "/home/someone/project"
 
@@ -192,7 +195,7 @@ class OneShot:
 async def test_a_summary_is_asked_in_the_language_given_whatever_the_conversation_is_in(monkeypatch):
     OneShot.prompts = []
     monkeypatch.setattr(transcripts, "ClaudeSDKClient", OneShot)
-    assert await transcripts.summarize("Owner: hi", None, "norsk") == "Kort svar."
+    assert await the_real_summarize("Owner: hi", None, "norsk") == "Kort svar."
     assert OneShot.prompts[0].startswith("Answer in norsk, whatever language the conversation is in.")
 
 

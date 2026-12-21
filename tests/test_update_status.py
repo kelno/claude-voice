@@ -125,7 +125,7 @@ async def test_the_voice_asks_how_the_last_update_went(tmp_path):
 
 
 async def update_news(server, cursor):
-    news = (await server_call(server, "whats_new", cursor=cursor))["events"]
+    news = server.feed_news(cursor)["events"]
     return [e["text"] for e in news if e["kind"] == "update"]
 
 
@@ -136,7 +136,7 @@ async def server_call(server, tool, **args):
 
 async def test_a_finished_update_is_news_for_the_voice_once(tmp_path):
     server = bridge(tmp_path)
-    cursor = (await server_call(server, "whats_new"))["cursor"]
+    cursor = server.feed_news()["cursor"]  # the fork has no whats_new; the companion API's feed reads the same
     server.update_news_check()  # no log yet: nothing to tell
     (tmp_path / "update.json").write_text(json.dumps(ROLLED_BACK), encoding="utf-8", newline="")
     server.update_news_check()
@@ -149,7 +149,7 @@ async def test_an_update_told_before_the_bridge_restarted_is_not_told_again(tmp_
     (tmp_path / "update.json").write_text(json.dumps(ROLLED_BACK), encoding="utf-8", newline="")
     bridge(tmp_path).update_news_check()
     again = bridge(tmp_path)  # the same store, as after the restart an update causes
-    cursor = (await server_call(again, "whats_new"))["cursor"]
+    cursor = again.feed_news()["cursor"]  # the fork has no whats_new; the companion API's feed reads the same
     again.update_news_check()
     assert await update_news(again, cursor) == []
 
@@ -158,7 +158,7 @@ async def test_an_update_still_running_is_not_news_yet(tmp_path):
     running = {"running": True, "pid": os.getpid(), "started_at": STARTED, "steps": [step("check")]}
     (tmp_path / "update.json").write_text(json.dumps(running), encoding="utf-8", newline="")
     server = bridge(tmp_path)
-    cursor = (await server_call(server, "whats_new"))["cursor"]
+    cursor = server.feed_news()["cursor"]  # the fork has no whats_new; the companion API's feed reads the same
     server.update_news_check()
     assert await update_news(server, cursor) == []
 

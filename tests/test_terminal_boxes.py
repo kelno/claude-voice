@@ -204,7 +204,14 @@ def hub(tmp_path):
     oauth = OAuthProvider(store, SECRET, HOST, static_token=SECRET)
     m = SessionManager(store, project_root=tmp_path / "home", client_factory=FakeClaude())
     seen = presence.Presence(desktop=lambda: AT_THE_DESK)
-    server = build_server(m, oauth=oauth, conversations=lambda **k: [], live_dir=tmp_path / "live", presence=seen)
+    server = build_server(
+        m,
+        oauth=oauth,
+        conversations=lambda **k: [],
+        live_dir=tmp_path / "live",
+        presence=seen,
+        switched_off=frozenset(),  # the fork switches list_pending_approvals off; these test upstream's code
+    )
     return server, build_app(server)
 
 

@@ -103,8 +103,7 @@ async def test_one_watch_pass_tells_the_manager_of_a_question_left_waiting(tmp_p
     bridge, *_ = stalled_bridge(tmp_path, pids, deliver, watch_interval=0.05)
     await one_pass(bridge, caplog, lambda: bool(deliver.sent))
     assert deliver.sent == [("acme-boss", STALLED_LINE)]
-    async with Client(bridge) as c:
-        news = (await c.call_tool("whats_new", {"cursor": "b0.f0"})).structured_content["events"]  # from the start
+    news = bridge.feed_news("0")["events"]  # from the start; the fork has no whats_new
     assert [e["text"] for e in news if e["kind"] == "stalled_prompt"] == [STALLED_LINE]
 
 

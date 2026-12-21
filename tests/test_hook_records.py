@@ -489,11 +489,11 @@ async def call_tool(server, name, **args):
 async def test_a_refused_call_that_matches_its_record_is_news_for_the_voice(tmp_path, me, monkeypatch):
     """And never a box: list_pending_approvals does not offer it."""
     server = bridge(tmp_path)
-    cursor = (await call_tool(server, "whats_new"))["cursor"]
+    cursor = server.feed_news()["cursor"]  # the fork has no whats_new; the companion API's feed reads the same
     recorded(server.refusals, me, "t1", "touch made.txt", monkeypatch)
     transcript_lines(tmp_path / "projects" / "-home-x" / f"{SESSION}.jsonl", "t1", "touch made.txt")
     server.queue_refusals()
-    news = (await call_tool(server, "whats_new", cursor=cursor))["events"]
+    news = server.feed_news(cursor)["events"]
     said = [e["text"] for e in news if e["kind"] == "refused"]
     assert len(said) == 1 and '"touch made.txt"' in said[0]
     assert "touch made.txt" not in json.dumps(await call_tool(server, "list_pending_approvals"))

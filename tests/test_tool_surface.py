@@ -45,7 +45,7 @@ def names(shown: dict) -> set[str]:
 
 def test_the_surface_holds_the_bridges_own_tools_and_the_fixtures_plugin_and_machine(surface):
     shown, _ = surface
-    assert {"health", "whats_new", "porch_status", "porch_request", "desk-b_agent_info"} <= names(shown)
+    assert {"health", "porch_status", "porch_request", "desk-b_agent_info"} <= names(shown)  # no whats_new in the fork
 
 
 def test_the_surface_holds_the_web_routes_of_the_page_api_the_consent_page_and_the_health_check(surface):

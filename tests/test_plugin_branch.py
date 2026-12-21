@@ -118,7 +118,7 @@ async def test_the_bridge_gives_the_branch_at_its_start_and_tells_the_owner(tmp_
     async with Client(server) as c:
         tools = {t.name for t in (await c.list_tools()).tools}
         # A voice that polled before the restart passes its old cursor; b0.f0 is the oldest.
-        news = (await c.call_tool("whats_new", {"cursor": "b0.f0"})).structured_content
+        news = server.feed_news("0")  # the fork has no whats_new; its feed counts from 0
     assert "garage_status" in tools
     said = [e["text"] for e in news["events"] if e["kind"] == "plugin_branch"]
     assert len(said) == 1

@@ -498,7 +498,7 @@ async def test_the_three_reads_need_sign_in_and_refuse_a_bad_day_or_tool(tmp_pat
         assert [x["id"] for x in recent["calls"]] == [done]
         totals = (await c.get("/api/v1/calls/totals?from=2026-11-17&to=2026-11-17")).json()
         assert totals["rows"][0]["tool"] == "list_projects"
-        assert "session_recap" in totals["unused"]  # offered, never called
+        assert "digest_session" in totals["unused"]  # offered, never called (the fork has no session_recap)
         day = (await c.get("/api/v1/calls/day/2026-11-17/list_projects")).json()
         assert [x["id"] for x in day["calls"]] == [done]
         for bad in (

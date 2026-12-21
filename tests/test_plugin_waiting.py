@@ -127,7 +127,7 @@ async def test_the_bridge_tells_the_owner_of_a_waiting_tool_once_across_restarts
         server = bridge(tmp_path, [wider], approve=False, factory=lambda params: Client(fake))
         async with Client(server) as c:
             tools = {t.name for t in (await c.list_tools()).tools}
-            news = (await c.call_tool("whats_new", {"cursor": "b0.f0"})).structured_content
+            news = server.feed_news("0")  # the fork has no whats_new; its feed counts from 0
         told = [e["text"] for e in news["events"] if e["kind"] == "plugin_waiting"]
         assert "garage_status" in tools and "garage_arm" not in tools
     assert told == ["garage has 1 tool waiting for your approval: garage_arm"]

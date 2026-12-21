@@ -231,11 +231,11 @@ async def call(server, name, **args):
 
 async def test_a_temporary_disk_past_a_level_is_news_for_the_voice(tmp_path):
     server, clock = bridge(tmp_path, [70, 92])
-    cursor = (await call(server, "whats_new"))["cursor"]
+    cursor = server.feed_news()["cursor"]  # the fork has no whats_new; the companion API's feed reads the same
     server.temp_disk_check()
     clock.now += temp_disk.EVERY
     server.temp_disk_check()
-    news = (await call(server, "whats_new", cursor=cursor))["events"]
+    news = server.feed_news(cursor)["events"]
     said = [e["text"] for e in news if e["kind"] == "temp_disk"]
     assert len(said) == 1 and "92 %" in said[0] and "s1 (2.1 GB)" in said[0]
 
