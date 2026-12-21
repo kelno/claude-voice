@@ -1,0 +1,5 @@
+[[rule]]
+name = "the served bridge keeps no refused call queue"
+file = "src/claude_voice/server.py"
+find = '^\s*return \{"record_socket": phone_hook\.record_socket\(\), "claims_socket": phone_hook\.claims_socket\(\)\}$'
+replace = 'return {"refusals_state": config.STATE_DIR.expanduser() / "denials.json", "record_socket": phone_hook.record_socket(), "claims_socket": phone_hook.claims_socket()}'

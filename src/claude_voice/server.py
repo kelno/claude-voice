@@ -7255,14 +7255,22 @@ async def _open_claims(
 
 
 def _refusal_queue(proof: bool) -> dict[str, Any]:
-    """Where the owner's bridge keeps refused calls' place and takes the hooks' records; none for a proof."""
+    """Where the owner's bridge takes the hooks' records; none for a proof. The fork's: no place for
+    the refused-call queue, which stays off until the owner decides (UPSTREAM.md). It reads every
+    recent transcript every few seconds to match PreToolUse records, which the fork's hook never
+    sends, and keeps each call's input meanwhile."""
     if proof:
         return {}
-    return {
-        "refusals_state": config.STATE_DIR.expanduser() / "denials.json",
-        "record_socket": phone_hook.record_socket(),
-        "claims_socket": phone_hook.claims_socket(),
-    }
+    # RULE: the served bridge keeps no refused call queue
+    return {"record_socket": phone_hook.record_socket(), "claims_socket": phone_hook.claims_socket()}
+
+
+def _served_page_secret(path: Path) -> page_secret.PageSecret | None:
+    """The page secret the served bridge signs in with, once the owner has made it. The fork's: given
+    one, the connector's consent form takes nothing else, so before its file exists that form would
+    refuse every sign-in (UPSTREAM.md)."""
+    # RULE: the page secret is used only once its file exists
+    return page_secret.PageSecret(path) if path.exists() else None
 
 
 def serve_forever(cfg: Config) -> None:
@@ -7291,7 +7299,7 @@ def serve_forever(cfg: Config) -> None:
         public_url=cfg.public_url,
         static_token=token,
         access_ttl=cfg.access_ttl,
-        page_secret=page_secret.PageSecret(page_secret.PAGE_SECRET.expanduser()),
+        page_secret=_served_page_secret(page_secret.PAGE_SECRET.expanduser()),
     )
     restart = restarts.restart_info(config.STATE_DIR)
     server = build_server(
