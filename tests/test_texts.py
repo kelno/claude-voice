@@ -10,7 +10,7 @@ from fakes import FakeClaude
 from mcp.client import Client
 
 from claude_voice import cli, config, relay_notes, texts
-from claude_voice.server import GUIDE_NOTE, RELAYED_MESSAGE_NOTE, build_server, session_note
+from claude_voice.server import GUIDE_NOTE, RELAYED_MESSAGE_NOTE, build_server, session_note, unplaced_note
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
 
@@ -70,6 +70,8 @@ async def test_the_notes_under_a_relayed_message_have_placeholders_where_values_
     assert RELAYED_MESSAGE_NOTE in said.values()
     assert session_note("<sender>", waits=False) in said.values()
     assert session_note("<sender>", waits=True) in said.values()
+    assert unplaced_note(waits=False) in said.values()
+    assert unplaced_note(waits=True) in said.values()
     assert all(w and not re.search(r"\{\w+\}", t) for w, t in said.items())
 
 

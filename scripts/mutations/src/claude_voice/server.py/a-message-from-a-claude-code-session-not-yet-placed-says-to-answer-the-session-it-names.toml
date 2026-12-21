@@ -1,0 +1,5 @@
+[[rule]]
+name = "a message from a claude code session not yet placed says to answer the session it names"
+file = "src/claude_voice/server.py"
+find = 'return unplaced_note\(waits\) if from_claude_code\(\) else RELAYED_MESSAGE_NOTE$'
+replace = 'return RELAYED_MESSAGE_NOTE'

@@ -128,10 +128,12 @@ COURIER_PREFIX = "claude-voice-msg-"
 # session needs about it: who sent it, that the owner sees
 # only what the sender passes on, how to answer, and what authority it carries. Paid on every
 # message, so kept to what the session can't know otherwise (owner, 2026-11-15).
-# One text, two variants by sender, maintained together: the claude.ai relay, which has no inbox,
-# or a Claude Code session on this PC, which has one, and whose direct message wakes it while a
-# reply in the text is seen only when it next reads the session (owner, 2026-11-14; ledger F38).
-# Only `sender` and `answer` differ. Both start alike, where a read cuts a relayed message short.
+# One text, three variants by sender, maintained together: the claude.ai relay, which has no inbox;
+# a Claude Code session on this PC, which has one, and whose direct message wakes it while a reply in
+# the text is seen only when it next reads the session (owner, 2026-11-14; ledger F38); and a Claude
+# Code session the bridge can't name yet, because its call isn't in its transcript yet (ADR-CV-109),
+# answered by direct message to the session the message itself names (ledger F519, P714).
+# Only `sender` and `answer` differ. All start alike, where a read cuts a relayed message short.
 # Authority: only the owner's quoted words are their approval; everything else the sender says is its
 # account or ideas. A quote can be faked by a relay misled by what it read,
 # so it doesn't cover what Claude Code holds back, nor what is hard to reverse or outward-facing and
@@ -170,6 +172,23 @@ ANSWER_IN_TEXT = (
     "reads nothing else until your turn ends, so don't ask it anything first; if something is "
     "missing, say so in your answer."
 )
+
+
+# A Claude Code session the bridge can't name yet: the message's own words say who sent it, if anyone.
+UNPLACED_SENDER = "a Claude Code session on this PC"
+UNPLACED_ASKER = "The session that asked"
+ANSWER_TO_NAMED = (
+    "Answer by SendMessage to the session the message says it's from, by the name it gives, self-contained, "
+    "because a direct message wakes it, while your reply text reaches only whoever reads this chat. If it "
+    "doesn't say, or that name doesn't reach it, answer in your reply text."
+)
+
+
+def unplaced_note(waits: bool) -> str:
+    """The note under a message from a Claude Code session the bridge can't name yet: answer the
+    session the message names by direct message, or in the reply text when it waits for the reply."""
+    answer = ANSWER_IN_TEXT.format(name=UNPLACED_ASKER) if waits else ANSWER_TO_NAMED
+    return relayed_note(UNPLACED_SENDER, answer)
 
 
 def session_note(sender: str, waits: bool) -> str:
@@ -5636,12 +5655,14 @@ def build_server(
 
     async def relay_note(waits: bool) -> str:
         """The note under a relayed message, by who sends it: the claude.ai relay, which has no inbox,
-        or a Claude Code session on this PC, answered by direct message unless it waits for the reply."""
+        or a Claude Code session on this PC, named or not yet, answered by direct message unless it
+        waits for the reply."""
         sender = await calling_session_name()
         # RULE: a message from a claude code session says to answer it by direct message
-        if sender is None:
-            return RELAYED_MESSAGE_NOTE
-        return session_note(sender, waits)
+        if sender is not None:
+            return session_note(sender, waits)
+        # RULE: a message from a claude code session not yet placed says to answer the session it names
+        return unplaced_note(waits) if from_claude_code() else RELAYED_MESSAGE_NOTE
 
     def relayed(message: str, note: str = RELAYED_MESSAGE_NOTE) -> str:
         """A relayed message as the session gets it: the bridge's note after it."""

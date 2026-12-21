@@ -22,6 +22,7 @@ from .server import (
     RELAYED_MESSAGE_NOTE,
     build_server,
     session_note,
+    unplaced_note,
 )
 from .sessions import SessionManager
 from .store import Store
@@ -43,6 +44,16 @@ NOTES = (
     (
         f"under a question the Claude Code session {SENDER} asks with ask_active_session",
         session_note(SENDER, waits=True),
+    ),
+    (
+        "under a message from a Claude Code session the bridge can't name yet, because its call isn't in its"
+        " transcript yet",
+        unplaced_note(waits=False),
+    ),
+    (
+        "under a question from a Claude Code session the bridge can't name yet, because its call isn't in its"
+        " transcript yet",
+        unplaced_note(waits=True),
     ),
 )
 

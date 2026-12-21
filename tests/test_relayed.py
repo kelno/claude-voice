@@ -9,7 +9,7 @@ from mcp.client import Client
 from test_ask import Target, bridge, call
 from test_news import world  # noqa: F401  # the fixture the harness below needs
 
-from claude_voice.server import RELAYED_MESSAGE_NOTE
+from claude_voice.server import RELAYED_MESSAGE_NOTE, unplaced_note
 from claude_voice.store import Store
 from claude_voice.transcripts import project_key_for_directory
 
@@ -104,6 +104,33 @@ async def test_a_message_from_a_claude_code_session_says_to_answer_it_by_direct_
     assert "inbox" not in by_planner and RELAYED_MESSAGE_NOTE not in by_planner
     # The claude.ai relay can't receive a SendMessage: its note is unchanged.
     assert by_voice == f"And you?\n\n{RELAYED_MESSAGE_NOTE}"
+
+
+UNPLACED = {"claudecode/toolUseId": "toolu_in_no_transcript_yet"}
+
+
+async def test_a_message_from_a_claude_code_session_not_yet_placed_says_to_answer_the_session_it_names(
+    tmp_path,
+    world,  # noqa: F811
+):
+    # Claude Code often writes a call into its transcript only with its result (ADR-CV-109), so the
+    # bridge can't name the sender yet; it still knows a Claude Code session sent it, which has an
+    # inbox, unlike the claude.ai relay (ledger F519).
+    sent, asked = await from_a_claude_code_session(
+        tmp_path,
+        world,
+        ("message_active_session", {"session": "billing-ab", "message": "Go."}, UNPLACED),
+        ("ask_active_session", {"session": "billing-ab", "message": "Done?", "wait_seconds": 0}, UNPLACED),
+    )
+    assert sent == f"Go.\n\n{unplaced_note(waits=False)}"
+    assert "by a Claude Code session on this PC working for the owner" in sent
+    assert "Answer by SendMessage to the session the message says it's from, by the name it gives," in sent
+    assert "If it doesn't say, or that name doesn't reach it, answer in your reply text." in sent
+    assert "can't receive a SendMessage" not in sent
+    assert asked == f"Done?\n\n{unplaced_note(waits=True)}"
+    assert "The session that asked is waiting for your reply text" in asked
+    # A read cuts a relayed message short where its note starts, found by the first words they share.
+    assert unplaced_note(waits=False).startswith(RELAYED_MESSAGE_NOTE[:30])
 
 
 async def test_a_question_from_a_claude_code_session_is_answered_in_the_reply_text(tmp_path, world):  # noqa: F811
