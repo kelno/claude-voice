@@ -47,6 +47,7 @@ def bridge(tmp_path, approvals, copy, client, spec=GARAGE):
         plugin_client=client,
         plugins_behind=True,
         listing_copy_file=copy,
+        switched_off=frozenset(),  # the fork switches use_read_tool off; these test upstream's code
     )
 
 

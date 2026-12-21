@@ -41,6 +41,7 @@ async def test_the_claims_list_tool_shows_the_claims_the_bridge_holds(tmp_path):
         org_folders=[],
         projects_dir=tmp_path / "p",
         proof=True,
+        switched_off=frozenset(),  # the fork switches claims_list off; these test upstream's code
     )
     async with Client(server) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}

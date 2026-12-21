@@ -86,6 +86,7 @@ async def test_a_tool_live_marked_read_only_but_not_so_approved_is_refused(tmp_p
         repo_config=repos,
         plugin_approvals=approvals,
         plugin_client=lambda p: Client(now),
+        switched_off=frozenset(),  # the fork switches use_read_tool off; these test upstream's code
     )
     out = await use(server, "garage_status", {})
     assert refused(out)
@@ -136,7 +137,13 @@ async def test_the_owner_can_turn_use_read_tool_off(tmp_path, on):
     (tmp_path / "home").mkdir()
     m = SessionManager(store, project_root=tmp_path / "home", client_factory=FakeClaude())
     repos = config.Config(config.Repos(), config.Paths(None, None, None, None), None, voice=config.Voice(on))
-    server = build_server(m, conversations=lambda **k: [], live_dir=tmp_path / "live", repo_config=repos)
+    server = build_server(
+        m,
+        conversations=lambda **k: [],
+        live_dir=tmp_path / "live",
+        repo_config=repos,
+        switched_off=frozenset(),  # the fork switches use_read_tool off; these test upstream's code
+    )
     async with Client(server) as c:
         names = {t.name for t in (await c.list_tools()).tools}
     assert ("use_read_tool" in names) is on

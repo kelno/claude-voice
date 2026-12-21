@@ -351,11 +351,11 @@ SWITCHED_OFF = frozenset(
         # waits until the voice confirms it heard it. Off until the owner decides; its other half,
         # whats_new, is retired here, and the fork's session tools don't take `ack`.
         "list_replies",
-        # Upstream's approver role, new at the 2026-11-22 resync: a session launched as the approver
-        # lists the approval boxes other sessions wait on and answers the routine ones. Off: the
-        # owner said no (2026-11-23); upstream also keeps it off until `[approver] on = true`.
-        "approver_boxes",
-        "approver_answer",
+        # New at the 2026-12-21 resync, off until the owner decides: the issues roles have claimed,
+        # what each plugin runs and needs, and a plugin's read-only tool that this call wasn't given.
+        "claims_list",
+        "plugins_status",
+        "use_read_tool",
     }
 )
 # The states of a followed session that keep the relay waiting on it: still working on its
