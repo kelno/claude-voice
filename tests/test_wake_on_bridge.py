@@ -35,7 +35,7 @@ def job(tmp_path, flags, linked=True, **more):
     fields = {"sessionId": SID, "name": NAME, "respawnFlags": flags, **more}
     if linked:
         fields["bridgeSessionId"] = "cse_017aWUqhpyYPMcih211K6WDy"
-    record.write_text(json.dumps(fields), encoding="utf-8")
+    record.write_text(json.dumps(fields), encoding="utf-8", newline="")
     return record
 
 
@@ -157,7 +157,7 @@ def ran_on(transcript, model, effort, source="repl_main_thread"):
         "querySource": source,
         "params": {"model": model, "output_config": {"effort": effort}},
     }
-    with transcript.open("a", encoding="utf-8") as f:
+    with transcript.open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(entry) + "\n")
     return transcript
 
@@ -227,7 +227,7 @@ def test_only_the_end_of_a_long_conversation_is_read(tmp_path, monkeypatch):
     before = record.read_text(encoding="utf-8")
     talk = tmp_path / "talk.jsonl"
     older = {"type": "api-request", "querySource": "repl_main_thread", "params": {"model": "claude-fable-5-2"}}
-    talk.write_text(json.dumps({"padding": "x" * 400, **older}) + "\n", encoding="utf-8")
+    talk.write_text(json.dumps({"padding": "x" * 400, **older}) + "\n", encoding="utf-8", newline="")
     ran_on(talk, "claude-opus-5-5", "high", source="sdk")
     assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
     assert record.read_text(encoding="utf-8") == before
@@ -244,7 +244,7 @@ def test_a_session_whose_conversation_says_nothing_of_its_model_keeps_its_saved_
     record = job(tmp_path, list(STARTED_ON), linked=False)
     before = record.read_text(encoding="utf-8")
     talk = tmp_path / "talk.jsonl"
-    talk.write_text(json.dumps({"type": "user", "message": {"content": "Hi"}}) + "\n", encoding="utf-8")
+    talk.write_text(json.dumps({"type": "user", "message": {"content": "Hi"}}) + "\n", encoding="utf-8", newline="")
     assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
     assert jobs.on_bridge(SID, tmp_path / "jobs", tmp_path / "none.jsonl") == []
     assert record.read_text(encoding="utf-8") == before
@@ -317,7 +317,7 @@ async def test_a_session_woken_at_the_bridge_s_start_keeps_the_model_it_last_ran
     no_claude_code(monkeypatch)
     sid = COORDINATOR if how == "named_to_wake_at_start" else SID
     log = tmp_path / "daemon.log"
-    log.write_text("")
+    log.write_text("", encoding="utf-8", newline="")
 
     def listed(work):
         return [{"sessionId": s, "cwd": str(work), "state": "done", "name": s} for s in (COORDINATOR, SID)]
@@ -339,7 +339,7 @@ async def test_a_session_woken_at_the_bridge_s_start_keeps_the_model_it_last_ran
     record = tmp_path / "jobs" / sid[:8] / "state.json"
     record.parent.mkdir(parents=True, exist_ok=True)
     fields = {"sessionId": sid, "name": "Coordinator" if sid == COORDINATOR else NAME, "cwd": str(work)}
-    record.write_text(json.dumps({**fields, "respawnFlags": list(STARTED_ON)}), encoding="utf-8")
+    record.write_text(json.dumps({**fields, "respawnFlags": list(STARTED_ON)}), encoding="utf-8", newline="")
     ran_on(conversation(tmp_path / "projects", work, sid), "claude-fable-5-2", "medium")
     caplog.set_level("INFO", logger="claude_voice")
 

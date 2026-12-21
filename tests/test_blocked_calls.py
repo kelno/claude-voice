@@ -56,7 +56,7 @@ def removal(command=COMMAND, **more):
 def listed(bridge, **fields):  # noqa: F811
     """Claude Code lists session sid-7 as "desk", waiting on a permission prompt, with `fields`."""
     row = {"pid": 7, "sessionId": "sid-7", "cwd": str(bridge["cwd"]), "name": "desk", **ASKING, **fields}
-    (bridge["cwd"].parent.parent / "live" / "7.json").write_text(json.dumps(row), encoding="utf-8")
+    (bridge["cwd"].parent.parent / "live" / "7.json").write_text(json.dumps(row), encoding="utf-8", newline="")
 
 
 def calls_with(tmp_path, live, clock=None):

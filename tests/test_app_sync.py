@@ -120,7 +120,7 @@ async def test_a_stop_that_fails_is_recorded_once_for_that_start():
 
 def transcript(tmp_path, *lines):
     path = tmp_path / f"{SID}.jsonl"
-    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8", newline="")
     return path
 
 
@@ -249,14 +249,16 @@ def test_a_terminal_conversation_is_resumed_in_place():
 
 def test_a_job_record_is_read_under_the_sessions_short_id(tmp_path):
     (tmp_path / SID[:8]).mkdir()
-    (tmp_path / SID[:8] / "state.json").write_text(json.dumps({"sessionId": SID}), encoding="utf-8")
+    (tmp_path / SID[:8] / "state.json").write_text(json.dumps({"sessionId": SID}), encoding="utf-8", newline="")
     assert app_sync.job_record(tmp_path, SID) == {"sessionId": SID}
     assert app_sync.job_record(tmp_path, DESK) is None
 
 
 def test_a_job_record_of_another_session_under_the_same_short_id_is_not_taken(tmp_path):
     (tmp_path / SID[:8]).mkdir()
-    (tmp_path / SID[:8] / "state.json").write_text(json.dumps({"sessionId": SID[:8] + "-other"}), encoding="utf-8")
+    (tmp_path / SID[:8] / "state.json").write_text(
+        json.dumps({"sessionId": SID[:8] + "-other"}), encoding="utf-8", newline=""
+    )
     assert app_sync.job_record(tmp_path, SID) is None
 
 

@@ -286,7 +286,7 @@ def _replace_record(path: Path, record: dict[str, Any]) -> None:
     """
     fresh = path.with_name("state.json.rename")
     # RULE: a record with a cut emoji is written back as it came
-    fresh.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    fresh.write_text(json.dumps(record, indent=2), encoding="utf-8", newline="")
     os.replace(fresh, path)
 
 

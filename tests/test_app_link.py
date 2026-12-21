@@ -70,7 +70,9 @@ async def test_a_session_the_app_shows_offline_carries_its_link_from_its_job_rec
     sid = "e33956a5-eb04-4f6a-a693-3e7cdf3be64f"
     job(tmp_path / "jobs", sid, "Bridge code review", str(root))
     log = tmp_path / "daemon.log"
-    log.write_text(f"[{stamp(timedelta(hours=2))}] [bg] bg retire {sid[:8]}: settled, idle 8h\n", encoding="utf-8")
+    log.write_text(
+        f"[{stamp(timedelta(hours=2))}] [bg] bg retire {sid[:8]}: settled, idle 8h\n", encoding="utf-8", newline=""
+    )
     m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
     server = build_server(m, live_dir=tmp_path / "live", daemon_log=log, jobs_dir=tmp_path / "jobs")
     async with Client(server) as c:
@@ -95,11 +97,11 @@ class LateLink(Starter):
     def registered(self, cwd, name, sid):
         note = super().registered(cwd, name, sid)
         path = session_file(self.live, name)
-        entry = json.loads(path.read_text())
+        entry = json.loads(path.read_text(encoding="utf-8"))
 
         async def later():
             await asyncio.sleep(0.3)
-            path.write_text(json.dumps({**entry, "bridgeSessionId": REMOTE}))
+            path.write_text(json.dumps({**entry, "bridgeSessionId": REMOTE}), encoding="utf-8", newline="")
 
         self.pending = asyncio.ensure_future(later())
         return note

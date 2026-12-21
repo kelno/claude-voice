@@ -52,7 +52,7 @@ def queuing(box, world):
         if box.queues and (out or {}).get("delivered"):
             path = transcripts.transcript_path(tmp_path / "projects", str(root / "billing"), target["sessionId"])
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as f:
+            with path.open("a", encoding="utf-8", newline="") as f:
                 f.write(json.dumps({"type": "queue-operation", "operation": "enqueue", "content": text}) + "\n")
         return out
 
@@ -78,7 +78,9 @@ def world(tmp_path):
     (live / f"{PID}.json").write_text(
         json.dumps(
             {"pid": PID, "sessionId": "sid-1", "cwd": str(root / "billing"), "name": "billing", "status": "idle"}
-        )
+        ),
+        encoding="utf-8",
+        newline="",
     )
     return tmp_path, root, live
 
@@ -117,7 +119,9 @@ async def test_a_session_the_owner_started_themselves_gets_the_message_too(world
     # A terminal session or one from agent view, which the bridge never started (owner, 2026-12-14).
     _, _, live = world
     record = live / f"{PID}.json"
-    record.write_text(json.dumps(json.loads(record.read_text()) | started))
+    record.write_text(
+        json.dumps(json.loads(record.read_text(encoding="utf-8")) | started), encoding="utf-8", newline=""
+    )
     box = Inbox()
     async with Client(bridge(world, box, Courier())) as c:
         out = (
@@ -205,17 +209,21 @@ def restarting_bridge(
     the event `stopped` is set once the bridge stops it."""
     tmp_path, root, live = world
     record = live / f"{PID}.json"
-    row = json.loads(record.read_text()) | {"kind": "bg", "status": "idle"} | ({"sessionId": sid} if sid else {})
-    record.write_text(json.dumps(row))
+    row = (
+        json.loads(record.read_text(encoding="utf-8"))
+        | {"kind": "bg", "status": "idle"}
+        | ({"sessionId": sid} if sid else {})
+    )
+    record.write_text(json.dumps(row), encoding="utf-8", newline="")
     daemon_log = tmp_path / "daemon.log"
-    daemon_log.write_text("")
+    daemon_log.write_text("", encoding="utf-8", newline="")
     settings = tmp_path / "config.toml"
-    settings.write_text("wake_at_start = []\n", encoding="utf-8")
+    settings.write_text("wake_at_start = []\n", encoding="utf-8", newline="")
     (tmp_path / "jobs").mkdir()
     done, later = [], []
 
     def log(line):
-        with daemon_log.open("a") as f:
+        with daemon_log.open("a", encoding="utf-8", newline="") as f:
             f.write(f"[{jobs.stamp()}] [bg] {line}\n")
 
     async def settle(sid):
@@ -233,7 +241,7 @@ def restarting_bridge(
 
     async def listed():
         await asyncio.sleep(lists_after)
-        record.write_text(json.dumps(row | {"status": "idle"}))
+        record.write_text(json.dumps(row | {"status": "idle"}), encoding="utf-8", newline="")
 
     async def wake(cwd, sid):
         done.append(("wake", sid))

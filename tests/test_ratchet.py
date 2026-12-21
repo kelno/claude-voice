@@ -289,10 +289,11 @@ def fake_run(calls: list, levels: dict | None = None):
         for arg in command:
             if arg.startswith("--cov-report=json:"):
                 pathlib.Path(arg[len("--cov-report=json:") :]).write_text(
-                    '{"totals": {"percent_covered": 90.0}}', encoding="utf-8"
+                    '{"totals": {"percent_covered": 90.0}}', encoding="utf-8", newline=""
                 )
         if "measure" in command:
-            pathlib.Path(command[command.index("--out") + 1]).write_text(json.dumps(levels or BASE), encoding="utf-8")
+            out_file = pathlib.Path(command[command.index("--out") + 1])
+            out_file.write_text(json.dumps(levels or BASE), encoding="utf-8", newline="")
         out = {"pytest": "400 passed", "ruff": "[]"}.get(command[2] if len(command) > 2 else "", "")
         return subprocess.CompletedProcess(command, 0, out, "")
 
@@ -310,7 +311,7 @@ def test_a_quick_check_measures_no_mutation_on_either_side(monkeypatch):
 
     copies = []
     monkeypatch.setattr(ratchet, "measure_at", lambda ref, skip_mutation=False: copies.append(skip_mutation) or quick)
-    monkeypatch.setattr(ratchet, "measure", lambda skip_mutation=False, recorded=None, mutations=None: quick)
+    monkeypatch.setattr(ratchet, "measure", lambda *args, **kwargs: quick)
     monkeypatch.setattr(sys, "argv", ["ratchet.py", "check", "--base", "origin/main", "--skip-mutation"])
     assert ratchet.main() == 0
     assert copies == [True]

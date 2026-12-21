@@ -76,7 +76,7 @@ def test_a_message_the_relay_channel_delivers_is_kept_as_a_turn(tmp_path):
     ]
     path = tmp_path / project_key_for_directory(cwd) / "sid-1.jsonl"
     path.parent.mkdir(parents=True)
-    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8", newline="")
 
     turns = recent_turns(read_raw_transcript("sid-1", cwd, projects_dir=tmp_path), None, origins=True)
     assert turns[1] == {
@@ -151,7 +151,7 @@ def test_a_model_claude_code_does_not_know_reads_as_a_clear_error_with_what_to_d
     }
     path = tmp_path / project_key_for_directory(cwd) / "sid-1.jsonl"
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(entry) + "\n", encoding="utf-8", newline="")
 
     [turn] = recent_turns(read_raw_transcript("sid-1", cwd, projects_dir=tmp_path), None)
     assert turn["text"].startswith(text)
@@ -194,7 +194,7 @@ def _task_lines(started_at="2026-11-11T23:04:06.725Z"):
 def _read(tmp_path, lines):
     path = tmp_path / project_key_for_directory("/w") / "s.jsonl"
     path.parent.mkdir(parents=True)
-    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8", newline="")
     return transcripts.read_raw_transcript("s", "/w", tmp_path)
 
 
@@ -354,10 +354,10 @@ def test_a_message_claude_code_queued_is_found_only_past_where_the_transcript_en
     before = transcripts.transcript_end(path)
     assert transcripts.queued_since(path, 0, "hello")
     assert not transcripts.queued_since(path, before, "hello")  # an earlier one doesn't count
-    with path.open("a", encoding="utf-8") as f:
+    with path.open("a", encoding="utf-8", newline="") as f:
         f.write(enqueued("hello", "remove") + "\n" + enqueued("hello there") + "\n" + enqueued("hello")[:20])
     assert not transcripts.queued_since(path, before, "hello")  # another text, or a line half written
-    with path.open("a", encoding="utf-8") as f:
+    with path.open("a", encoding="utf-8", newline="") as f:
         f.write(enqueued("hello")[20:] + "\n")
     assert transcripts.queued_since(path, before, "hello")
 

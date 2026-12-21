@@ -133,7 +133,7 @@ def transcript(projects, cwd, sid, tool_use_id):
     folder = projects / transcripts.project_key_for_directory(str(cwd))
     folder.mkdir(parents=True, exist_ok=True)
     line = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tool_use_id, "name": "x"}]}}
-    (folder / f"{sid}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+    (folder / f"{sid}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8", newline="")
 
 
 def test_a_request_belongs_to_the_session_whose_transcript_holds_the_call(tmp_path):
@@ -159,12 +159,12 @@ def test_only_claude_code_s_own_record_of_a_call_counts_not_a_quote_of_its_id(tm
         {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_A", "content": "x"}]}},
         {"type": "assistant", "message": {"content": [{"type": "text", "text": "toolu_A"}]}, "id": "toolu_A"},
     ]
-    (folder / "sid-b.jsonl").write_text("".join(json.dumps(x) + "\n" for x in quoting), encoding="utf-8")
+    (folder / "sid-b.jsonl").write_text("".join(json.dumps(x) + "\n" for x in quoting), encoding="utf-8", newline="")
     sessions = [{"sessionId": "sid-b", "cwd": str(tmp_path / "b")}]
     assert transcripts.session_of_tool_use("toolu_A", sessions, projects) is None
     assert transcripts.session_of_tool_use("toolu_B", sessions, projects) == "sid-b"
     flow = {"type": "data-flow-records", "records": [{"tool_name": "x", "tool_use_id": "toolu_F"}]}
-    with (folder / "sid-b.jsonl").open("a", encoding="utf-8") as f:
+    with (folder / "sid-b.jsonl").open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(flow) + "\n")
     assert transcripts.session_of_tool_use("toolu_F", sessions, projects) == "sid-b"
 
@@ -197,7 +197,7 @@ def bridge(tmp_path, monkeypatch):
     live.mkdir()
     (home / "app").mkdir()
     entry = {"pid": 7, "sessionId": "sid-7", "cwd": str(home / "app"), "name": "desk", "status": "idle"}
-    (live / "7.json").write_text(json.dumps(entry), encoding="utf-8")
+    (live / "7.json").write_text(json.dumps(entry), encoding="utf-8", newline="")
     store = Store(tmp_path / "b.db")
     oauth = OAuthProvider(store, SECRET, PUBLIC, static_token=SECRET)
     sent: list[tuple[str, str]] = []
@@ -523,7 +523,7 @@ async def test_a_retry_seen_in_another_session_s_transcript_than_its_receipt_s_c
     # Another session read sid-7's receipt in its transcript; its own call is on disk in time (review, F230).
     monkeypatch.setattr(confirm, "FIND_SECONDS", 0.25)
     other = {"pid": 8, "sessionId": "sid-8", "cwd": str(bridge["cwd"]), "name": "other", "status": "idle"}
-    (tmp_path / "live" / "8.json").write_text(json.dumps(other), encoding="utf-8")
+    (tmp_path / "live" / "8.json").write_text(json.dumps(other), encoding="utf-8", newline="")
     async with reached(bridge["server"]) as app:
         first = outcome(await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_held"))
         lands_with_its_answer(bridge, "toolu_held")
@@ -542,7 +542,7 @@ async def test_a_retry_whose_own_call_two_other_transcripts_record_is_refused(br
     monkeypatch.setattr(confirm, "FIND_SECONDS", 0.25)
     for pid, sid in ((8, "sid-8"), (9, "sid-9")):
         entry = {"pid": pid, "sessionId": sid, "cwd": str(bridge["cwd"]), "name": sid, "status": "idle"}
-        (tmp_path / "live" / f"{pid}.json").write_text(json.dumps(entry), encoding="utf-8")
+        (tmp_path / "live" / f"{pid}.json").write_text(json.dumps(entry), encoding="utf-8", newline="")
     async with reached(bridge["server"]) as app:
         first = outcome(await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_held"))
         lands_with_its_answer(bridge, "toolu_held")
@@ -565,7 +565,7 @@ async def test_a_retry_found_with_its_own_call_is_answered_at_once(bridge, monke
             {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": i, "name": "x"}]}}
             for i in ("toolu_held", "toolu_again")
         ]
-        (folder / "sid-7.jsonl").write_text("".join(json.dumps(x) + "\n" for x in both), encoding="utf-8")
+        (folder / "sid-7.jsonl").write_text("".join(json.dumps(x) + "\n" for x in both), encoding="utf-8", newline="")
         monkeypatch.setattr(confirm, "FIND_SECONDS", 30.0)  # would time the test out if it waited
         retried = {"summary": "Allow it", "receipt": first["receipt"]}
         began = time.monotonic()

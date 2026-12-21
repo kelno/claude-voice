@@ -75,6 +75,7 @@ async def from_a_claude_code_session(tmp_path, world, *calls):  # noqa: F811
         json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_planner_1"}]}})
         + "\n",
         encoding="utf-8",
+        newline="",
     )
     got = []
     async with news.bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), planner) as url:
@@ -159,6 +160,7 @@ async def test_a_reply_to_a_claude_code_session_does_not_hold_its_stop(tmp_path,
         json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_planner_1"}]}})
         + "\n",
         encoding="utf-8",
+        newline="",
     )
     store = Store(tmp_path / "bridge.db")
     store.record_started("sid-1", "billing-ab", desk.cwd)

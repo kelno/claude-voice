@@ -629,7 +629,7 @@ def _pytest(targets: list[str], temporary: pathlib.Path, output: pathlib.Path, e
     line goes back in main's `finally`.
     """
     command = [sys.executable, "-m", "pytest", "-v", "--tb=no", "--color=no", "-p", "no:cacheprovider"]
-    with output.open("w", encoding="utf-8") as out:
+    with output.open("w", encoding="utf-8", newline="") as out:
         suite = subprocess.Popen(
             [*command, f"--basetemp={temporary}", *targets],
             stdout=out,

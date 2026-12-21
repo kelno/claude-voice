@@ -30,7 +30,7 @@ COORDINATOR = "252eb71d-d82d-4a4b-9212-8ba291e1e692"
 
 def settings(tmp_path, *named):
     path = tmp_path / "config.toml"
-    path.write_text("wake_at_start = [" + ", ".join(json.dumps(n) for n in named) + "]\n", encoding="utf-8")
+    path.write_text("wake_at_start = [" + ", ".join(json.dumps(n) for n in named) + "]\n", encoding="utf-8", newline="")
     return path
 
 
@@ -42,7 +42,7 @@ def test_no_file_or_no_list_names_no_session(tmp_path):
     assert wake_at_start.configured(None) == []
     assert wake_at_start.configured(tmp_path / "missing.toml") == []
     other = tmp_path / "other.toml"
-    other.write_text('wake_at_start = "Coordinator"\n', encoding="utf-8")
+    other.write_text('wake_at_start = "Coordinator"\n', encoding="utf-8", newline="")
     assert wake_at_start.configured(other) == []
 
 
@@ -163,6 +163,7 @@ def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=
     (jobs_dir / COORDINATOR[:8] / "state.json").write_text(
         json.dumps({"sessionId": COORDINATOR, "name": "Coordinator", "cwd": str(work), "updatedAt": "2026-11-21"}),
         encoding="utf-8",
+        newline="",
     )
     live = tmp_path / "live"
     live.mkdir(exist_ok=True)
@@ -250,7 +251,7 @@ async def test_a_session_named_to_wake_at_start_that_is_still_starting_is_not_wo
     starter = Starter(tmp_path / "live", register=True)
     (tmp_path / "live").mkdir()
     log = tmp_path / "daemon.log"
-    log.write_text(f"[{jobs.stamp()}] [bg] bg spawned {COORDINATOR[:8]} (fleet)\n")
+    log.write_text(f"[{jobs.stamp()}] [bg] bg spawned {COORDINATOR[:8]} (fleet)\n", encoding="utf-8", newline="")
     srv, work, _ = served(tmp_path, monkeypatch, ended, starter, daemon_log=log)
     async with Client(srv) as c:
         await settle(starter)
@@ -294,7 +295,7 @@ async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_star
     compactions.keep(
         store, COORDINATOR, name="Coordinator", cwd=str(work), instructions=None, remote=False, stopped_at=stopped_at
     )
-    daemon_log.write_text(f"[{stamp()}] [bg] bg settled {COORDINATOR[:8]} (killed)\n")
+    daemon_log.write_text(f"[{stamp()}] [bg] bg settled {COORDINATOR[:8]} (killed)\n", encoding="utf-8", newline="")
     async with Client(srv) as c:
         for _ in range(100):
             if compacted and starter.woken:

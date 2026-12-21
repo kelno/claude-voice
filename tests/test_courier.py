@@ -408,6 +408,7 @@ def test_a_session_claude_code_closed_while_idle_is_read_from_its_log(tmp_path):
         "[2026-11-13T00:19:50.368Z] [bg] bg retire dddd4444: settled, idle 3h [low memory, monitoring only]\n"
         "[2026-11-13T00:21:26.146Z] [bg] bg spawned bbbb2222 (fleet)\n",
         encoding="utf-8",
+        newline="",
     )
     closed = closed_by_claude_code(log)
     assert set(closed) == {"aaaa1111", "cccc3333", "dddd4444"}  # bbbb2222 was resumed since
@@ -430,6 +431,7 @@ def test_a_session_stopped_on_purpose_is_read_from_its_log(tmp_path):
         "[2026-12-15T10:11:06.100Z] [bg] bg settled cccc3333 (done)\n"
         "[2026-12-15T10:11:09.916Z] [bg] bg spawned bbbb2222 (fleet)\n",
         encoding="utf-8",
+        newline="",
     )
     found = stopped(log)
     assert set(found) == {"aaaa1111"}  # bbbb2222 runs again, and Claude Code closed cccc3333

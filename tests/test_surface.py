@@ -79,7 +79,7 @@ def used_elsewhere(world, path, days_ago=1):
     key.mkdir()
     f = key / "s0.jsonl"
     lines = [{"type": "queue-operation"}, {"type": "user", "cwd": str(path)}]
-    f.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    f.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8", newline="")
     when = time.time() - days_ago * DAY
     os.utime(f, (when, when))
 

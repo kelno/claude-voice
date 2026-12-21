@@ -43,10 +43,10 @@ class RawLog:
         self.projects, self.cwd, self.sid = projects, cwd, sid
         self.path = projects / project_key_for_directory(cwd) / f"{sid}.jsonl"
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text("")
+        self.path.write_text("", encoding="utf-8", newline="")
 
     def add(self, entry):
-        with self.path.open("a", encoding="utf-8") as f:
+        with self.path.open("a", encoding="utf-8", newline="") as f:
             f.write(json.dumps(entry) + "\n")
 
     def __iter__(self):

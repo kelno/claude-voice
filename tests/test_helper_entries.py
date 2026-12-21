@@ -12,7 +12,7 @@ PREFIX = "claude-voice-msg-"
 
 
 def config_with(path, projects):
-    path.write_text(json.dumps({"numStartups": 7, "projects": projects}), encoding="utf-8")
+    path.write_text(json.dumps({"numStartups": 7, "projects": projects}), encoding="utf-8", newline="")
     return path
 
 
@@ -40,6 +40,6 @@ def test_nothing_to_drop_leaves_the_file_untouched(tmp_path):
 def test_a_missing_or_broken_config_drops_nothing(tmp_path):
     assert folder_access.forget_gone_helpers(PREFIX, tmp_path / "missing.json") == 0
     broken = tmp_path / "broken.json"
-    broken.write_text("{not json", encoding="utf-8")
+    broken.write_text("{not json", encoding="utf-8", newline="")
     assert folder_access.forget_gone_helpers(PREFIX, broken) == 0
     assert broken.read_text(encoding="utf-8") == "{not json"

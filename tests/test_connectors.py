@@ -31,7 +31,7 @@ def log(cache, server, stem, sid=SID, cwd=CWD):
     folder = cache / project_key_for_directory(cwd) / f"mcp-logs-{server}"
     folder.mkdir(parents=True, exist_ok=True)
     line = {"debug": "Starting connection", "timestamp": "x", "sessionId": sid, "cwd": cwd}
-    (folder / f"{stem}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+    (folder / f"{stem}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8", newline="")
 
 
 def full_start(cache, stem, sid=SID, cwd=CWD):

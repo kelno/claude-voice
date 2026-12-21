@@ -79,7 +79,9 @@ async def test_a_search_finds_a_conversation_by_name_however_old(tmp_path, root)
 async def test_a_conversation_claude_code_kept_a_job_record_for_is_background(tmp_path, root):
     record = tmp_path / "jobs" / "t-0abcde" / "state.json"
     record.parent.mkdir(parents=True)
-    record.write_text(json.dumps({"sessionId": "t-0", "name": "x", "cwd": str(root / "app")}), encoding="utf-8")
+    record.write_text(
+        json.dumps({"sessionId": "t-0", "name": "x", "cwd": str(root / "app")}), encoding="utf-8", newline=""
+    )
     out = await listed(tmp_path, root, many(root, 1))
     assert out["conversations"][0]["kind"] == "background"
 
@@ -88,7 +90,7 @@ def transcript(tmp_path, root, sid, entrypoint):
     path = tmp_path / "projects" / project_key_for_directory(str(root / "app")) / f"{sid}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [{"type": "summary"}, {"type": "user", "entrypoint": entrypoint}]
-    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8", newline="")
 
 
 async def test_a_conversation_says_whether_it_ran_in_the_desktop_app_or_a_terminal(tmp_path, root):

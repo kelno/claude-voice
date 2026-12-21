@@ -54,7 +54,9 @@ def root(tmp_path):
 
 def write(live, pid, sid, name, root, status="idle", kind="interactive"):
     record = {"pid": pid, "sessionId": sid, "cwd": str(root / "math-quest"), "name": name, "status": status}
-    (live / f"{pid}.json").write_text(json.dumps({**record, "kind": kind, "updatedAt": 0}), encoding="utf-8")
+    (live / f"{pid}.json").write_text(
+        json.dumps({**record, "kind": kind, "updatedAt": 0}), encoding="utf-8", newline=""
+    )
 
 
 @pytest.fixture
@@ -75,7 +77,7 @@ def job_record(jobs, sid=SID, name="math-quest"):
     path = jobs / sid[:8] / "state.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {"state": "idle", "name": name, "nameSource": "user", "respawnFlags": list(FLAGS), "sessionId": sid}
-    path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(record, indent=2), encoding="utf-8", newline="")
     return path
 
 

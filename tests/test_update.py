@@ -704,7 +704,7 @@ def test_a_rollback_on_windows_with_no_bridge_running_still_finishes(install, tm
         healthy=iter([False, True]).__next__,
     )
     assert outcome["result"] == "rolled_back" and git(clone, "rev-parse", "HEAD") == before
-    body = json.loads(log.read_text())
+    body = json.loads(log.read_text(encoding="utf-8"))
     assert body["running"] is False and ended == [4242]
     assert "healthy" in body["steps"][-1]["detail"]
 

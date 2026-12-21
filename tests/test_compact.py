@@ -125,7 +125,7 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
     for d in (home, live, home / "app"):
         d.mkdir()
     entry = {"pid": 7, "sessionId": "sid-7", "cwd": str(home / "app"), "name": "desk", "status": "busy", "kind": "bg"}
-    (live / "7.json").write_text(json.dumps(entry), encoding="utf-8")
+    (live / "7.json").write_text(json.dumps(entry), encoding="utf-8", newline="")
     transcript(projects, home / "app", "sid-7", "toolu_compact")
     store = Store(tmp_path / "b.db")
     done: list[tuple] = []
@@ -135,7 +135,7 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
     broken: list[str] = []  # a test puts an error here to have the compaction fail with it
 
     daemon_log = tmp_path / "daemon.log"
-    daemon_log.write_text("")
+    daemon_log.write_text("", encoding="utf-8", newline="")
     gate = asyncio.Event()  # a message is delivered once this is set; a test may clear it
     gate.set()
 
@@ -143,7 +143,7 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
         await asyncio.sleep(settle_after)
         if settle_after:
             done.append(("settled", sid))
-        with daemon_log.open("a") as f:
+        with daemon_log.open("a", encoding="utf-8", newline="") as f:
             f.write(f"[{jobs.stamp()}] [bg] bg settled {sid[:8]} (killed)\n")
 
     async def gone(sid):
@@ -180,7 +180,7 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
     wake_fails: list[str] = []
 
     def listed_woken():
-        (live / "7.json").write_text(json.dumps(woken), encoding="utf-8")
+        (live / "7.json").write_text(json.dumps(woken), encoding="utf-8", newline="")
 
     async def wake(cwd, session_id):
         await waking.wait()
@@ -189,7 +189,7 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
             if how == "started" and woken:
                 listed_woken()
             if how == "starting" and woken:
-                with daemon_log.open("a") as f:
+                with daemon_log.open("a", encoding="utf-8", newline="") as f:
                     f.write(f"[{jobs.stamp(datetime.now(UTC) + timedelta(seconds=1))}] [bg] bg spawned sid-7\n")
                 asyncio.get_running_loop().call_later(0.5, listed_woken)
             done.append(("wake_failed",))
@@ -257,7 +257,9 @@ async def test_a_session_the_bridge_started_is_compacted_after_the_turn_that_ask
         assert asked["status"] == "scheduled"
         await asyncio.sleep(0.3)
         assert bridge["done"] == []  # still mid-turn: nothing happens yet
-        (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        (bridge["live"] / "7.json").write_text(
+            json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+        )
         for _ in range(100):
             if any(step[0] == "wake" for step in bridge["done"]):
                 break
@@ -285,7 +287,9 @@ async def test_a_message_to_a_session_stopped_for_its_compaction_says_it_is_comi
     # bridge was already bringing back.
     bridge["store"].record_started("sid-7", "desk", bridge["cwd"])
     bridge["held"].clear()
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         for _ in range(100):
@@ -305,7 +309,9 @@ async def compaction_running(bridge, app):
     (held there until the test sets bridge["held"])."""
     bridge["store"].record_started("sid-7", "desk", bridge["cwd"])
     bridge["held"].clear()
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
     for _ in range(100):
         if any(step[0] == "compact" for step in bridge["done"]):
@@ -317,7 +323,7 @@ def compaction_process(bridge):
     """Claude Code's listing of `claude -p /compact --resume sid-7` while it runs: under the session's
     own id, but not in the background, with no channel and no Remote Control link."""
     row = {"pid": 8, "sessionId": "sid-7", "cwd": bridge["cwd"], "name": "desk", "status": "busy"}
-    (bridge["live"] / "8.json").write_text(json.dumps(row), encoding="utf-8")
+    (bridge["live"] / "8.json").write_text(json.dumps(row), encoding="utf-8", newline="")
 
 
 async def test_a_message_to_a_session_whose_compaction_runs_says_it_is_being_compacted(bridge):
@@ -375,7 +381,9 @@ async def test_the_session_list_shows_a_session_being_compacted_even_while_claud
 
 async def test_only_a_background_session_is_stopped_to_be_compacted(bridge):
     # One in a terminal window: Claude Code compacts and wakes only background sessions.
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "kind": "interactive"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "kind": "interactive"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         refused = await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
     assert refused.get("isError")
@@ -394,7 +402,9 @@ async def test_a_compaction_given_up_is_told_to_the_session_with_why(bridge, mon
     monkeypatch.setattr(server, "COMPACT_GIVE_UP_SECONDS", 0.2)
     bridge["store"].record_started("sid-7", "desk", bridge["cwd"])
     # Its turn has ended but Claude Code says a background task still runs: never at rest.
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "shell"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "shell"}), encoding="utf-8", newline=""
+    )
     caplog.set_level("INFO", logger="claude_voice")
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
@@ -417,7 +427,7 @@ async def test_a_session_woken_from_a_compaction_without_its_remote_control_link
     monkeypatch.setattr(server, "RELISTED_SECONDS", 0.3)
     bridge["store"].record_started("sid-7", "desk", bridge["cwd"])
     remote = {**bridge["entry"], "status": "idle", "bridgeSessionId": "session_1"}
-    (bridge["live"] / "7.json").write_text(json.dumps(remote), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(json.dumps(remote), encoding="utf-8", newline="")
     bridge["woken"].update(remote if linked else bridge["entry"], status="idle")
     caplog.set_level("INFO", logger="claude_voice")
     async with reached(bridge["server"]) as app:
@@ -433,7 +443,7 @@ async def test_a_session_woken_from_a_compaction_without_its_remote_control_link
 async def test_a_compaction_whose_session_ended_before_its_turn_did_waits_for_no_link(bridge, caplog):
     # Nothing was woken, so there is no Remote Control link to wait 30 s for, nor to warn about.
     remote = {**bridge["entry"], "bridgeSessionId": "session_1"}  # at work
-    (bridge["live"] / "7.json").write_text(json.dumps(remote), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(json.dumps(remote), encoding="utf-8", newline="")
     caplog.set_level("INFO", logger="claude_voice")
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
@@ -452,7 +462,9 @@ async def test_a_session_woken_from_its_compaction_is_told_to_carry_on(bridge, m
     if failed:
         bridge["broken"].append("claude -p /compact exited 1")
     bridge["store"].record_started("sid-7", "desk", bridge["cwd"])
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     bridge["woken"].update(bridge["entry"], status="idle")
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
@@ -567,7 +579,9 @@ async def test_a_quiet_follow_of_a_session_being_compacted_is_kept(bridge):
     async with reached(bridge["server"]) as app:
         handle = await relay_follows(app)
         replied(bridge, "Done.")
-        (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        (bridge["live"] / "7.json").write_text(
+            json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+        )
         read = outcome(await call(app, "read_session_output", {"session": "desk", **handle}))
         await call(app, "list_active_sessions", handle)  # its reply was read: a quiet follow
         await compaction_running(bridge, app)
@@ -583,7 +597,9 @@ async def test_a_wait_under_way_when_its_session_s_compaction_begins_waits_throu
     # the compaction stopped it, followed the process the stop ended, and said the session ended.
     bridge["held"].clear()
     bridge["woken"].update({**bridge["entry"], "status": "idle"})
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     replied(bridge, "Before the break.")  # turn 0, which the wait comes after
     async with reached(bridge["server"]) as app:
         async with Client(bridge["server"]) as c:
@@ -634,9 +650,9 @@ async def test_a_session_s_name_is_looked_up_among_running_and_compacting_sessio
     # its own (ledger F447); it runs in the desktop app, so a stop of it is refused, not made.
     other = {**bridge["entry"], "pid": 9, "sessionId": "sid-9", "name": "Desk", "status": "idle"}
     other = {**other, "kind": "interactive", "entrypoint": "claude-desktop"}
-    (bridge["live"] / "9.json").write_text(json.dumps(other), encoding="utf-8")
+    (bridge["live"] / "9.json").write_text(json.dumps(other), encoding="utf-8", newline="")
     later = transcripts.transcript_path(bridge["projects"], other["cwd"], "sid-9")
-    later.write_text("{}\n", encoding="utf-8")
+    later.write_text("{}\n", encoding="utf-8", newline="")
     os.utime(later, (time.time() + 3600, time.time() + 3600))
     bridge["store"].rename("sid-7", "desk", "desk", ["old-desk"])
     async with reached(bridge["server"]) as app:
@@ -661,7 +677,7 @@ def replied(bridge, text):
     """The session writes `text` as its reply, after the call that asked for the compaction."""
     folder = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"])
     line = {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
-    with (folder / "sid-7.jsonl").open("a", encoding="utf-8") as f:
+    with (folder / "sid-7.jsonl").open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(line) + "\n")
 
 
@@ -683,7 +699,9 @@ async def test_a_session_just_sent_a_message_is_not_stopped_to_be_compacted(brid
     # Claude Code may list a session at rest a moment after a message reached it, before the message
     # starts its turn: a stop then would catch the message (the second review of 2026-12-05).
     monkeypatch.setattr(compactions, "JUST_MESSAGED_SECONDS", 0.5)
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     bridge["gate"].clear()
     async with reached(bridge["server"]) as app:
         sending = asyncio.ensure_future(call(app, "message_active_session", {"session": "desk", "message": "Hi"}))
@@ -710,7 +728,9 @@ async def test_a_message_for_a_session_whose_compaction_has_begun_is_not_sent(br
 
     monkeypatch.setattr(transcripts, "session_of_tool_use", session_of_tool_use)
     bridge["held"].clear()
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         sending = asyncio.ensure_future(
             call(app, "message_active_session", {"session": "desk", "message": "Hi"}, tool_use_id="toolu_nobody")
@@ -731,7 +751,9 @@ async def test_a_session_stopped_to_be_compacted_is_woken_the_way_a_restart_in_p
     bridge = compact_bridge(
         tmp_path, monkeypatch, **({"settle_after": 0.5} if how == "settled_late" else {"copy": "b8b86e43"})
     )
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: "wake" in steps(bridge) and steps(bridge).count("stop") == (2 if how == "copy" else 1))
@@ -759,7 +781,9 @@ async def test_a_compaction_not_begun_is_taken_up_by_the_restarted_bridge(bridge
     async with reached(bridge["build"]()):
         await until(lambda: bool(bridge["done"]), tries=10)
         assert bridge["done"] == []  # still mid-turn
-        (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        (bridge["live"] / "7.json").write_text(
+            json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+        )
         await until(lambda: "told" in steps(bridge))
     assert steps(bridge) == ["stop", "compact", "wake", "told"]
     assert bridge["done"][1][3] == "Keep the plan."
@@ -809,14 +833,14 @@ def stopped_before_the_restart(bridge, compacted, settled=True, listed=None):
         offset=offset,
     )
     if compacted:
-        with path.open("a", encoding="utf-8") as f:
+        with path.open("a", encoding="utf-8", newline="") as f:
             f.write(json.dumps({"type": "system", "subtype": "compact_boundary"}) + "\n")
     if listed:
-        (bridge["live"] / "7.json").write_text(json.dumps(listed), encoding="utf-8")
+        (bridge["live"] / "7.json").write_text(json.dumps(listed), encoding="utf-8", newline="")
     else:
         (bridge["live"] / "7.json").unlink(missing_ok=True)
     if settled:
-        with bridge["daemon_log"].open("a") as f:
+        with bridge["daemon_log"].open("a", encoding="utf-8", newline="") as f:
             f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
     bridge["woken"].update(bridge["entry"], status="idle")
 
@@ -825,7 +849,7 @@ async def test_a_compaction_taken_up_after_a_restart_waits_for_its_own_process_t
     stopped_before_the_restart(bridge, compacted=False)
     # Claude Code lists the compaction's own process under the session's id, as a terminal session.
     own = {**bridge["entry"], "pid": 8, "kind": "interactive", "status": "busy"}
-    (bridge["live"] / "8.json").write_text(json.dumps(own), encoding="utf-8")
+    (bridge["live"] / "8.json").write_text(json.dumps(own), encoding="utf-8", newline="")
     async with reached(bridge["build"]()):
         await until(lambda: bool(bridge["done"]), tries=10)
         assert bridge["done"] == []  # nothing while it runs
@@ -871,14 +895,16 @@ async def test_a_compaction_taken_up_after_a_restart_whose_stop_has_not_settled_
         assert bridge["done"] == []  # not told to carry on, nor compacted beside it
         if stop == "settles":
             (bridge["live"] / "7.json").unlink()
-            with bridge["daemon_log"].open("a") as f:
+            with bridge["daemon_log"].open("a", encoding="utf-8", newline="") as f:
                 f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
         else:
             # Starting over, it waits for the turn's end, with the old stop no longer kept: a restart
             # now must not take it for made.
             await until(lambda: not compactions.kept(bridge["store"])["sid-7"]["stopped_at"], tries=60)
             assert not compactions.kept(bridge["store"])["sid-7"]["stopped_at"] and bridge["done"] == []
-            (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+            (bridge["live"] / "7.json").write_text(
+                json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+            )
         await until(lambda: "told" in steps(bridge))
     assert steps(bridge) == (["compact", "wake", "told"] if stop == "settles" else ["stop", "compact", "wake", "told"])
 
@@ -887,12 +913,14 @@ async def test_a_compaction_taken_up_after_a_restart_doesn_t_wake_a_session_stil
     # The old bridge woke it, and Claude Code lists a long conversation only 20 to 25 s later (F285).
     stopped_before_the_restart(bridge, compacted=True)
     spawned = jobs.stamp(datetime.now(UTC) + timedelta(seconds=1))  # after the settle
-    with bridge["daemon_log"].open("a") as f:
+    with bridge["daemon_log"].open("a", encoding="utf-8", newline="") as f:
         f.write(f"[{spawned}] [bg] bg spawned sid-7\n")
     async with reached(bridge["build"]()):
         await until(lambda: False, tries=10)
         assert bridge["done"] == []  # no second wake
-        (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        (bridge["live"] / "7.json").write_text(
+            json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+        )
         await until(lambda: "told" in steps(bridge))
     assert steps(bridge) == ["told"]
 
@@ -924,7 +952,9 @@ async def test_a_compaction_taken_up_after_a_restart_looks_again_after_its_wait_
 
     async def claude_ai_answers():
         bridge = held["bridge"]
-        (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+        (bridge["live"] / "7.json").write_text(
+            json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+        )
         return True
 
     bridge = held["bridge"] = compact_bridge(tmp_path, monkeypatch, connectors_reachable=claude_ai_answers)
@@ -957,7 +987,7 @@ def mended_bridge(tmp_path, monkeypatch, claude_ai_answers, **more):
     compact_bridge."""
     monkeypatch.setattr(compactions, "JUST_MESSAGED_SECONDS", 0.1)
     settings = tmp_path / "config.toml"
-    settings.write_text("wake_at_start = []\n", encoding="utf-8")
+    settings.write_text("wake_at_start = []\n", encoding="utf-8", newline="")
     (tmp_path / "jobs").mkdir()
 
     async def none():
@@ -979,7 +1009,9 @@ def mended_bridge(tmp_path, monkeypatch, claude_ai_answers, **more):
     )
     monkeypatch.setattr(connectors, "missing", lambda cache, d: "wake" not in steps(bridge))
     bridge["woken"].update(bridge["entry"], status="idle")
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     return bridge
 
 
@@ -1060,7 +1092,9 @@ async def test_a_woken_session_is_told_again_when_a_send_fails(tmp_path, monkeyp
     box = Refusing()
     bridge = compact_bridge(tmp_path, monkeypatch, inbox=box)
     bridge["woken"].update(bridge["entry"], status="idle")
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: len(box.handed) == server.CARRY_ON_TRIES, tries=600)
@@ -1070,7 +1104,9 @@ async def test_a_woken_session_is_told_again_when_a_send_fails(tmp_path, monkeyp
 async def test_a_session_its_compaction_couldn_t_tell_to_carry_on_is_recorded_for_the_owner(bridge, monkeypatch):
     # Untold, it sits idle for good (ledger F119), as after a wake Claude Code never lists.
     monkeypatch.setattr(server, "RESUMED_SECONDS", 0.3)
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: bool(fed(bridge, "compaction_not_told")))
@@ -1092,7 +1128,7 @@ async def test_a_woken_session_is_told_once_a_restart_in_place_brings_it_back(tm
     bridge = mended_bridge(tmp_path, monkeypatch, claude_ai_answers)
     monkeypatch.setattr(connectors, "missing", lambda cache, d: steps(bridge).count("wake") < 2)
     linked = {**bridge["entry"], "status": "idle", "bridgeSessionId": "cse_7"}
-    (bridge["live"] / "7.json").write_text(json.dumps(linked), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(json.dumps(linked), encoding="utf-8", newline="")
     async with reached(bridge["build"]()) as app:
         asked = outcome(await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact"))
         assert asked["status"] == "scheduled"
@@ -1141,7 +1177,7 @@ def listed_as(bridge, process):
     """Claude Code lists `process` under the session's id, as a terminal session."""
     started = psutil.Process(process.pid).create_time() * 1000
     own = {**bridge["entry"], "pid": process.pid, "kind": "interactive", "status": "busy", "startedAt": started}
-    (bridge["live"] / f"{process.pid}.json").write_text(json.dumps(own), encoding="utf-8")
+    (bridge["live"] / f"{process.pid}.json").write_text(json.dumps(own), encoding="utf-8", newline="")
 
 
 def kept_with_its_process(bridge, process):
@@ -1245,7 +1281,7 @@ async def test_a_compaction_taken_up_after_a_restart_waits_five_minutes_for_its_
         await until(lambda: False, tries=40)  # two seconds
         assert bridge["done"] == []
         (bridge["live"] / "7.json").unlink()
-        with bridge["daemon_log"].open("a") as f:
+        with bridge["daemon_log"].open("a", encoding="utf-8", newline="") as f:
             f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
         await until(lambda: "told" in steps(bridge))
     assert steps(bridge) == ["compact", "wake", "told"]
@@ -1257,7 +1293,9 @@ async def test_a_failed_wake_of_a_session_stopped_to_be_compacted_is_tried_again
     monkeypatch.setattr(server, "WAKE_RETRY_SECONDS", 0.05)
     bridge["wake_fails"].append(failed)
     bridge["woken"].update(bridge["entry"], status="idle")
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: "told" in steps(bridge))
@@ -1275,7 +1313,9 @@ async def test_a_compaction_s_failed_wake_that_started_its_session_all_the_same_
     tries = ["starting"] if which == "first" else ["refused"] * (server.WAKE_TRIES - 1) + ["starting"]
     bridge["wake_fails"].extend(tries)
     bridge["woken"].update(bridge["entry"], status="idle")
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: "told" in steps(bridge))
@@ -1288,7 +1328,9 @@ async def test_a_compaction_s_failed_wake_that_started_its_session_all_the_same_
 async def test_a_session_its_compaction_couldn_t_wake_is_recorded_for_the_owner(bridge, monkeypatch):
     monkeypatch.setattr(server, "WAKE_RETRY_SECONDS", 0.05)
     bridge["wake_fails"].extend(["refused"] * server.WAKE_TRIES)
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: steps(bridge).count("wake_failed") == server.WAKE_TRIES)
@@ -1304,7 +1346,9 @@ async def test_a_compaction_waits_five_minutes_for_its_session_s_stop(tmp_path, 
     # gave up after 20 s left the session to end later with nothing to wake it.
     bridge = compact_bridge(tmp_path, monkeypatch, stop_after=1.0, start_seconds=0.3)
     bridge["woken"].update(bridge["entry"], status="idle")
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: "told" in steps(bridge))
@@ -1314,7 +1358,9 @@ async def test_a_compaction_waits_five_minutes_for_its_session_s_stop(tmp_path, 
 async def test_a_session_its_compaction_couldn_t_stop_is_told_so(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "STOP_SECONDS", 0.5)
     bridge = compact_bridge(tmp_path, monkeypatch, stop_after=None)
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: "told" in steps(bridge))
@@ -1327,7 +1373,9 @@ def stuck(tmp_path, monkeypatch):
     """A bridge whose session Claude Code never stops."""
     monkeypatch.setattr(server, "STOP_SECONDS", 0.5)
     bridge = compact_bridge(tmp_path, monkeypatch, stop_after=None)
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     return bridge
 
 
@@ -1462,7 +1510,7 @@ async def test_a_compaction_taken_up_and_started_over_keeps_the_old_stop_as_one_
     async with reached(bridge["build"]()):
         await until(lambda: not compactions.kept(bridge["store"])["sid-7"]["stopped_at"], tries=60)
         (bridge["live"] / "7.json").unlink()  # the old stop lands
-        with bridge["daemon_log"].open("a") as f:
+        with bridge["daemon_log"].open("a", encoding="utf-8", newline="") as f:
             f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
         await until(lambda: "told" in steps(bridge))
     assert steps(bridge) == ["compact", "wake", "told"]
@@ -1543,7 +1591,7 @@ async def test_a_compaction_from_the_bridge_s_stop_waits_for_claude_ai_before_it
     bridge = held["bridge"] = compact_bridge(tmp_path, monkeypatch, connectors_reachable=claude_ai_answers)
     left_stopped_by_the_bridge(bridge)
     (bridge["live"] / "7.json").unlink()
-    with bridge["daemon_log"].open("a") as f:
+    with bridge["daemon_log"].open("a", encoding="utf-8", newline="") as f:
         f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
     bridge["woken"].update(bridge["entry"], status="idle")
     async with reached(bridge["build"]()):
@@ -1572,7 +1620,7 @@ async def test_a_compaction_takes_up_the_bridge_s_stop_only_once_claude_code_has
     async with reached(bridge["build"]()):
         await until(lambda: False, tries=10)
         assert bridge["done"] == []
-        with bridge["daemon_log"].open("a") as f:
+        with bridge["daemon_log"].open("a", encoding="utf-8", newline="") as f:
             f.write(f"[{jobs.stamp()}] [bg] bg settled sid-7 (killed)\n")
         await until(lambda: "told" in steps(bridge))
     assert steps(bridge) == ["compact", "wake", "told"]
@@ -1594,12 +1642,14 @@ async def test_a_session_woken_from_its_compaction_keeps_the_model_it_last_ran_o
     record = jobs_dir / "sid-7" / "state.json"
     record.parent.mkdir(parents=True)
     started_on = ["--name", "desk", "--effort", "high", "--model", "opus"]
-    record.write_text(json.dumps({"sessionId": "sid-7", "respawnFlags": started_on}), encoding="utf-8")
+    record.write_text(json.dumps({"sessionId": "sid-7", "respawnFlags": started_on}), encoding="utf-8", newline="")
     path = bridge["projects"] / transcripts.project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
     ran = {"model": "claude-fable-5-2", "output_config": {"effort": "medium"}}
-    with path.open("a", encoding="utf-8") as f:
+    with path.open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "api-request", "querySource": "repl_main_thread", "params": ran}) + "\n")
-    (bridge["live"] / "7.json").write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8")
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
     async with reached(bridge["server"]) as app:
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
         await until(lambda: ran_wake.exists())

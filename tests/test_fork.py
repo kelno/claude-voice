@@ -26,7 +26,7 @@ def world(tmp_path):
         "name": "billing-ab",
         "status": "busy",
     }
-    (live / f"{os.getpid()}.json").write_text(json.dumps(entry), encoding="utf-8")
+    (live / f"{os.getpid()}.json").write_text(json.dumps(entry), encoding="utf-8", newline="")
     return tmp_path, root, live
 
 

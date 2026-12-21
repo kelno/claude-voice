@@ -206,7 +206,11 @@ async def test_a_message_to_a_session_claude_code_closed_for_low_memory_resumes_
 
     root, live = world
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-11-13T00:19:50.365Z] [bg] bg retire {OLD[:8]}: settled, idle 2h [low memory]\n")
+    log.write_text(
+        f"[2026-11-13T00:19:50.365Z] [bg] bg retire {OLD[:8]}: settled, idle 2h [low memory]\n",
+        encoding="utf-8",
+        newline="",
+    )
     starter = Starter(live)
     server = resuming(tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
@@ -234,7 +238,11 @@ async def test_a_session_not_running_is_found_by_its_name_the_way_a_running_one_
 
     root, live = world
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-11-14T09:39:50.365Z] [bg] bg retire {OLD[:8]}: settled, idle 2h [low memory]\n")
+    log.write_text(
+        f"[2026-11-14T09:39:50.365Z] [bg] bg retire {OLD[:8]}: settled, idle 2h [low memory]\n",
+        encoding="utf-8",
+        newline="",
+    )
     starter = Starter(live)
     jobs = tmp_path / "jobs"  # not this PC's own
     jobs.mkdir()
@@ -261,7 +269,9 @@ async def test_a_message_to_a_session_claude_code_closed_while_idle_resumes_it_t
 
     root, live = world
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-11-15T10:54:58.513Z] [bg] bg retire {OLD[:8]}: settled, idle 10h\n")
+    log.write_text(
+        f"[2026-11-15T10:54:58.513Z] [bg] bg retire {OLD[:8]}: settled, idle 10h\n", encoding="utf-8", newline=""
+    )
     starter = Starter(live)
     server = resuming(tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
@@ -288,7 +298,7 @@ async def test_a_message_to_a_stopped_session_resumes_it_first(tmp_path, world):
 
     root, live = world
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-12-15T10:11:04.398Z] [bg] bg settled {OLD[:8]} (killed)\n")
+    log.write_text(f"[2026-12-15T10:11:04.398Z] [bg] bg settled {OLD[:8]} (killed)\n", encoding="utf-8", newline="")
     starter = Starter(live)
     server = resuming(tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
@@ -311,7 +321,9 @@ async def test_a_background_session_the_owner_started_is_known_from_its_job_reco
 
     root, live = world
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-11-15T10:54:58.513Z] [bg] bg retire {OLD[:8]}: settled, idle 10h\n")
+    log.write_text(
+        f"[2026-11-15T10:54:58.513Z] [bg] bg retire {OLD[:8]}: settled, idle 10h\n", encoding="utf-8", newline=""
+    )
     jobs = tmp_path / "jobs"
     (jobs / OLD[:8]).mkdir(parents=True)
     record = {
@@ -320,7 +332,7 @@ async def test_a_background_session_the_owner_started_is_known_from_its_job_reco
         "cwd": str(root / "billing"),
         "updatedAt": "2026-11-15T01:00:00Z",
     }
-    (jobs / OLD[:8] / "state.json").write_text(json.dumps(record), encoding="utf-8")
+    (jobs / OLD[:8] / "state.json").write_text(json.dumps(record), encoding="utf-8", newline="")
     starter = Starter(live)
     server = resuming(
         tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log, jobs_dir=jobs
@@ -390,7 +402,7 @@ class SlowWaker(Starter):
         from claude_voice import jobs
 
         self.woken.append((cwd, session_id))
-        with self.daemon_log.open("a", encoding="utf-8") as f:
+        with self.daemon_log.open("a", encoding="utf-8", newline="") as f:
             f.write(f"[{jobs.stamp()}] [bg] bg spawned {session_id[:8]} (fleet)\n")
 
 
@@ -401,7 +413,7 @@ async def test_a_resumed_session_slow_to_be_listed_is_answered_as_starting(tmp_p
         return {OLD}
 
     log = tmp_path / "daemon.log"
-    log.write_text("")
+    log.write_text("", encoding="utf-8", newline="")
     waker = SlowWaker(world[1], log)
     async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
@@ -417,7 +429,7 @@ async def test_a_session_still_starting_is_not_woken_again(tmp_path, world):
         return {OLD}
 
     log = tmp_path / "daemon.log"
-    log.write_text("")
+    log.write_text("", encoding="utf-8", newline="")
     waker = SlowWaker(world[1], log)
     async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
         await c.call_tool("attach_conversation", {"claude_session_id": OLD})
@@ -465,7 +477,7 @@ async def test_a_wake_claude_code_never_started_is_not_answered_as_starting(tmp_
         return {OLD}
 
     log = tmp_path / "daemon.log"
-    log.write_text("")
+    log.write_text("", encoding="utf-8", newline="")
     waker = Starter(world[1], register=False)  # wakes nothing and logs nothing
     async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
@@ -485,7 +497,11 @@ async def test_a_message_to_a_closed_session_slow_to_come_back_says_it_was_not_s
 
     root, live = world
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-11-13T00:19:50.365Z] [bg] bg retire {OLD[:8]}: settled, idle 2h [low memory]\n")
+    log.write_text(
+        f"[2026-11-13T00:19:50.365Z] [bg] bg retire {OLD[:8]}: settled, idle 2h [low memory]\n",
+        encoding="utf-8",
+        newline="",
+    )
     waker = SlowWaker(live, log)
     server = resuming(tmp_path, world, waker, background_sessions=known, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
@@ -510,7 +526,7 @@ class AskingWaker(Starter):
 
     def write(self, needs, cwd=None):
         record = {"state": "blocked", "needs": needs, "sessionId": OLD, "daemonShort": OLD[:8]}
-        self.record.write_text(json.dumps({**record, "cwd": cwd or self.cwd}))
+        self.record.write_text(json.dumps({**record, "cwd": cwd or self.cwd}), encoding="utf-8", newline="")
 
     async def wake(self, cwd, session_id):
         import asyncio
@@ -519,7 +535,7 @@ class AskingWaker(Starter):
 
         self.woken.append((cwd, session_id))
         if self.spawn_log:
-            with self.spawn_log.open("a", encoding="utf-8") as f:
+            with self.spawn_log.open("a", encoding="utf-8", newline="") as f:
                 f.write(f"[{jobs.stamp()}] [bg] bg spawned {session_id[:8]} (fleet)\n")
         self.write(self.prompt or self.question, cwd)  # the daemon rewrites the record at the wake
         if not self.prompt:  # listed a moment after the record is rewritten, once the wake returned
@@ -562,7 +578,9 @@ async def test_a_message_to_a_closed_session_that_had_asked_a_question_is_delive
 
     root, _ = world
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-12-01T13:14:00.000Z] [bg] bg retire {OLD[:8]}: idle-prompt, idle 15h\n")
+    log.write_text(
+        f"[2026-12-01T13:14:00.000Z] [bg] bg retire {OLD[:8]}: idle-prompt, idle 15h\n", encoding="utf-8", newline=""
+    )
     waker, server = asking(tmp_path, world, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
     async with Client(server) as c:
@@ -585,7 +603,7 @@ async def test_a_start_still_waiting_on_the_need_it_had_before_names_it(tmp_path
     # session shows no new need. Answered only "starting", the caller would retry for ever, each
     # try leaving one more process waiting (2026-11-29), and never hear of the prompt.
     log = tmp_path / "daemon.log"
-    log.write_text("")
+    log.write_text("", encoding="utf-8", newline="")
     waker, server = asking(tmp_path, world, prompt=PROMPT, question=PROMPT, spawn_log=log, daemon_log=log)
     async with Client(server) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
@@ -599,7 +617,7 @@ async def test_a_session_still_starting_names_what_its_job_record_says_it_waits_
     # up, which it never does until the owner answers, and the prompt went unnamed (the review
     # of 2026-12-05).
     log = tmp_path / "daemon.log"
-    log.write_text("")
+    log.write_text("", encoding="utf-8", newline="")
     waker, server = asking(tmp_path, world, prompt=PROMPT, spawn_log=log, daemon_log=log)
     async with Client(server) as c:
         first = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
@@ -615,7 +633,7 @@ async def test_a_session_whose_process_still_runs_unlisted_is_not_woken_again(tm
     # Stopped at a prompt more than two minutes ago, its process still waits there: each wake left
     # one more process waiting (2026-11-29; the review of 2026-12-05).
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-12-05T08:00:00.000Z] [bg] bg spawned {OLD[:8]} (fleet)\n")
+    log.write_text(f"[2026-12-05T08:00:00.000Z] [bg] bg spawned {OLD[:8]} (fleet)\n", encoding="utf-8", newline="")
 
     async def waiting_job():
         return [job(state="blocked", startedAt=psutil.Process().create_time() * 1000, cwd=str(world[0] / "billing"))]
@@ -658,7 +676,7 @@ async def test_a_session_whose_process_runs_unlisted_past_its_start_says_so(tmp_
         return [job(state="working", startedAt=(time.time() - 600) * 1000)]
 
     waker, server = asking(tmp_path, world, background_jobs=hung_job)
-    waker.record.write_text(json.dumps({"state": "working", "sessionId": OLD}))
+    waker.record.write_text(json.dumps({"state": "working", "sessionId": OLD}), encoding="utf-8", newline="")
     async with Client(server) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     said = res.content[0].text
@@ -677,7 +695,7 @@ async def test_a_job_record_without_its_start_is_not_taken_for_a_stuck_process(t
         return [job(state="working")]
 
     waker, server = asking(tmp_path, world, background_jobs=fresh_job)
-    waker.record.write_text(json.dumps({"state": "working", "sessionId": OLD}))
+    waker.record.write_text(json.dumps({"state": "working", "sessionId": OLD}), encoding="utf-8", newline="")
     async with Client(server) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert not res.is_error, res.content[0].text
@@ -688,7 +706,7 @@ async def test_a_job_record_unreadable_before_the_start_is_not_taken_for_a_start
     # Half written, or held by another process, the record gave no need before the start, and the
     # session's own question read after the wake would count as a new one (F289's error again).
     waker, server = asking(tmp_path, world)
-    waker.record.write_text('{"state": "blocked", "needs": "OK on')
+    waker.record.write_text('{"state": "blocked", "needs": "OK on', encoding="utf-8", newline="")
     async with Client(server) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert not res.is_error, res.content[0].text
@@ -705,7 +723,9 @@ async def test_a_message_whose_session_could_not_be_resumed_says_it_was_not_sent
 
     root, _ = world
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-12-01T13:14:00.000Z] [bg] bg retire {OLD[:8]}: idle-prompt, idle 15h\n")
+    log.write_text(
+        f"[2026-12-01T13:14:00.000Z] [bg] bg retire {OLD[:8]}: idle-prompt, idle 15h\n", encoding="utf-8", newline=""
+    )
     waker, server = asking(tmp_path, world, prompt=PROMPT, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
     async with Client(server) as c:
@@ -1024,9 +1044,9 @@ def test_a_folder_is_trusted_under_the_name_claude_code_looks_it_up_by(tmp_path)
     from claude_voice import transcripts
 
     config = tmp_path / ".claude.json"
-    config.write_text(json.dumps({"projects": {}}))
+    config.write_text(json.dumps({"projects": {}}), encoding="utf-8", newline="")
     transcripts.trust_folder(PureWindowsPath(r"D:\work\new"), config)  # type: ignore[arg-type]
-    assert list(json.loads(config.read_text())["projects"]) == ["D:/work/new"]
+    assert list(json.loads(config.read_text(encoding="utf-8"))["projects"]) == ["D:/work/new"]
 
 
 async def test_only_a_folder_the_bridge_just_made_is_trusted_for_claude_code(tmp_path, world):

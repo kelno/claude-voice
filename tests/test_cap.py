@@ -66,7 +66,7 @@ async def call(client, name, **args):
 def desk(live, root):
     """A running session for the fork tests to fork."""
     entry = {"pid": os.getpid(), "sessionId": "desk-1", "cwd": str(root / "billing"), "name": "billing-ab"}
-    (live / f"{os.getpid()}.json").write_text(json.dumps(entry), encoding="utf-8")
+    (live / f"{os.getpid()}.json").write_text(json.dumps(entry), encoding="utf-8", newline="")
 
 
 async def test_every_waiting_call_stops_at_the_callers_time_budget(tmp_path, root, live):

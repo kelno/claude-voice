@@ -41,7 +41,7 @@ def session(live, root, name, source=None, sid="mq-id"):
     if source is not None:
         path = live / f"{own_pid(live)}.json"
         record = json.loads(path.read_text(encoding="utf-8"))
-        path.write_text(json.dumps({**record, "nameSource": source}), encoding="utf-8")
+        path.write_text(json.dumps({**record, "nameSource": source}), encoding="utf-8", newline="")
 
 
 class Clock:
@@ -179,7 +179,7 @@ def test_a_session_not_running_is_found_by_the_newest_that_had_its_name(tmp_path
     record = tmp_path / "jobs" / "new" / "state.json"
     record.parent.mkdir(parents=True)
     newer = {"sessionId": "new-id", "name": "Arborist*", "cwd": str(tmp_path), "updatedAt": "2099-01-01T00:00:00Z"}
-    record.write_text(json.dumps(newer), encoding="utf-8")
+    record.write_text(json.dumps(newer), encoding="utf-8", newline="")
     assert every_session.known(store, "Arborist", tmp_path / "jobs")["claude_session_id"] == "new-id"
     assert every_session.known(store, "old-id", tmp_path / "jobs")["name"] == "Arborist"
     # Neither the owner's: the newest wins.
@@ -257,7 +257,7 @@ def test_a_session_not_running_is_found_by_its_own_name_before_another_s_old_nam
         "cwd": str(tmp_path),
         "updatedAt": "2099-01-01T00:00:00Z",
     }
-    record.write_text(json.dumps(later), encoding="utf-8")
+    record.write_text(json.dumps(later), encoding="utf-8", newline="")
     for said in ("Coordinator", "Coordinator*"):
         assert every_session.known(store, said, tmp_path / "jobs")["claude_session_id"] == "now-id"
     assert every_session.known(store, "Old coordinator", tmp_path / "jobs")["claude_session_id"] == "once-id"
@@ -324,7 +324,11 @@ def stopped(tmp_path, sid, name, when):
     """A background session that isn't running, whose job record last changed at `when`."""
     record = tmp_path / "jobs" / sid / "state.json"
     record.parent.mkdir(parents=True)
-    record.write_text(json.dumps({"sessionId": sid, "name": name, "cwd": str(tmp_path), "updatedAt": when}))
+    record.write_text(
+        json.dumps({"sessionId": sid, "name": name, "cwd": str(tmp_path), "updatedAt": when}),
+        encoding="utf-8",
+        newline="",
+    )
 
 
 async def test_a_resume_without_a_label_keeps_the_name_it_had(world):

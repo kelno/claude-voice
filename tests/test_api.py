@@ -3,12 +3,12 @@
 import asyncio
 import hashlib
 import json
-import os
 import sqlite3
 
 import httpx
 import pytest
 from fakes import FakeClaude
+from live_files import live_session, session_pid
 from mcp.client import Client
 from test_live import TRANSCRIPT, live, root  # noqa: F401  (fixtures)
 
@@ -438,9 +438,10 @@ async def test_the_page_reads_sessions_off_the_event_loop(tmp_path, root, live):
         read_transcript(job_id, None)  # the same check: is a loop running here?
         return "Bash(rm -rf build) Do you want to proceed? 1. Yes 2. No"
 
-    waiting = {"pid": os.getpid(), "sessionId": "sid-w", "cwd": str(root / "billing"), "name": "fetcher"}
+    pid = session_pid(live, "fetcher")
+    waiting = {"pid": pid, "sessionId": "sid-w", "cwd": str(root / "billing"), "name": "fetcher"}
     waiting |= {"kind": "bg", "jobId": "job-w", "status": "waiting", "waitingFor": "permission prompt"}
-    (live / "waiting.json").write_text(json.dumps(waiting))
+    live_session(live, waiting)
     store = Store(tmp_path / "b.db")
     oauth = OAuthProvider(store, SECRET, HOST, static_token=SECRET)
     m = SessionManager(store, project_root=root, client_factory=FakeClaude())

@@ -23,7 +23,7 @@ def job(jobs_dir, sid, name, cwd, remote=True):
     record = {"sessionId": sid, "name": name, "cwd": cwd, "state": "done"}
     if remote:
         record["bridgeSessionId"] = "cse_017aWUqgaoE7NFCEoEjYFvfc"
-    (folder / "state.json").write_text(json.dumps(record), encoding="utf-8")
+    (folder / "state.json").write_text(json.dumps(record), encoding="utf-8", newline="")
 
 
 async def test_only_a_session_on_remote_control_is_shown_offline_in_the_claude_app(tmp_path):
@@ -56,6 +56,7 @@ async def test_only_a_session_on_remote_control_is_shown_offline_in_the_claude_a
         f"[{stamp(timedelta(hours=5))}] [bg] bg retire {back[:8]}: settled, idle 8h\n"
         f"[{stamp(timedelta(hours=1))}] [bg] bg spawned {back[:8]} (fleet)\n",
         encoding="utf-8",
+        newline="",
     )
     m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
     server = build_server(m, live_dir=live, daemon_log=log, jobs_dir=jobs_dir)

@@ -28,6 +28,6 @@ def in_a_file(command: list[str], name: str, folder: Path | None = None) -> list
     folder = folder or FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{re.sub(r'[^A-Za-z0-9._-]+', '-', name).strip('-') or 'session'}.json"
-    path.write_text(command[at], encoding="utf-8")
+    path.write_text(command[at], encoding="utf-8", newline="")
     # RULE: a session in a window gets its settings from a file
     return [*command[:at], str(path), *command[at + 1 :]]

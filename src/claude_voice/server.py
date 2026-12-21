@@ -6945,7 +6945,9 @@ def build_server(
         if across.split(session_id):
             return NOT_LOCAL
         desk: Terminals = mcp.terminals  # type: ignore[attr-defined]
-        return desk.open(session_id, live_sessions(), lambda pid: None)  # no tmux on this fork
+        return desk.open(
+            session_id, live_sessions(), lambda pid: None, encoding="utf-8", newline=""
+        )  # no tmux on this fork
 
     if oauth is not None:
 

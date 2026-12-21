@@ -103,10 +103,10 @@ def test_the_bridge_starts_even_when_the_hook_s_socket_can_t_be_set_up(tmp_path)
     # Without the socket the hook can't reach the bridge, and Claude Code shows its own box.
     hook = tmp_path / "hook" / "bridge.sock"
     hook.parent.mkdir()
-    hook.write_text("not a socket")
+    hook.write_text("not a socket", encoding="utf-8", newline="")
     with serving(hook) as web:
         assert web.started
-    assert hook.read_text() == "not a socket"
+    assert hook.read_text(encoding="utf-8") == "not a socket"
 
 
 def test_a_request_over_a_unix_socket_comes_from_this_computer():

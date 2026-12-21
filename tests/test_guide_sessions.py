@@ -32,12 +32,12 @@ def line(entry):
 
 async def test_a_claude_code_session_gets_the_guide_on_its_first_call_and_again_after_a_compaction(tmp_path):
     transcript = tmp_path / "desk-1.jsonl"
-    transcript.write_text(line({"type": "assistant", "message": {"content": []}}), encoding="utf-8")
+    transcript.write_text(line({"type": "assistant", "message": {"content": []}}), encoding="utf-8", newline="")
     note = result_notes(claude_code_transcript=lambda: transcript)
 
     first = await note(Ctx(), answer)
     second = await note(Ctx(), answer)
-    with transcript.open("a", encoding="utf-8") as f:
+    with transcript.open("a", encoding="utf-8", newline="") as f:
         f.write(line({"type": "system", "subtype": "compact_boundary"}))
     after = await note(Ctx(), answer)
     later = await note(Ctx(), answer)
@@ -51,7 +51,7 @@ async def test_a_claude_code_session_gets_the_guide_on_its_first_call_and_again_
 async def test_two_claude_code_sessions_each_get_the_guide(tmp_path):
     one, two = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
     for t in (one, two):
-        t.write_text(line({"type": "user"}), encoding="utf-8")
+        t.write_text(line({"type": "user"}), encoding="utf-8", newline="")
     calling = [one]
     note = result_notes(claude_code_transcript=lambda: calling[0])
 

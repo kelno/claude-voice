@@ -29,7 +29,9 @@ async def answer(ctx):
 
 def notes_file(tmp_path, *paths):
     config = tmp_path / "config.toml"
-    config.write_text("relay_notes = [" + ", ".join(json.dumps(str(p)) for p in paths) + "]\n", encoding="utf-8")
+    config.write_text(
+        "relay_notes = [" + ", ".join(json.dumps(str(p)) for p in paths) + "]\n", encoding="utf-8", newline=""
+    )
     return config
 
 
@@ -41,7 +43,7 @@ def test_the_notes_are_named_in_config_toml(tmp_path):
 def test_without_a_config_file_or_key_there_are_none(tmp_path):
     assert relay_notes.configured(None) == []
     plain = tmp_path / "config.toml"
-    plain.write_text("[budgets]\nclaude_app = 180\n", encoding="utf-8")
+    plain.write_text("[budgets]\nclaude_app = 180\n", encoding="utf-8", newline="")
     assert relay_notes.configured(plain) == []
     assert relay_notes.text([]) is None
 
@@ -50,7 +52,7 @@ def test_each_note_comes_under_its_name_without_its_frontmatter(tmp_path):
     role = tmp_path / "Relay.md"
     role.write_bytes(b"---\ndescription: how the relay works\n---\nFor you, the relay.\r\n\r\n1. Who does what.\n")
     setup = tmp_path / "Coordinator setup.md"
-    setup.write_text("Who does what in the setup.\n")
+    setup.write_text("Who does what in the setup.\n", encoding="utf-8", newline="")
     said = relay_notes.text([role, setup])
     assert said is not None
     assert "description:" not in said and "\r" not in said
@@ -61,7 +63,7 @@ def test_each_note_comes_under_its_name_without_its_frontmatter(tmp_path):
 
 def test_a_note_that_cannot_be_read_is_named_and_the_rest_still_comes(tmp_path):
     setup = tmp_path / "Coordinator setup.md"
-    setup.write_text("Who does what.\n")
+    setup.write_text("Who does what.\n", encoding="utf-8", newline="")
     said = relay_notes.text([tmp_path / "Relay.md", setup])
     assert said is not None
     assert "# Relay\n" in said and "couldn't read" in said and "tell the owner" in said
@@ -70,7 +72,7 @@ def test_a_note_that_cannot_be_read_is_named_and_the_rest_still_comes(tmp_path):
 
 def test_a_long_note_is_cut(tmp_path):
     role = tmp_path / "Relay.md"
-    role.write_text("Z" * (relay_notes.NOTE_BYTES + 500))
+    role.write_text("Z" * (relay_notes.NOTE_BYTES + 500), encoding="utf-8", newline="")
     said = relay_notes.text([role])
     assert said is not None and said.count("Z") == relay_notes.NOTE_BYTES
 
@@ -97,7 +99,7 @@ async def test_a_relay_calling_guide_gets_the_notes_again(tmp_path):
 
 async def test_a_relay_gets_the_notes_for_relays_with_the_guide_a_claude_code_session_does_not(tmp_path):
     transcript = tmp_path / "desk-1.jsonl"
-    transcript.write_text(json.dumps({"type": "user"}) + "\n", encoding="utf-8")
+    transcript.write_text(json.dumps({"type": "user"}) + "\n", encoding="utf-8", newline="")
     note = result_notes(claude_code_transcript=lambda: transcript, relay_notes=lambda: "the relay's notes")
     first = await note(Ctx(), answer)
     asked = await note(Ctx(name="guide"), answer)

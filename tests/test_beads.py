@@ -66,7 +66,7 @@ CLOSED_LONG_AGO = {**CLOSED_LATELY, "id": "co-4", "closed_at": stamp(30)}
 def config_file(tmp_path, store=None):
     file = tmp_path / "config.toml"
     top = f"beads_dir = {json.dumps(str(store))}\n" if store else ""
-    file.write_text(top + "[budgets]\nclaude_app = 180\n", encoding="utf-8")
+    file.write_text(top + "[budgets]\nclaude_app = 180\n", encoding="utf-8", newline="")
     return file
 
 
@@ -76,7 +76,7 @@ def test_the_store_is_named_in_config_toml(tmp_path):
 
 def test_a_relative_store_is_found_next_to_config_toml(tmp_path):
     file = tmp_path / "config.toml"
-    file.write_text('beads_dir = "coordinator/.beads"\n', encoding="utf-8")
+    file.write_text('beads_dir = "coordinator/.beads"\n', encoding="utf-8", newline="")
     assert beads.configured(file) == tmp_path / "coordinator" / ".beads"
 
 

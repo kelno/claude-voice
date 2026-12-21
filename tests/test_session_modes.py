@@ -12,13 +12,13 @@ SID = "d1026496-d888-4eb9-b922-a439482abffc"
 def desktop_record(root, session_id, **fields):
     folder = root / "claude_x" / "claude-code-sessions" / "account" / "org"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"local_{session_id}.json").write_text(json.dumps(fields), encoding="utf-8")
+    (folder / f"local_{session_id}.json").write_text(json.dumps(fields), encoding="utf-8", newline="")
 
 
 def transcript(projects, cwd, session_id, *entries):
     folder = projects / project_key_for_directory(cwd)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{session_id}.jsonl").write_text("\n".join(json.dumps(e) for e in entries), encoding="utf-8")
+    (folder / f"{session_id}.jsonl").write_text("\n".join(json.dumps(e) for e in entries), encoding="utf-8", newline="")
 
 
 @pytest.fixture

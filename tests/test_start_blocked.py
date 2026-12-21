@@ -20,7 +20,9 @@ def blocked_starter(jobs):
     async def start(cwd, name, **how):
         record = {"state": "blocked", "needs": NEEDS, "sessionId": "abcd1234-0000", "daemonShort": "abcd1234"}
         (jobs / "abcd1234").mkdir()
-        (jobs / "abcd1234" / "state.json").write_text(json.dumps({**record, "name": name, "cwd": cwd}))
+        (jobs / "abcd1234" / "state.json").write_text(
+            json.dumps({**record, "name": name, "cwd": cwd}), encoding="utf-8", newline=""
+        )
 
     return start
 

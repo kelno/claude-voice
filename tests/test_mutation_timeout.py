@@ -47,7 +47,9 @@ def _mutate(tmp_path, monkeypatch):
 def test_a_row_whose_tests_hang_is_stopped_and_counted_red(tmp_path, monkeypatch):
     mutate = _mutate(tmp_path, monkeypatch)
     helper_pid = tmp_path / "helper.pid"
-    (mutate.ROOT / "tests" / "test_hangs.py").write_text(HANGS.format(helper_pid=str(helper_pid)))
+    (mutate.ROOT / "tests" / "test_hangs.py").write_text(
+        HANGS.format(helper_pid=str(helper_pid)), encoding="utf-8", newline=""
+    )
     started = time.monotonic()
     count, failed = mutate.run_suite()
     assert time.monotonic() - started < 60
@@ -58,9 +60,11 @@ def test_a_row_whose_tests_hang_is_stopped_and_counted_red(tmp_path, monkeypatch
 def test_a_row_whose_tests_hang_is_stopped_with_everything_it_started(tmp_path, monkeypatch):
     mutate = _mutate(tmp_path, monkeypatch)
     helper_pid = tmp_path / "helper.pid"
-    (mutate.ROOT / "tests" / "test_hangs.py").write_text(HANGS.format(helper_pid=str(helper_pid)))
+    (mutate.ROOT / "tests" / "test_hangs.py").write_text(
+        HANGS.format(helper_pid=str(helper_pid)), encoding="utf-8", newline=""
+    )
     mutate.run_suite()
-    helper = int(helper_pid.read_text())
+    helper = int(helper_pid.read_text(encoding="utf-8"))
     deadline = time.monotonic() + 10
     while _running(helper):
         assert time.monotonic() < deadline, f"the hung test's helper {helper} still runs ({sys.platform})"
@@ -73,7 +77,7 @@ def test_a_coloured_failure_line_is_still_attributed(tmp_path, monkeypatch):
     coloured = "\x1b[31mFAILED\x1b[0m tests/test_x.py::test_it[a] - assert\n\x1b[31m1 failed\x1b[0m in 0.1s\n"
 
     def pytest(targets, temporary, output, env):
-        output.write_text(coloured, encoding="utf-8")
+        output.write_text(coloured, encoding="utf-8", newline="")
         return False
 
     monkeypatch.setattr(mutate, "_pytest", pytest)

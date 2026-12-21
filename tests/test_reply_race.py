@@ -181,7 +181,7 @@ def test_a_transcript_stops_mid_turn_on_a_tool_call_or_its_result_not_on_the_tur
         ([claude({"type": "thinking", "thinking": "Short."}, "end_turn")], True),
         ([claude({"type": "text", "text": "Done."}, "end_turn")], False),
     ):
-        with path.open("a", encoding="utf-8") as f:
+        with path.open("a", encoding="utf-8", newline="") as f:
             f.write("".join(json.dumps(x) + "\n" for x in added))
         assert transcripts.ends_mid_turn(transcripts.read_raw_transcript("sid", "D:/w", tmp_path)) is mid
 

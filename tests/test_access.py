@@ -36,7 +36,7 @@ def running(world, pid, name, cwd, status="idle"):
         "status": status,
         "kind": "interactive",
     }
-    (world["live"] / f"{pid}.json").write_text(json.dumps(entry), encoding="utf-8")
+    (world["live"] / f"{pid}.json").write_text(json.dumps(entry), encoding="utf-8", newline="")
 
 
 def server(world, root=None):
@@ -194,6 +194,7 @@ async def test_a_folder_opened_by_path_is_trusted_by_claude_code_too(world):
     (world["tmp"] / ".claude.json").write_text(
         json.dumps({"numStartups": 7, "projects": {"C:/elsewhere": {"hasTrustDialogAccepted": True, "x": 1}}}),
         encoding="utf-8",
+        newline="",
     )
     _, srv = server(world)
     async with Client(srv) as c:
@@ -209,7 +210,7 @@ async def test_a_folder_inside_a_repository_is_trusted_at_the_repository_root(wo
     # Claude Code keys trust on the repository's root, so that is the folder it checks.
     repo = world["elsewhere"]
     (repo / ".git").mkdir()
-    (world["tmp"] / ".claude.json").write_text("{}", encoding="utf-8")
+    (world["tmp"] / ".claude.json").write_text("{}", encoding="utf-8", newline="")
     _, srv = server(world)
     async with Client(srv) as c:
         granted = await owner_grants(c, srv, world, folder=str(repo / "sub"))
@@ -218,7 +219,7 @@ async def test_a_folder_inside_a_repository_is_trusted_at_the_repository_root(wo
 
 
 async def test_a_trust_that_cannot_be_written_leaves_the_grant_and_says_why(world):
-    (world["tmp"] / ".claude.json").write_text("not json", encoding="utf-8")
+    (world["tmp"] / ".claude.json").write_text("not json", encoding="utf-8", newline="")
     m, srv = server(world)
     async with Client(srv) as c:
         granted = await owner_grants(c, srv, world, folder=str(world["elsewhere"]))
@@ -306,7 +307,9 @@ def test_a_new_folder_is_trusted_by_itself_even_inside_a_repository(tmp_path):
     # The owner approved trusting only a folder the bridge has just made, so a new folder inside a
     # repository is trusted on its own, unlike a folder the owner opens with a passkey.
     config = tmp_path / ".claude.json"
-    config.write_text(json.dumps({"projects": {"C:/elsewhere": {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
+    config.write_text(
+        json.dumps({"projects": {"C:/elsewhere": {"hasTrustDialogAccepted": True}}}), encoding="utf-8", newline=""
+    )
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     new = repo / "new"

@@ -227,7 +227,7 @@ def _mark_trusted(key: str, config: Path) -> str:
         raise ValueError(f"{config} is not a JSON object")
     data.setdefault("projects", {}).setdefault(key, {})["hasTrustDialogAccepted"] = True
     staged = config.with_name(f"{config.name}.claude-voice-{os.getpid()}")
-    staged.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    staged.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8", newline="")
     os.replace(staged, config)
     return key
 
@@ -258,7 +258,7 @@ def forget_gone_helpers(prefix: str, config: Path | None = None) -> int:
         del projects[key]
     staged = config.with_name(f"{config.name}.claude-voice-{os.getpid()}")
     try:
-        staged.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        staged.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8", newline="")
         if config.read_bytes() != before:  # Claude Code wrote it meanwhile: keep its version
             staged.unlink()
             return 0

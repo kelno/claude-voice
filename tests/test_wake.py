@@ -272,7 +272,7 @@ def test_a_spawn_from_before_the_system_started_is_not_still_starting(tmp_path):
     from claude_voice import jobs as claude_jobs
 
     log = tmp_path / "daemon.log"
-    log.write_text("[2026-11-21T09:35:30.000Z] [bg] bg spawned 852a88fe (fleet)\n")
+    log.write_text("[2026-11-21T09:35:30.000Z] [bg] bg spawned 852a88fe (fleet)\n", encoding="utf-8", newline="")
     now = datetime(2026, 11, 21, 9, 37, tzinfo=UTC)
     booted = datetime(2026, 11, 21, 9, 36, 48, tzinfo=UTC).timestamp()
     assert claude_jobs.still_starting("852a88fe", log, now, booted=booted) is False

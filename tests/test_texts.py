@@ -19,13 +19,14 @@ from claude_voice.store import Store
 def settings(tmp_path):
     """A settings file with the owner's own voice rules and one note for relays."""
     rules = tmp_path / "rules.md"
-    rules.write_text("Keep it short.\n", encoding="utf-8")
+    rules.write_text("Keep it short.\n", encoding="utf-8", newline="")
     note = tmp_path / "Relay.md"
-    note.write_text("Be kind.\n", encoding="utf-8")
+    note.write_text("Be kind.\n", encoding="utf-8", newline="")
     file = tmp_path / "config.toml"
     file.write_text(
         f"relay_notes = [{json.dumps(str(note))}]\nvoice_instructions_file = {json.dumps(str(rules))}\n",
         encoding="utf-8",
+        newline="",
     )
     return config.load(file, env={"HOME": str(tmp_path)}), note
 

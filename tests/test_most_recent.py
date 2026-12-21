@@ -20,7 +20,7 @@ def transcript(projects, sid, cwd, when):
     """A transcript for session `sid`, last written at `when`."""
     path = transcripts.transcript_path(projects, str(cwd), sid)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"type": "user"}\n', encoding="utf-8")
+    path.write_text('{"type": "user"}\n', encoding="utf-8", newline="")
     os.utime(path, (when, when))
 
 
@@ -67,7 +67,9 @@ def stopped(jobs, sid, name, cwd, when):
     """A background session that isn't running, whose job record last changed at `when`."""
     record = jobs / sid / "state.json"
     record.parent.mkdir(parents=True)
-    record.write_text(json.dumps({"sessionId": sid, "name": name, "cwd": str(cwd), "updatedAt": when}))
+    record.write_text(
+        json.dumps({"sessionId": sid, "name": name, "cwd": str(cwd), "updatedAt": when}), encoding="utf-8", newline=""
+    )
 
 
 def test_a_session_not_running_is_known_by_its_job_record_before_the_bridge_s_record_of_its_start(tmp_path):
@@ -108,7 +110,9 @@ def two_shamans(tmp_path, world, closed_when, running_when):
     stopped(jobs, OLD, "Shaman*", billing, "2026-12-15T10:00:00Z")
     transcript(projects, OLD, billing, closed_when)
     log = tmp_path / "daemon.log"
-    log.write_text(f"[2026-12-15T10:11:04.398Z] [bg] bg retire {OLD[:8]}: settled, idle 10h\n")
+    log.write_text(
+        f"[2026-12-15T10:11:04.398Z] [bg] bg retire {OLD[:8]}: settled, idle 10h\n", encoding="utf-8", newline=""
+    )
     return projects, jobs, log
 
 
