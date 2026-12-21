@@ -1,5 +1,6 @@
 {
   "skillOverrides": {
+    "batch": "off",
     "code-quality": "off",
     "manage": "off",
     "org-chart": "off",
@@ -8,4 +9,4 @@
     "write-commit": "off",
     "write-plugin": "off"
   }
-}
+}

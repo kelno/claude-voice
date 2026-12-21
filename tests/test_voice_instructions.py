@@ -136,6 +136,6 @@ def test_the_voice_follows_a_next_at_once_and_stops_without_one():
 
 def test_after_a_question_that_asks_for_a_yes_the_voice_ends_its_turn():
     """A tool that asks before it acts gets its answer only if the voice stops talking."""
-    said = INSTRUCTIONS
+    said = ALL_RULES  # switched off here (VOICE_RULES_ON); upstream's rule, checked as upstream has it
     assert "When a tool returns a question to confirm before it acts" in said
     assert "end your turn at once. Say nothing else until the owner answers." in said

@@ -220,7 +220,8 @@ def started(monkeypatch, tmp_path):
     return seen
 
 
-def test_the_command_line_wires_each_step_to_the_clone_and_the_log_s_folder(started, tmp_path):
+def test_the_command_line_wires_each_step_to_the_clone_and_the_log_s_folder(started, tmp_path, monkeypatch):
+    monkeypatch.setattr(updater.sys, "argv", [*updater.sys.argv, "--tests"])  # the fork runs them only when asked
     assert updater.main() == 0
     repo, log, steps = started.run
     assert repo == tmp_path / "clone" and log == tmp_path / "logs" / "update.json"

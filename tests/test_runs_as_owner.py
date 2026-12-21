@@ -224,7 +224,7 @@ NOTICED = "this test fails when the call moves or changes form, and the architec
 #: system program (program:) or a file already refused in the owner's checkout; never other code.
 ALLOWED = {
     ("phone_hook", "_main_pid"): {
-        "at": "phone_hook.py:374",
+        "at": "phone_hook.py:416",  # the fork: its hook socket code sits above it
         "form": "a child process, its command built from a list",
         "target": "program:systemctl",
         "why": "asks systemd for the bridge's main process id, with an environment built in the hook",
