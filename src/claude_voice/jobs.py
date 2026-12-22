@@ -71,7 +71,7 @@ def pending_prompt(job_id: str) -> str | None:
             timeout=15,
             stdin=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):  # RuntimeError: no Claude Code found
         return None
     return prompt_from_screen(out.stdout.decode("utf-8", errors="replace"))
 
