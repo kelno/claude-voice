@@ -115,20 +115,24 @@ def test_a_request_over_a_unix_socket_comes_from_this_computer():
     assert api.caller_address({**over_socket, "client": None, "server": ("10.0.0.5", 8811)}) == ""
 
 
-def test_the_hook_reaches_the_bridge_only_over_its_owner_only_socket(monkeypatch):
+def test_the_hook_reaches_the_bridge_only_over_its_owner_only_socket(monkeypatch, capsys):
+    # The fork's stand-in for upstream's test of the hook on its port: the bridge's answer, such
+    # as a background session's refusal (ADR-CV-115), reaches Claude Code only as the hook's output.
     made = []
+    answer = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny"}}}
 
     class Recorder:
         def __init__(self, base, token, socket_path=None):
             made.append(socket_path)
 
     monkeypatch.setattr(phone_hook, "HttpBridge", Recorder)
-    monkeypatch.setattr(phone_hook, "handle", lambda hook_input, bridge, spoken_to="", missed=None: {})
+    monkeypatch.setattr(phone_hook, "handle", lambda hook_input, bridge, spoken_to="", missed=None: answer)
     monkeypatch.setenv("CLAUDE_VOICE_TOKEN", "t" * 40)
     monkeypatch.setattr(sys, "argv", ["phone_hook.py"])
     monkeypatch.setattr(sys, "stdin", type("In", (), {"read": lambda self: "{}"})())
     assert phone_hook.main() == 0
     assert made == [phone_hook.PROMPTS_SOCKET.expanduser()]
+    assert json.loads(capsys.readouterr().out) == answer
 
 
 def test_the_hook_talks_to_the_bridge_over_its_socket(tmp_path):
