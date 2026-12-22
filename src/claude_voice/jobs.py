@@ -297,10 +297,15 @@ DAEMON_LOG = Path.home() / ".claude" / "daemon.log"
 _RETIRE = re.compile(r"^\[(\S+?)\] \[bg\] bg retire (\S+?):(.*)$")
 
 
-_SPAWN = re.compile(r"\[bg\] bg spawned (\S+)")
+# How the daemon logs a session's start or wake: "spawned" for a process made for it, "claimed-spare"
+# for one it kept ready, as most starts on Linux are. Read as no start, a session just woken
+# doesn't count as starting, and a second wake makes a copy of its conversation (ledger F527).
+# "bg spare spawned host" is the next process made ready, not a session.
+_STARTED = r"\[bg\] bg (?:spawned|claimed-spare) (\S+)"
+_SPAWN = re.compile(_STARTED)
 
 
-_SPAWNED_AT = re.compile(r"^\[(\S+?)\] \[bg\] bg spawned (\S+)")
+_SPAWNED_AT = re.compile(r"^\[(\S+?)\] " + _STARTED)
 
 
 _SETTLED_AT = re.compile(r"^\[(\S+?)\] \[bg\] bg settled (\S+)")

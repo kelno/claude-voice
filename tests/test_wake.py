@@ -277,3 +277,39 @@ def test_a_spawn_from_before_the_system_started_is_not_still_starting(tmp_path):
     booted = datetime(2026, 11, 21, 9, 36, 48, tzinfo=UTC).timestamp()
     assert claude_jobs.still_starting("852a88fe", log, now, booted=booted) is False
     assert claude_jobs.still_starting("852a88fe", log, now, booted=booted - 3600) is True
+
+
+def test_a_start_from_a_prewarmed_process_is_read_as_a_start(tmp_path):
+    # On Linux Claude Code starts a session from a process it keeps ready, and logs it as
+    # "claimed-spare", and "spawned" only when none is ready. Read as no start at all, a session
+    # woken a moment before the bridge's wake at start (an attach in a terminal, by the owner's
+    # account) didn't count as starting, so the wake made a copy of its conversation that ran
+    # beside it (2026-12-22, ledger F527).
+    from datetime import UTC, datetime
+
+    log = tmp_path / "daemon.log"
+    log.write_text(
+        "[2026-12-22T11:05:27.986Z] [bg] bg settled 252eb71d (killed)\n"
+        "[2026-12-22T11:06:45.589Z] [bg] bg claimed-spare 252eb71d (fleet)\n"
+        "[2026-12-22T11:06:45.596Z] [bg] bg spare spawned host pid=273939\n",
+        encoding="utf-8",
+        newline="",
+    )
+    now = datetime(2026, 12, 22, 11, 6, 46, tzinfo=UTC)
+    assert claude_jobs.spawned(log) == {"252eb71d": "2026-12-22T11:06:45.589Z"}
+    assert claude_jobs.still_starting("252eb71d", log, now, booted=0.0) is True
+    assert claude_jobs.stopped(log) == {}
+
+
+def test_a_session_closed_then_started_from_a_prewarmed_process_is_not_closed(tmp_path):
+    # Its retire line stayed the last word, so a session the owner's agent had stopped and woken
+    # was said to have been "closed by Claude Code for low memory" (2026-12-22).
+    log = tmp_path / "daemon.log"
+    log.write_text(
+        "[2026-12-22T00:15:19.000Z] [bg] bg retire b7d60469: settled, idle 20m [low memory]\n"
+        "[2026-12-22T10:26:52.713Z] [bg] bg claimed-spare b7d60469 (fleet)\n",
+        encoding="utf-8",
+        newline="",
+    )
+    assert claude_jobs.closed_by_claude_code(log) == {}
+
