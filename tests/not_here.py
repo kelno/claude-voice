@@ -3,7 +3,8 @@
 A test lands here only when what it tests is retired or switched off in a way its own switch
 can't undo (a tool the fork removed, a parameter the fork's tools don't take), when it can't run
 on the system the fork runs on (NixOS), or when the fork's code needs it in another form, which a
-fork test file then holds, named in the reason. UPSTREAM.md says the same for each feature.
+fork test file then holds, named in the reason. UPSTREAM.md, "Upstream's tests that can't run here",
+names these kinds.
 `tests/test_not_here.py` fails when an entry names a test that no longer exists.
 
 The fork's own; a file apart, so upstream's test files stay as upstream has them.
@@ -25,7 +26,7 @@ POPEN_SUITE = (
 )
 SENT_TEXT = (
     "compares the text sent with the ask alone, while the fork's message carries its note under it;"
-    " what it asserts, every ask sent and a failed one again, holds here"
+    " tests/test_every_ask_sent.py holds what it asserts, every ask sent and a failed one again"
 )
 SAME_NAMES = (
     "the fork has calls of its own named decide, grant and refused, which a scan by name can't tell"
