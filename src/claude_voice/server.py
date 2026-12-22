@@ -144,7 +144,6 @@ from .tree import SessionTree, session_kind
 
 MIN_TOKEN_CHARS = 32
 READ_ONLY = ToolAnnotations(read_only_hint=True)
-COURIER_PREFIX = "claude-voice-msg-"
 # The note under every message relayed into a running session, the one home of what a receiving
 # session needs about it: who sent it, that the owner sees
 # only what the sender passes on, how to answer, and what authority it carries. Paid on every
@@ -3013,7 +3012,7 @@ def build_server(
         for d in projects_dir.iterdir() if projects_dir.is_dir() else []:
             used = [f.stat().st_mtime for f in d.glob("*.jsonl")] if d.is_dir() else []
             path = history_folder(d, by_key) if used else None
-            if path is None or Path(path).name.startswith(COURIER_PREFIX):
+            if path is None or transcripts.is_courier_name(Path(path).name):
                 continue
             key = Path(path).resolve()
             newest, count = found.get(key, (0.0, 0))
@@ -4205,11 +4204,7 @@ def build_server(
             return str(path.relative_to(manager.root))
         return str(path)
 
-    def is_courier(d: dict[str, Any]) -> bool:
-        """The bridge's own messengers, gone as soon as they deliver."""
-        return str(d.get("name", "")).startswith(COURIER_PREFIX) or Path(str(d.get("cwd"))).name.startswith(
-            COURIER_PREFIX
-        )
+    is_courier = transcripts.is_courier  # the bridge's own messengers, gone as soon as they deliver
 
     def listed_live() -> list[dict[str, Any]]:
         """Claude Code's live records as it wrote them."""
