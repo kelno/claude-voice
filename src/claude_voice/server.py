@@ -342,12 +342,12 @@ SWITCHED_OFF = frozenset(
         # Upstream's org chart, new at the 2026-11-12 resync: off until the owner decides.
         "org_chart",
         # Upstream's answering of a session's question by voice, new at the 2026-11-13 resync:
-        # off until the owner decides, with upstream's list of what sessions wait on, which lists the
+        # off (owner, 2026-11-14), with upstream's list of what sessions wait on, which lists the
         # questions; it also says what box holds up a session a message goes to.
         "answer_question",
         "list_pending_approvals",
         # Upstream's voice mailbox, new at the 2026-11-19 resync: a session's reply to the courier
-        # waits until the voice confirms it heard it. Off until the owner decides; its other half,
+        # waits until the voice confirms it heard it. Off (owner, 2026-11-19); its other half,
         # whats_new, is retired here, and the fork's session tools don't take `ack`.
         "list_replies",
         # New at the 2026-12-21 resync, off (owner, 2026-12-22): the issues roles have claimed,
@@ -7242,7 +7242,7 @@ async def _open_claims(
 
 def _refusal_queue(proof: bool) -> dict[str, Any]:
     """Where the owner's bridge keeps refused calls' place, takes the hooks' records and opens the
-    claims door; none for a proof. The fork's: none at all, until the owner decides (UPSTREAM.md).
+    claims door; none for a proof. The fork's: none at all, since the owner keeps the queue off (UPSTREAM.md).
     The queue reads every recent transcript every few seconds to match PreToolUse records, which
     the fork's hook never sends, and keeps each call's input meanwhile; the claims door goes with
     the switched-off claims."""

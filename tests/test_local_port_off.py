@@ -1,4 +1,4 @@
-"""Upstream's local port, switched off in the fork until the owner decides.
+"""Upstream's local port, which the owner keeps switched off in the fork.
 
 Upstream's bridge also answers on 127.0.0.1:8812, the one port a request may count as from this
 computer on (ADR-CV-026's split, api.from_here). The fork's bridge listens only on its VPN address

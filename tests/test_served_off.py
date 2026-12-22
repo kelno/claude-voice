@@ -1,6 +1,6 @@
 """Upstream's refused-call queue and page secret, as the fork's served bridge sets them up.
 
-Both are new at the 2026-12-21 resync and off until the owner decides (UPSTREAM.md). The queue
+Both are new at the 2026-12-21 resync, and the owner keeps them off (UPSTREAM.md). The queue
 reads every recent transcript whole every few seconds and keeps each tool call's input, to match
 the phone hook's PreToolUse records, and the fork's hook runs for PermissionRequest only, so no
 call could ever match: the served bridge gives it no place to keep its state, and it never runs.
