@@ -351,7 +351,7 @@ SWITCHED_OFF = frozenset(
         # waits until the voice confirms it heard it. Off until the owner decides; its other half,
         # whats_new, is retired here, and the fork's session tools don't take `ack`.
         "list_replies",
-        # New at the 2026-12-21 resync, off until the owner decides: the issues roles have claimed,
+        # New at the 2026-12-21 resync, off (owner, 2026-12-22): the issues roles have claimed,
         # what each plugin runs and needs, and a plugin's read-only tool that this call wasn't given.
         "claims_list",
         "plugins_status",

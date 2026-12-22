@@ -17,7 +17,7 @@ OLD_SKILL = "the fork switches every upstream skill off by name, upstream's poin
 NO_BROKER = "the fork has no approval broker: approve, deny and the bridge's own approvals are retired (UPSTREAM.md)"
 REPEAT_ASKS = (
     "upstream's repeat protection for ask_active_session (asks_open) is built on upstream's version"
-    " of the tool, which the fork replaced; not ported, and put to the owner (UPSTREAM.md)"
+    " of the tool, which the fork replaced; not ported (owner, UPSTREAM.md)"
 )
 POPEN_SUITE = (
     "the fork runs each row's pytest through Popen into a file, so a hung row can be stopped;"
