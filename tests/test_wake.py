@@ -313,3 +313,21 @@ def test_a_session_closed_then_started_from_a_prewarmed_process_is_not_closed(tm
     )
     assert claude_jobs.closed_by_claude_code(log) == {}
 
+
+def test_a_wake_that_made_a_copy_names_the_copy_not_the_session_it_copied():
+    # What Claude Code 2.1.347 prints when the session already runs. Its note names the original
+    # first, in backquotes: read as the session started, the bridge stopped the original and left
+    # the copy running (2026-12-22, ledger F527).
+    printed = (
+        "note: session bed7005c is already running in the background, so this started a copy as 6f736a46."
+        " `claude attach bed7005c` opens the original.\n"
+        "backgrounded · 6f736a46 (idle — send a prompt to start)\n"
+        "  claude agents             list sessions\n"
+        "  claude attach 6f736a46    open in this terminal\n"
+        "  claude logs 6f736a46      show recent output\n"
+        "  claude stop 6f736a46      stop this session\n"
+    )
+    assert claude_jobs.woken_as(printed) == "6f736a46"
+    assert claude_jobs.woken_as("  claude attach bed7005c    open in this terminal\n") == "bed7005c"
+    assert claude_jobs.woken_as("Started in the background.\nclaude attach deadbeef\n") == "deadbeef"
+    assert claude_jobs.woken_as("") is None

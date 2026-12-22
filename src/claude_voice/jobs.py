@@ -311,8 +311,11 @@ _SPAWNED_AT = re.compile(r"^\[(\S+?)\] " + _STARTED)
 _SETTLED_AT = re.compile(r"^\[(\S+?)\] \[bg\] bg settled (\S+)")
 
 
-# How a wake names the session it started: "claude attach <short id>" among the commands it prints.
-_ATTACH = re.compile(r"claude attach (\S+)")
+# How a wake names the session it started: "claude attach <short id>" at the start of a line, among
+# the commands it prints. When the session already ran, a note above them names it too, inside a
+# sentence ("`claude attach <id>` opens the original"), and the commands name the copy just made:
+# taken from the note, the original was stopped and the copy left running (ledger F527).
+_ATTACH = re.compile(r"^\s*claude attach (\S+)", re.MULTILINE)
 
 
 def settled_since(short: str, since: str, log: Path = DAEMON_LOG) -> bool:
