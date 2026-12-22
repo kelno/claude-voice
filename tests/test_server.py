@@ -605,26 +605,10 @@ async def test_a_switched_off_upstream_tool_is_offered_to_no_one_but_keeps_its_p
         "claims_list",
         "plugins_status",
         "use_read_tool",
-        "start_role.issue",
-        "start_role.repo",
-        "start_role.resume",
+        "start_role",
     }
     assert not SWITCHED_OFF & names
-    assert all(titles.load().get(name) for name in SWITCHED_OFF if "." not in name)
-
-
-async def test_a_switched_off_argument_is_offered_to_no_one(tmp_path, root):
-    # An upstream argument the owner hasn't decided on is named "tool.argument" in SWITCHED_OFF:
-    # the tool stays, the argument leaves its schema, and switching it back on brings it back.
-    m = SessionManager(Store(tmp_path / "bridge.db"), project_root=root, client_factory=FakeClaude())
-    for switched_off, offered in ((None, False), (frozenset(), True)):
-        args = {} if switched_off is None else {"switched_off": switched_off}
-        async with Client(build_server(m, **args)) as c:
-            tools = {t.name: t for t in (await c.list_tools()).tools}
-        schema = tools["start_role"].input_schema
-        for name in ("issue", "repo", "resume"):
-            assert (name in schema["properties"]) is offered, name
-        assert "role" in schema["properties"]
+    assert all(titles.load().get(name) for name in SWITCHED_OFF)
 
 
 class HeldLook:

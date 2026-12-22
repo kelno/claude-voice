@@ -147,6 +147,7 @@ def bridge(tmp_path, world, starter, oauth=None, host=None):
     m = SessionManager(store, project_root=home, client_factory=FakeClaude())
     server = build_server(
         m,
+        switched_off=frozenset(),  # start_role is switched off in the fork
         oauth=oauth(store) if oauth else None,
         conversations=lambda **k: [],
         live_dir=live,
@@ -399,6 +400,7 @@ async def test_the_contribute_session_works_where_the_settings_say_and_sends_to_
     m = SessionManager(store, project_root=home, client_factory=FakeClaude())
     server = build_server(
         m,
+        switched_off=frozenset(),  # start_role is switched off in the fork
         conversations=lambda **k: [],
         live_dir=live,
         start_background=starter,

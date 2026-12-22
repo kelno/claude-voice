@@ -79,6 +79,7 @@ def bridge(tmp_path, made, starter, repos):
     m = SessionManager(store, project_root=home, client_factory=FakeClaude())
     return build_server(
         m,
+        switched_off=frozenset(),  # start_role is switched off in the fork
         conversations=lambda **k: [],
         live_dir=live,
         start_background=starter,
