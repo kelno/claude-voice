@@ -1,0 +1,5 @@
+[[rule]]
+name = "the event API starts no role while start_role is switched off"
+file = "src/claude_voice/server.py"
+find = 'start_role=None if "start_role" in switched_off else launch_role,'
+replace = 'start_role=launch_role,'

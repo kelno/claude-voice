@@ -6969,7 +6969,8 @@ def build_server(
                 "warning": usage.warning(current),
                 "voice": usage.voice(store),
             },
-            start_role=launch_role,
+            # RULE: the event API starts no role while start_role is switched off
+            start_role=None if "start_role" in switched_off else launch_role,
             settings=start_settings,
             software=software_report.answer,
             work=lambda: {**board.report(), "developer_mode": developer_mode.state()},
