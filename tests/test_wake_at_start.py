@@ -210,6 +210,11 @@ def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=
     live = tmp_path / "live"
     live.mkdir(exist_ok=True)
     store = Store(tmp_path / "b.db")
+    # Never Claude Code's own log: COORDINATOR is a real session's id, and for two minutes after
+    # that session woke on this PC, the bridge under test took it for still starting.
+    if daemon_log is None:
+        daemon_log = tmp_path / "daemon.log"
+        daemon_log.write_text("", encoding="utf-8", newline="")
 
     async def jobs():
         return jobs_listed(work)
@@ -230,7 +235,7 @@ def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=
         connectors_reachable=up,
         jobs_dir=jobs_dir,
         repo_config=config.load(settings(tmp_path, "Coordinator"), env={"HOME": str(tmp_path)}),
-        **({"daemon_log": daemon_log} if daemon_log else {}),
+        daemon_log=daemon_log,
         **extra,
     )
     with store.db:  # what the bridge saw running before the shutdown
