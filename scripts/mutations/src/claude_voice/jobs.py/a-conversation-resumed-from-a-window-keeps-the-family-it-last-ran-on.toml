@@ -1,0 +1,5 @@
+[[rule]]
+name = "a conversation resumed from a window keeps the family it last ran on"
+file = "src/claude_voice/jobs.py"
+find = '^    return by_family\(ran\)$'
+replace = '    return None'

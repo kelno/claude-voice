@@ -168,6 +168,54 @@ async def test_a_former_background_session_is_woken_in_place_with_its_saved_opti
     assert out["claude_code_note"].startswith("note: woke session")
 
 
+def ran_in_a_window(projects, folder, entrypoint, *models):
+    """A conversation Claude Code has no job record of, begun in a terminal or the desktop app, with a
+    reply by each model."""
+    from claude_agent_sdk import project_key_for_directory
+
+    path = projects / project_key_for_directory(str(folder)) / f"{OLD}.jsonl"
+    path.parent.mkdir(parents=True)
+    replies = [{"type": "assistant", "entrypoint": entrypoint, "message": {"model": m}} for m in models]
+    entries = [{"type": "user", "entrypoint": entrypoint}, *replies]
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8", newline="")
+
+
+@pytest.mark.parametrize("entrypoint", ["cli", "claude-desktop"])
+async def test_a_conversation_resumed_from_a_window_keeps_the_family_it_last_ran_on(tmp_path, world, entrypoint):
+    # Given no model, Claude Code resumes it on its default, so a model picked in the window was lost
+    # (tried 2026-12-23 with Claude Code 2.1.347: a conversation held on Sonnet came back on Opus).
+    ran_in_a_window(tmp_path / "projects", world[0] / "billing", entrypoint, "claude-opus-5-5", "claude-fable-5-2")
+    starter = Starter(world[1])
+    async with Client(resuming(tmp_path, world, starter, projects_dir=tmp_path / "projects")) as c:
+        await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert starter.options[0]["model"] == "fable"
+    assert bool(starter.options[0].get("fork_session")) is (entrypoint == "claude-desktop")
+
+
+async def test_a_resume_goes_ahead_when_its_model_can_t_be_read(tmp_path, world, monkeypatch, caplog):
+    from claude_voice import jobs
+
+    def broken(transcript):
+        raise RecursionError("a line nested too deep")
+
+    monkeypatch.setattr(jobs, "last_ran_on", broken)
+    starter = Starter(world[1])
+    async with Client(resuming(tmp_path, world, starter, projects_dir=tmp_path / "projects")) as c:
+        out = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not out.is_error and "model" not in starter.options[0]
+    assert "its model couldn't be read" in caplog.text
+
+
+async def test_a_window_conversation_that_names_no_model_is_resumed_on_claude_code_s_default(tmp_path, world, caplog):
+    caplog.set_level("INFO", logger="claude_voice")
+    ran_in_a_window(tmp_path / "projects", world[0] / "billing", "cli")
+    starter = Starter(world[1])
+    async with Client(resuming(tmp_path, world, starter, projects_dir=tmp_path / "projects")) as c:
+        await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert "model" not in starter.options[0]
+    assert "no reply found in its conversation" in caplog.text
+
+
 async def test_a_conversation_still_running_is_not_started_again(tmp_path, world):
     # Seen 2026-11-13: an archived session still ran in the background; waking it made Claude Code
     # start a copy under the same name, and messages to that name then reached neither.

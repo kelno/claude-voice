@@ -107,10 +107,11 @@ def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR, transcript: Path | Non
     which name a plugin no longer there. Claude Code keeps the
     model a session started with, and not one the owner picked later in it, so a wake brought the
     shaman back on Opus after the owner had moved it to Fable (2026-12-09, ledger F376, Q207): the model
-    comes from what its own turns were last sent with, in `transcript`, so a switch is kept once a
-    turn has run on it. A session with no model saved gets that one too, and from then on follows
-    its family rather than Claude Code's default. The effort needs nothing: Claude Code keeps the
-    saved one current.
+    comes from the last reply in `transcript`, so a switch is kept once a turn has run on it. It is
+    saved as its family's alias, so the session comes back on the family's current model, also when
+    it was started with an older one's full id. A session with no model saved gets that alias too,
+    and follows its family rather than Claude Code's default. The effort needs nothing: Claude Code
+    keeps the saved one current.
     """
     # Read before the record, so as little time as can be passes between its read and its write.
     ran = last_ran_on(transcript) if transcript is not None else None
@@ -166,43 +167,63 @@ def _drop_channel(flags: list[Any]) -> list[str]:
     return ["--channels"] if dropped else []
 
 
-#: How much of a transcript's end is read for the model its turns were last sent with. Each request
-#: entry takes 1.5 to 50 KB, and the last one sat within 600 KB of the end in all but one of the
-#: 365 transcripts on the owner's PC with one (2026-12-09); past this, the saved model is kept.
+#: How much of a transcript's end is read for the model of its last reply. That reply sat well within
+#: this in every transcript on the owner's PC with one (2026-12-23); past it, the saved model is kept.
 RAN_ON_TAIL = 4 * 1024 * 1024
 
-#: The model aliases Claude Code resolves to a family's newest model.
+#: The model aliases Claude Code resolves to a family's current model.
 FAMILY_ALIASES = ("fable", "opus", "sonnet", "haiku")
 
 
 def last_ran_on(transcript: Path) -> str | None:
-    """The model a session's own turns were last sent with, from the request entries Claude Code
-    writes into its transcript; None when its end holds none. A /compact run on the conversation
-    writes its own, which don't count (querySource sdk, not repl_main_thread)."""
+    """The model that wrote the last reply in a conversation; None when its end holds none.
+
+    Read from the replies, not from the request entries Claude Code writes beside them: those tell a
+    session's own turns from a /compact run's only in a terminal or background session. In the desktop
+    app both are marked sdk, and some versions write none. A /compact run writes no reply."""
     try:
         with transcript.open("rb") as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - RAN_ON_TAIL))
             tail = f.read()
     except OSError:
         return None
-    lines = (raw for raw in reversed(tail.splitlines()) if b'"api-request"' in raw)
-    return next(filter(None, map(_sent_with, lines)), None)
+    lines = (raw for raw in reversed(tail.splitlines()) if b'"assistant"' in raw)
+    return next(filter(None, map(_replied_by, lines)), None)
 
 
-def _sent_with(raw: bytes) -> str | None:
-    """The model one transcript line says a session's own turn was sent with, or None."""
+def _replied_by(raw: bytes) -> str | None:
+    """The model that wrote the session's own reply on one transcript line, or None."""
     try:
         entry = json.loads(raw)
     except ValueError:
         return None
-    if not isinstance(entry, dict) or entry.get("type") != "api-request":
+    if not isinstance(entry, dict) or entry.get("type") != "assistant":
         return None
+    message = entry.get("message")
+    model = message.get("model") if isinstance(message, dict) else None
+    # A helper agent's reply is a sidechain, and a text Claude Code wrote itself is by "<synthetic>".
     # RULE: only a session's own turns say what it runs on
-    if entry.get("querySource") != "repl_main_thread":
+    if entry.get("isSidechain") or model == "<synthetic>":
         return None
-    params = entry.get("params")
-    model = params.get("model") if isinstance(params, dict) else None
     return model if isinstance(model, str) and model else None
+
+
+def resumes_on(session_id: str, cwd: str, projects_dir: Path) -> str | None:
+    """The model to resume a conversation on that Claude Code has no job record of: the alias of the
+    family it last ran on. None, so Claude Code picks its default, when that can't be read, which the
+    log says: a change in what Claude Code writes would otherwise go unseen."""
+    try:
+        ran = last_ran_on(conversation_of(session_id, cwd, projects_dir))
+    except Exception as exc:
+        # Reading a conversation another program wrote can fail in more ways than OSError.
+        # RULE: a resume goes ahead when its model can't be read
+        log.warning("resume %s: its model couldn't be read, so Claude Code picks one: %s", session_id, exc)
+        return None
+    if ran is None:
+        log.info("resume %s: no reply found in its conversation, so Claude Code picks its model", session_id)
+        return None
+    # RULE: a conversation resumed from a window keeps the family it last ran on
+    return by_family(ran)
 
 
 def conversation_of(session_id: str, cwd: str, projects_dir: Path) -> Path:
@@ -217,33 +238,43 @@ def conversation_of(session_id: str, cwd: str, projects_dir: Path) -> Path:
     return transcript
 
 
+def by_family(model: str) -> str:
+    """A model by the alias of its family, which Claude Code resolves to the family's current model:
+    opus for claude-opus-5-5. A context suffix ([1m]) stays, and so does the name of a model whose
+    family has no alias."""
+    name, bracket, suffix = model.partition("[")
+    alias = next((a for a in FAMILY_ALIASES if name.lower() == a or name.lower().startswith(f"claude-{a}-")), None)
+    # RULE: a switched model is saved as its family's alias
+    return (alias or name) + bracket + suffix
+
+
 def _keep_model(session_id: str, flags: list[Any], model: str | None) -> bool:
-    """Set saved flags' --model to the model the session last ran on, unless they already name it;
-    whether they changed. A saved alias of its family, such as opus for claude-opus-5-5, names it,
-    and so does a saved id with a context suffix ([1m]). A model of a family Claude Code has an
-    alias for is saved as that alias, so it goes on following the family's newest model, as a
-    session the bridge starts on opus does; another is saved as its id. An alias that picks among
-    families (opusplan, default) is replaced, and a saved opus stays opus even when the session ran
-    on an older Opus picked on purpose, which the transcript can't tell apart. A model Claude Code
-    falls back to, if it ever wrote one as a turn of the session's own, would be saved the same
-    way; none was seen (2026-12-09).
+    """Set saved flags' --model to the family of the model the session last ran on; whether they
+    changed. What a woken session keeps is the family, such as Fable, never the version: one started
+    with the full id claude-opus-5-5 would otherwise stay on it after Opus moved on. So an older
+    version picked on purpose isn't kept either: the transcript can't tell it from one that was
+    current then. A model whose family has no alias is saved as its id, and an alias that picks
+    among families (opusplan, default) is replaced by the family that ran.
+
+    A model Claude Code fell back to when its safeguards stopped a turn counts as the one the
+    session last ran on, since its replies come from it from then on.
 
     The log says what changed, and that no model was read, which is what a change in the entries
     Claude Code writes would look like, so neither goes unseen."""
     saved = _flag_value(flags, "--model")
     if model is None:
-        log.info(
-            "wake %s: no turn of its own found in its conversation, so its saved model %s stays", session_id, saved
-        )
+        log.info("wake %s: no reply found in its conversation, so it goes by its saved model %s", session_id, saved)
+    ran = model or saved
+    if ran is None:
         return False
-    base = (saved or "").split("[")[0]
-    # RULE: a saved alias of the model's family is kept
-    if saved and (model in (saved, base) or model.startswith(f"claude-{base.lower()}-")):
+    wanted = by_family(ran)
+    # RULE: a saved context suffix is kept within its family
+    if saved and by_family(saved.partition("[")[0]) == wanted:
+        wanted = by_family(saved)
+    if wanted == saved:
         return False
-    alias = next((a for a in FAMILY_ALIASES if model.startswith(f"claude-{a}-")), None)
-    # RULE: a switched model is saved as its family's alias
-    _set_flag(flags, "--model", alias or model)
-    log.info("wake %s: --model %s -> %s, the model it last ran on", session_id, saved, alias or model)
+    _set_flag(flags, "--model", wanted)
+    log.info("wake %s: --model %s -> %s, the family of the model it last ran on", session_id, saved, wanted)
     return True
 
 
@@ -470,9 +501,9 @@ async def wake_background(
 ) -> str:
     """Continue a former background session in place (wake_command): a session a shutdown
     interrupted, one stopped for a compaction or a restart, or a conversation the relay attaches
-    to. It comes back with the Remote Control link it had, on the model it last ran on, and without
-    the relay channel it may have been started with (on_bridge). Returns what Claude Code printed,
-    such as a "note:" line."""
+    to. It comes back with the Remote Control link it had, on the current model of the family it last
+    ran on, and without the relay channel it may have been started with (on_bridge). Returns what
+    Claude Code printed, such as a "note:" line."""
     try:
         # RULE: a session the bridge wakes gets back its Remote Control link
         if added := on_bridge(session_id, jobs_dir, conversation_of(session_id, cwd, projects_dir)):

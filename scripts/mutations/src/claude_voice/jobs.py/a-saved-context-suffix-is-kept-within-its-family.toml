@@ -1,0 +1,5 @@
+[[rule]]
+name = "a saved context suffix is kept within its family"
+file = "src/claude_voice/jobs.py"
+find = 'if saved and by_family\(saved\.partition\("\["\)\[0\]\) == wanted:$'
+replace = 'if False:'

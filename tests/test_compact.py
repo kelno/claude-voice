@@ -1645,9 +1645,9 @@ async def test_a_session_woken_from_its_compaction_keeps_the_model_it_last_ran_o
     started_on = ["--name", "desk", "--effort", "high", "--model", "opus"]
     record.write_text(json.dumps({"sessionId": "sid-7", "respawnFlags": started_on}), encoding="utf-8", newline="")
     path = bridge["projects"] / project_key_for_directory(bridge["cwd"]) / "sid-7.jsonl"
-    ran = {"model": "claude-fable-5-2", "output_config": {"effort": "medium"}}
+    reply = {"type": "assistant", "message": {"role": "assistant", "model": "claude-fable-5-2"}}
     with path.open("a", encoding="utf-8", newline="") as f:
-        f.write(json.dumps({"type": "api-request", "querySource": "repl_main_thread", "params": ran}) + "\n")
+        f.write(json.dumps(reply) + "\n")
     (bridge["live"] / "7.json").write_text(
         json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
     )

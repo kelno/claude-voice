@@ -1,0 +1,5 @@
+[[rule]]
+name = "a resume goes ahead when its model can't be read"
+file = "src/claude_voice/jobs.py"
+find = 'log\.warning\("resume %s: its model couldn.t be read, so Claude Code picks one: %s", session_id, exc\)$'
+replace = 'raise'

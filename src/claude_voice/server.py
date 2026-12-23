@@ -3471,7 +3471,11 @@ def build_server(
         ] = None,
         model: Annotated[
             str | None,
-            Field(description="An alias such as opus or sonnet, or a full model name, and opus when left out."),
+            Field(
+                description="An alias such as opus or sonnet, or a full model name, and opus when left out. "
+                "A full name holds until the bridge resumes the session, such as after a stop or a compaction, "
+                "which puts it on its family's current model."
+            ),
         ] = None,
         effort: Annotated[
             str | None, Field(description="low, medium, high, xhigh or max, and Claude Code's default when left out.")
@@ -4436,6 +4440,8 @@ def build_server(
         """Resume an earlier conversation on Remote Control, then talk to it.
         It continues in place with its whole history, its own permission mode and folders, which makes it the
         way back to a session that stopped or that Claude Code closed.
+        It runs on the current model of the family its last reply came from, so one that last answered on an
+        older Opus is now on today's Opus, and one that last answered on Fable is still on Fable.
         One still running is left as it is (already_running), so message it.
         status starting means Claude Code is still bringing it up, and its note says what to do.
         One begun in the Claude desktop app is resumed as a copy under a new id, since the app won't take typing
@@ -4504,21 +4510,24 @@ def build_server(
     def remember_copy(original: str, info: dict[str, Any]) -> None:
         store.set_setting(app_sync.COPIES, {**desktop_copies(), original: info})
 
+    async def carried_over(claude_session_id: str, path: Path) -> dict[str, Any]:
+        """What a conversation Claude Code has no job record of, begun in a window or the desktop
+        app, is resumed with: its permission mode, its folders and the model family it last ran on,
+        since given no model, Claude Code would run it on its default (ledger F380)."""
+        grant = manager.grant_for(claude_session_id, str(path), manager.new_mode)
+        return {
+            "resume": claude_session_id,
+            "model": await asyncio.to_thread(jobs.resumes_on, claude_session_id, str(path), projects_dir),
+            "permission_mode": grant.mode,
+            "add_dirs": grant.dirs,
+        }
+
     async def copy_to_bridge(path: Path, label: str | None, claude_session_id: str) -> dict[str, Any]:
         """Start a copy of a conversation under a new id, on Remote Control, the
         bridge's own way, and remember it as that conversation's copy. The desktop app takes typing to
         a copy like this, not to its own session resumed in place (app_sync.py)."""
-        grant = manager.grant_for(claude_session_id, str(path), manager.new_mode)
-        out = await start_listed(
-            path,
-            label,
-            start_in="background",
-            remote_control=True,
-            resume=claude_session_id,
-            fork_session=True,
-            permission_mode=grant.mode,
-            add_dirs=grant.dirs,
-        )
+        carried = await carried_over(claude_session_id, path)
+        out = await start_listed(path, label, start_in="background", remote_control=True, fork_session=True, **carried)
         info = {"copy": str(out["claude_session_id"]), "name": str(out["name"]), "at": manager.clock()}
         remember_copy(claude_session_id, info)
         return out
@@ -4639,10 +4648,7 @@ def build_server(
         if was_background or target in await background_sessions():
             # It keeps its own saved name, Remote Control, settings and mode; any flag would copy it.
             return await wake_listed(path, claude_session_id)
-        grant = manager.grant_for(claude_session_id, str(path), manager.new_mode)
-        return await start_listed(
-            path, label, resume=claude_session_id, permission_mode=grant.mode, add_dirs=grant.dirs
-        )
+        return await start_listed(path, label, **await carried_over(claude_session_id, path))
 
     async def find_live_or_wake(session: str) -> tuple[dict[str, Any], str | None]:
         """The running session `session` names; one that was stopped, or that Claude Code closed on its

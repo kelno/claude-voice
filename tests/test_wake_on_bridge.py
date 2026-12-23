@@ -149,15 +149,10 @@ async def test_a_wake_goes_ahead_when_its_saved_flags_can_t_be_changed(tmp_path,
 STARTED_ON = ["--name", NAME, "--effort", "high", "--model", "opus"]
 
 
-def ran_on(transcript, model, effort, source="repl_main_thread"):
-    """A request entry as Claude Code writes one into the conversation for each call it sends: a
-    turn of the session's own (repl_main_thread), or a /compact run's (sdk)."""
+def ran_on(transcript, model, **more):
+    """A reply as Claude Code writes one into the conversation, by `model`."""
     transcript.parent.mkdir(parents=True, exist_ok=True)
-    entry = {
-        "type": "api-request",
-        "querySource": source,
-        "params": {"model": model, "output_config": {"effort": effort}},
-    }
+    entry = {"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "model": model}, **more}
     with transcript.open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(entry) + "\n")
     return transcript
@@ -169,17 +164,21 @@ def conversation(projects, cwd, sid=SID):
 
 def test_a_woken_session_keeps_the_model_it_last_ran_on(tmp_path):
     record = job(tmp_path, list(STARTED_ON), linked=False)
-    talk = ran_on(tmp_path / "talk.jsonl", "claude-opus-5-5", "high")
-    ran_on(talk, "claude-fable-5-2", "medium")  # the owner's pick, mid-session
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-opus-5-5")
+    ran_on(talk, "claude-fable-5-2")  # the owner's pick, mid-session
     assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == ["--model"]
     assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
 
 
 def test_only_a_session_s_own_turns_say_what_it_runs_on(tmp_path):
-    # Its compaction's /compact run writes into the same conversation, on Claude Code's default model.
     record = job(tmp_path, list(STARTED_ON), linked=False)
-    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2", "medium")
-    ran_on(talk, "claude-opus-5-5", "high", source="sdk")
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2")
+    ran_on(talk, "claude-haiku-5-5", isSidechain=True)  # a helper agent's
+    ran_on(talk, "<synthetic>")  # Claude Code's own words, such as an error's
+    # Its compaction's /compact run leaves a request entry, on Claude Code's default model, and no reply.
+    with talk.open("a", encoding="utf-8", newline="") as f:
+        run = {"type": "api-request", "querySource": "sdk", "params": {"model": "claude-opus-5-5"}}
+        f.write(json.dumps(run) + "\n")
     jobs.on_bridge(SID, tmp_path / "jobs", talk)
     assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
 
@@ -188,9 +187,9 @@ def test_a_switched_model_is_saved_as_its_family_s_alias(tmp_path):
     # So it follows the family's next model, as a session started on opus does, and a retired one
     # doesn't leave it failing at its first message. A model of a family with no alias is pinned.
     record = job(tmp_path, list(STARTED_ON), linked=False)
-    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-sonnet-5-5", "high"))
+    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-sonnet-5-5"))
     assert saved(record)[-2:] == ["--model", "sonnet"]
-    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-newfam-1-0", "high"))
+    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-newfam-1-0"))
     assert saved(record)[-2:] == ["--model", "claude-newfam-1-0"]
 
 
@@ -198,27 +197,44 @@ def test_a_saved_alias_of_the_model_s_family_is_kept(tmp_path):
     # Claude Code resolves opus to the family's newest model, which pinning would stop.
     record = job(tmp_path, list(STARTED_ON), linked=False)
     before = record.read_text(encoding="utf-8")
-    talk = ran_on(tmp_path / "talk.jsonl", "claude-opus-5-5", "high")
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-opus-5-5")
     assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
     assert record.read_text(encoding="utf-8") == before
 
 
-def test_a_saved_model_with_a_context_suffix_is_kept(tmp_path):
+def test_a_model_saved_by_its_full_id_is_saved_as_its_family_s_alias(tmp_path):
+    # Started with the full id, a session came back on that version for good, after its family's next.
+    record = job(tmp_path, ["--name", NAME, "--model", "claude-opus-5-5"], linked=False)
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-opus-5-5")
+    assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == ["--model"]
+    assert saved(record) == ["--name", NAME, "--model", "opus"]
+
+
+def test_a_full_id_is_saved_as_its_alias_even_when_the_conversation_names_no_model(tmp_path):
+    record = job(tmp_path, ["--name", NAME, "--model", "claude-opus-5-5"], linked=False)
+    assert jobs.on_bridge(SID, tmp_path / "jobs", tmp_path / "none.jsonl") == ["--model"]
+    assert saved(record) == ["--name", NAME, "--model", "opus"]
+
+
+def test_a_saved_context_suffix_is_kept_within_its_family(tmp_path):
     # The suffix asks for the larger context window; the request names the model without it.
     record = job(tmp_path, ["--name", NAME, "--model", "claude-fable-5-2[1m]"], linked=False)
-    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2", "medium")
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2")
+    jobs.on_bridge(SID, tmp_path / "jobs", talk)
+    assert saved(record)[-1] == "fable[1m]"
     assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
-    assert saved(record)[-1] == "claude-fable-5-2[1m]"
+    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(talk, "claude-opus-5-5"))
+    assert saved(record)[-1] == "opus"
 
 
 def test_the_wake_s_log_says_what_model_it_saved_and_when_it_read_none(tmp_path, caplog):
     # Without it, Claude Code writing its entries another way would bring F376 back unseen.
     caplog.set_level("INFO", logger="claude_voice")
     job(tmp_path, list(STARTED_ON), linked=False)
-    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2", "medium"))
+    jobs.on_bridge(SID, tmp_path / "jobs", ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2"))
     assert f"wake {SID}: --model opus -> fable" in caplog.text
     jobs.on_bridge(SID, tmp_path / "jobs", tmp_path / "none.jsonl")
-    assert f"wake {SID}: no turn of its own found in its conversation, so its saved model fable stays" in caplog.text
+    assert f"wake {SID}: no reply found in its conversation, so it goes by its saved model fable" in caplog.text
 
 
 def test_only_the_end_of_a_long_conversation_is_read(tmp_path, monkeypatch):
@@ -227,16 +243,16 @@ def test_only_the_end_of_a_long_conversation_is_read(tmp_path, monkeypatch):
     record = job(tmp_path, list(STARTED_ON), linked=False)
     before = record.read_text(encoding="utf-8")
     talk = tmp_path / "talk.jsonl"
-    older = {"type": "api-request", "querySource": "repl_main_thread", "params": {"model": "claude-fable-5-2"}}
+    older = {"type": "assistant", "message": {"model": "claude-fable-5-2"}}
     talk.write_text(json.dumps({"padding": "x" * 400, **older}) + "\n", encoding="utf-8", newline="")
-    ran_on(talk, "claude-opus-5-5", "high", source="sdk")
+    ran_on(talk, "<synthetic>")
     assert jobs.on_bridge(SID, tmp_path / "jobs", talk) == []
     assert record.read_text(encoding="utf-8") == before
 
 
 def test_a_session_with_no_model_saved_gets_the_one_it_last_ran_on(tmp_path):
     record = job(tmp_path, ["--name", NAME], linked=False)
-    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2", "medium")
+    talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2")
     jobs.on_bridge(SID, tmp_path / "jobs", talk)
     assert saved(record) == ["--name", NAME, "--model", "fable"]
 
@@ -253,7 +269,7 @@ def test_a_session_whose_conversation_says_nothing_of_its_model_keeps_its_saved_
 
 async def test_a_session_the_bridge_wakes_keeps_the_model_it_last_ran_on(tmp_path, monkeypatch):
     record = job(tmp_path, list(STARTED_ON), linked=False)
-    ran_on(conversation(tmp_path / "projects", tmp_path), "claude-fable-5-2", "medium")
+    ran_on(conversation(tmp_path / "projects", tmp_path), "claude-fable-5-2")
     no_claude_code(monkeypatch)
     await the_real_wake(str(tmp_path), SID, tmp_path / "jobs", tmp_path / "projects")
     assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
@@ -263,7 +279,7 @@ async def test_a_woken_session_s_conversation_is_found_by_its_id_under_another_p
     # A session working in a worktree writes under the worktree's project, while its record names
     # the main folder (6 obsidian-mcp sessions on the owner's PC, 2026-12-09).
     record = job(tmp_path, list(STARTED_ON), linked=False)
-    ran_on(conversation(tmp_path / "projects", tmp_path / ".claude" / "worktrees" / "wt"), "claude-fable-5-2", "medium")
+    ran_on(conversation(tmp_path / "projects", tmp_path / ".claude" / "worktrees" / "wt"), "claude-fable-5-2")
     no_claude_code(monkeypatch)
     await the_real_wake(str(tmp_path), SID, tmp_path / "jobs", tmp_path / "projects")
     assert saved(record) == ["--name", NAME, "--effort", "high", "--model", "fable"]
@@ -285,7 +301,7 @@ async def test_a_conversation_attached_again_keeps_the_model_it_last_ran_on(tmp_
     folder.mkdir(parents=True)
     live.mkdir()
     record = job(tmp_path, list(STARTED_ON), linked=False)
-    ran_on(conversation(tmp_path / "projects", folder), "claude-fable-5-2", "medium")
+    ran_on(conversation(tmp_path / "projects", folder), "claude-fable-5-2")
 
     async def known():
         return {SID}
@@ -341,7 +357,7 @@ async def test_a_session_woken_at_the_bridge_s_start_keeps_the_model_it_last_ran
     record.parent.mkdir(parents=True, exist_ok=True)
     fields = {"sessionId": sid, "name": "Coordinator" if sid == COORDINATOR else NAME, "cwd": str(work)}
     record.write_text(json.dumps({**fields, "respawnFlags": list(STARTED_ON)}), encoding="utf-8", newline="")
-    ran_on(conversation(tmp_path / "projects", work, sid), "claude-fable-5-2", "medium")
+    ran_on(conversation(tmp_path / "projects", work, sid), "claude-fable-5-2")
     caplog.set_level("INFO", logger="claude_voice")
 
     def done():
