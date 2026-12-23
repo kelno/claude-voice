@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session last on Fable before the cutoff resumes on Opus"
+file = "src/claude_voice/fable_cutoff.py"
+find = 'if cutoff is not None and datetime\.fromisoformat\(replied_at\) < cutoff:$'
+replace = 'if False:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a fable cutoff without a time and its offset is left out with a warning"
+file = "src/claude_voice/fable_cutoff.py"
+find = 'if not isinstance\(cutoff, datetime\) or cutoff\.tzinfo is None:$'
+replace = 'if False:'

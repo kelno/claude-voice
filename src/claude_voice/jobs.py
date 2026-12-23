@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import procs, transcripts
+from . import fable_cutoff, procs, transcripts
 from .transcript_files import transcript_path
 from .transcripts import clean_env
 
@@ -207,7 +207,9 @@ def _replied_by(raw: bytes) -> str | None:
     # RULE: only a session's own turns say what it runs on
     if entry.get("isSidechain") or model == "<synthetic>":
         return None
-    return model if isinstance(model, str) and model else None
+    if not isinstance(model, str) or not model:
+        return None
+    return fable_cutoff.applied(model, entry.get("timestamp"))  # temporary, off unless config.toml sets it
 
 
 def resumes_on(session_id: str, cwd: str, projects_dir: Path) -> str | None:

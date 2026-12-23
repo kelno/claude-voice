@@ -4441,7 +4441,8 @@ def build_server(
         It continues in place with its whole history, its own permission mode and folders, which makes it the
         way back to a session that stopped or that Claude Code closed.
         It runs on the current model of the family its last reply came from, so one that last answered on an
-        older Opus is now on today's Opus, and one that last answered on Fable is still on Fable.
+        older Opus is now on today's Opus, and one that last answered on Fable is still on Fable, unless that was
+        before the settings' fable_cutoff, which puts it on Opus.
         One still running is left as it is (already_running), so message it.
         status starting means Claude Code is still bringing it up, and its note says what to do.
         One begun in the Claude desktop app is resumed as a copy under a new id, since the app won't take typing

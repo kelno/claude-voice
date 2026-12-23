@@ -182,6 +182,7 @@ LAYERS = {
             "role_stall",
             # how often a role's conversation was compacted, and how old it is
             "conversation_wear",
+            "fable_cutoff",
             "grants",
             "claims",
             "opencode_floor",
