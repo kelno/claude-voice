@@ -1,0 +1,5 @@
+[[rule]]
+name = "a woken session waiting for its next message is not blocked on a need"
+file = "src/claude_voice/start_blocked.py"
+find = 'return record\["needs"\] != AWAITS_MESSAGE'
+replace = 'return True'

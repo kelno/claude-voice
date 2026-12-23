@@ -58,3 +58,39 @@ def test_an_attach_during_a_restart_in_place_says_the_bridge_is_restarting_it():
     note = start_blocked.starting("billing", "sid-1", None, restarting=True)["note"]
     assert "The bridge is restarting it in place" in note and "earlier start" not in note
     assert "still bringing" in start_blocked.starting("billing", "sid-1", None)["note"]
+
+
+def woken_idle(jobs, needs_before):
+    """A session's job record before and after Claude Code 2.1.347 wakes it: one a shutdown left
+    "blocked" gets `needs` set to Claude Code's own words for a session waiting for its next
+    message, 60 ms after the wake, well before the session is listed."""
+    from claude_voice import start_blocked
+
+    (jobs / "252eb71d").mkdir(parents=True)
+    path = jobs / "252eb71d" / "state.json"
+    record = {"state": "blocked", "sessionId": "252eb71d-0000", "daemonShort": "252eb71d", "cwd": "/vault"}
+    path.write_text(
+        json.dumps(record | ({"needs": needs_before} if needs_before else {})), encoding="utf-8", newline=""
+    )
+    before = start_blocked.needs_before(jobs, "/vault", lambda d: True)
+    path.write_text(json.dumps(record | {"needs": start_blocked.AWAITS_MESSAGE}), encoding="utf-8", newline="")
+    return before
+
+
+def test_a_woken_session_waiting_for_its_next_message_is_not_blocked_on_a_need(tmp_path):
+    # Seen 2026-12-23: after a boot, the session that coordinates the owner's other sessions was up
+    # a second after its wake, but the bridge reported it stuck at a prompt, so it was never told
+    # to run its start-up steps and sat idle for 13 minutes.
+    from claude_voice import start_blocked
+
+    before = woken_idle(tmp_path, None)
+    assert start_blocked.AWAITS_MESSAGE == "send a prompt to start"
+    assert start_blocked.waiting_at_start(tmp_path, "/vault", lambda d: True, before) is None
+    assert start_blocked.blocked(tmp_path, "252eb71d") is None
+
+
+def test_a_session_waiting_for_its_next_message_still_waits_on_nothing(tmp_path):
+    from claude_voice import start_blocked
+
+    before = woken_idle(tmp_path, "send a prompt to start")
+    assert start_blocked.still_waiting(tmp_path, "/vault", lambda d: True, before) is None

@@ -10,6 +10,7 @@ from fakes import FakeClaude
 from live_files import live_session, session_file, session_pid
 from mcp.client import Client
 
+from claude_voice import start_blocked
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -514,11 +515,14 @@ class AskingWaker(Starter):
     """Stands in for `claude --resume <id> --bg` on a session whose last turn asked its owner a
     question: Claude Code's job record shows it blocked with that question as what it needs, before
     the wake and after, and rewritten at the wake. The session is listed a moment later. With
-    `prompt`, the wake instead stops at a new Claude Code prompt and is never listed."""
+    `prompt`, the wake instead stops at a new Claude Code prompt and is never listed. With
+    `at_rest`, the wake writes Claude Code's own words for a session waiting for its next message
+    as what it needs, as it does for a record a shutdown left blocked."""
 
-    def __init__(self, live, jobs, cwd, question, prompt=None, spawn_log=None):
+    def __init__(self, live, jobs, cwd, question, prompt=None, spawn_log=None, at_rest=False):
         super().__init__(live)
         self.jobs, self.question, self.prompt, self.cwd = jobs, question, prompt, cwd
+        self.at_rest = at_rest
         self.spawn_log = spawn_log  # Claude Code's daemon log, to which the wake adds its spawn line
         self.record = jobs / OLD[:8] / "state.json"
         self.record.parent.mkdir(parents=True)
@@ -537,7 +541,8 @@ class AskingWaker(Starter):
         if self.spawn_log:
             with self.spawn_log.open("a", encoding="utf-8", newline="") as f:
                 f.write(f"[{jobs.stamp()}] [bg] bg spawned {session_id[:8]} (fleet)\n")
-        self.write(self.prompt or self.question, cwd)  # the daemon rewrites the record at the wake
+        # the daemon rewrites the record at the wake
+        self.write(start_blocked.AWAITS_MESSAGE if self.at_rest else self.prompt or self.question, cwd)
         if not self.prompt:  # listed a moment after the record is rewritten, once the wake returned
             asyncio.get_running_loop().call_later(0.6, self.registered, cwd, "Prompt test", session_id)
 
@@ -546,14 +551,14 @@ QUESTION = "OK on F287 with no rule change for the bridge fix?"
 PROMPT = "approve 1 new project MCP server (vam) — attach to respond"
 
 
-def asking(tmp_path, world, prompt=None, question=QUESTION, spawn_log=None, **options):
+def asking(tmp_path, world, prompt=None, question=QUESTION, spawn_log=None, at_rest=False, **options):
     async def known():
         return {OLD}
 
     root, _ = world
     jobs = tmp_path / "jobs"
     jobs.mkdir()
-    waker = AskingWaker(world[1], jobs, str((root / "billing").resolve()), question, prompt, spawn_log)
+    waker = AskingWaker(world[1], jobs, str((root / "billing").resolve()), question, prompt, spawn_log, at_rest)
     return waker, resuming(tmp_path, world, waker, background_sessions=known, jobs_dir=jobs, **options)
 
 
@@ -562,6 +567,17 @@ async def test_a_question_the_session_asked_before_its_start_is_not_taken_for_a_
     # waited on the owner were resumed fine, but the bridge quoted their own last question as a
     # Claude Code prompt and answered with an error.
     waker, server = asking(tmp_path, world)
+    async with Client(server) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not res.is_error, res.content[0].text
+    assert res.structured_content["claude_session_id"] == OLD and res.structured_content["status"] == "idle"
+
+
+async def test_a_session_a_shutdown_left_blocked_is_listed_after_its_wake_not_refused(tmp_path, world):
+    # Seen 2026-12-23 (ledger F541): after a boot, the record of the session that coordinates the
+    # others said "blocked" with no need. Claude Code woke it and wrote "send a prompt to start" as
+    # its need before listing it, and the bridge answered that it waited at a prompt.
+    waker, server = asking(tmp_path, world, question="", at_rest=True)
     async with Client(server) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert not res.is_error, res.content[0].text

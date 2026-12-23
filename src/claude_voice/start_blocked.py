@@ -112,6 +112,22 @@ def starting(
     return {"name": name, "claude_session_id": session_id, "folder": folder, "status": "starting", "note": note}
 
 
+# What Claude Code writes as the need of a session it woke that waits for its next message, when
+# the record still said "blocked" from before (a shutdown leaves it so): its words for idle, written
+# 60 ms after the wake, well before the session is listed. It is no question to anyone: taken for a
+# prompt before the start, a session that was up was reported stuck, and never told to run its
+# start-up steps (2026-12-23, Claude Code 2.1.347).
+AWAITS_MESSAGE = "send a prompt to start"
+
+
+def _waits_on(record: dict[str, Any] | None) -> bool:
+    """Whether a job record shows its session blocked on a need someone must answer."""
+    if not (isinstance(record, dict) and record.get("state") == "blocked" and record.get("needs")):
+        return False
+    # RULE: a woken session waiting for its next message is not blocked on a need
+    return record["needs"] != AWAITS_MESSAGE
+
+
 def blocked(jobs_dir: Path, short: str) -> dict[str, Any] | None:
     """The job record of background session `short` (a session id's first 8 characters) when it
     shows the session blocked on a need; None otherwise, or when it can't be read."""
@@ -119,9 +135,7 @@ def blocked(jobs_dir: Path, short: str) -> dict[str, Any] | None:
         record = json.loads((jobs_dir / short / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if isinstance(record, dict) and record.get("state") == "blocked" and record.get("needs"):
-        return record
-    return None
+    return record if _waits_on(record) else None
 
 
 def _short(record: dict[str, Any]) -> str:
@@ -170,7 +184,7 @@ def waiting_at_start(
         if path in before and before[path] is None:
             continue  # what it needed then is unknown, so a need now may be the session's own question
         # RULE: a question the session asked before its start is not taken for a start prompt
-        if record and record.get("state") == "blocked" and needs and before.get(path) != needs:
+        if record and _waits_on(record) and before.get(path) != needs:
             return record
     return None
 
@@ -181,7 +195,7 @@ def still_waiting(
     """The job record of a session in `cwd` matching `match` that still shows it blocked on the
     very need it had before the start; or None."""
     for path, record in _records(jobs_dir, cwd, match):
-        if record and record.get("state") == "blocked" and record.get("needs") and before.get(path) == record["needs"]:
+        if record and _waits_on(record) and before.get(path) == record["needs"]:
             return record
     return None
 
