@@ -1,0 +1,6 @@
+[[rule]]
+name = "an alert command that fails is said in the log"
+file = "src/claude_voice/wake_at_start.py"
+find = 'log\.warning\($'
+replace = 'log.debug('
+occurrence = 3

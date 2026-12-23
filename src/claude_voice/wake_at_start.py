@@ -16,7 +16,12 @@ conversation behind the name changes; an id never changes.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import os
+import shutil
+import signal
+import tempfile
 import time
 import tomllib
 from collections.abc import Awaitable, Callable
@@ -68,6 +73,96 @@ def configured(file: Path | None) -> list[str]:
 def told_of_failures(file: Path | None) -> list[str]:
     """The sessions config.toml names to tell which sessions the bridge's start left down."""
     return _named(file, FAILURES_KEY)
+
+
+# The command run when sessions were left down and no session was told: none of those named in
+# FAILURES_KEY, or none is named. A top-level list in config.toml, the program and its arguments,
+# in which {title} and {text} are replaced. The session to tell is the one that coordinates the
+# others, so with it down no session is up to tell the owner, and this is how the machine does
+# (owner, 2026-12-23).
+ALERT_KEY = "wake_failures_alert"
+# How long the command gets: a notifier that hangs must not hold the start, and one that waits for
+# a desktop before it keeps the alert for later needs its time.
+ALERT_SECONDS = 60.0
+ALERT_TITLE = "Voice bridge: sessions left down at its start, and nobody was told"
+
+
+def alert_command(file: Path | None) -> list[str]:
+    """The command config.toml gives to alert the owner, its arguments as written; empty when it
+    gives none, or one that can't be run, which is said in the log at each start, not on the day
+    the alert is needed."""
+    if file is None or not file.is_file():
+        return []
+    try:
+        command = tomllib.loads(file.read_text(encoding="utf-8")).get(ALERT_KEY)
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return []
+    if command is None:
+        return []
+    # RULE: an alert command that is not a list of texts is said in the log
+    if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command) or not command[0]:
+        log.warning(
+            "%s in %s must be a list of texts, the program then its arguments, so no alert will be sent",
+            ALERT_KEY,
+            file,
+        )
+        return []
+    if shutil.which(command[0]) is None:
+        log.warning(
+            "%s in %s names %r, which isn't a program found here, so no alert will be sent", ALERT_KEY, file, command[0]
+        )
+        return []
+    return command
+
+
+def alert(failed: list[tuple[str, str, str, str]]) -> tuple[str, str]:
+    """The title and text of the alert: each session left down with why, on one line, since a
+    notifier may take a line break for the end of its text. A reason can be raw terminal output,
+    so what a program's argument can't hold, a NUL or half a character, is taken out too."""
+    down = "; ".join(
+        (f"{name} ({sid})" if sid else name) + f", {woken_as}: {' '.join(why.split())}"
+        for sid, name, woken_as, why in failed
+    )
+    return ALERT_TITLE, f"Left down: {down}".replace("\0", "").encode("utf-8", "replace").decode("utf-8")
+
+
+async def send_alert(command: list[str], title: str, text: str) -> None:
+    """Run the alert command. A failure can only go to the log: it is the last way out."""
+    argv = [arg.replace("{title}", title).replace("{text}", text) for arg in command]
+    err = ""
+    try:
+        # Its errors go to a file, not a pipe: a notifier that leaves a child behind keeps a pipe
+        # open after it has ended, and read as still running, it was reported as failed.
+        with tempfile.TemporaryFile() as said:
+            # In a group of its own, so one that hangs is ended with whatever it started.
+            run = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=said,
+                start_new_session=True,
+            )
+            try:
+                await asyncio.wait_for(run.wait(), ALERT_SECONDS)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(run.pid, signal.SIGKILL)
+                await run.wait()
+                failed = f"it didn't finish within {ALERT_SECONDS:.0f} s and was ended"
+            else:
+                said.seek(0)
+                err = said.read().decode(errors="replace").strip()[-300:]
+                failed = f"exit {run.returncode}: {err}" if run.returncode else ""
+    except Exception as exc:  # whatever it is, the title and text must reach the log
+        failed = f"{type(exc).__name__}: {exc}"
+    if failed:
+        # RULE: an alert command that fails is said in the log
+        log.warning(
+            "%s (%s) failed, so the owner wasn't alerted (%s): %s: %s", ALERT_KEY, command[0], failed, title, text
+        )
+        return
+    # With what the command said, since one that only kept the alert for later says so there.
+    log.info("ran %s to alert the owner%s: %s: %s", ALERT_KEY, f" (it said: {err})" if err else "", title, text)
 
 
 def reason(exc: Exception) -> str:

@@ -1,0 +1,5 @@
+[[rule]]
+name = "an alert command that is not a list of texts is said in the log"
+file = "src/claude_voice/wake_at_start.py"
+find = 'if not isinstance\(command, list\) or not command or .*:$'
+replace = 'if False:'

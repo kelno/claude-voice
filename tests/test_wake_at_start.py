@@ -11,6 +11,8 @@ running ones alone.
 import asyncio
 import json
 import logging
+import sys
+from pathlib import Path
 
 import pytest
 from fakes import FakeClaude
@@ -28,11 +30,11 @@ from claude_voice.store import Store
 COORDINATOR = "252eb71d-d82d-4a4b-9212-8ba291e1e692"
 
 
-def settings(tmp_path, *named, failures_to=()):
+def settings(tmp_path, *named, failures_to=(), alert=()):
     path = tmp_path / "config.toml"
     lines = [
         f"{key} = [" + ", ".join(json.dumps(n) for n in names) + "]\n"
-        for key, names in (("wake_at_start", named), ("wake_failures_to", failures_to))
+        for key, names in (("wake_at_start", named), ("wake_failures_to", failures_to), ("wake_failures_alert", alert))
         if names
     ]
     path.write_text("".join(lines) or "wake_at_start = []\n", encoding="utf-8", newline="")
@@ -284,6 +286,7 @@ def served(
     daemon_log=None,
     failures_to=(),
     wake=("Coordinator",),
+    alert=(),
     **extra,
 ):
     monkeypatch.setattr(transcripts, "shared_reader", Reader)
@@ -323,7 +326,9 @@ def served(
         background_sessions=background,
         connectors_reachable=up,
         jobs_dir=jobs_dir,
-        repo_config=config.load(settings(tmp_path, *wake, failures_to=failures_to), env={"HOME": str(tmp_path)}),
+        repo_config=config.load(
+            settings(tmp_path, *wake, failures_to=failures_to, alert=alert), env={"HOME": str(tmp_path)}
+        ),
         daemon_log=daemon_log,
         **extra,
     )
@@ -1056,3 +1061,257 @@ async def test_a_session_named_to_wake_at_start_that_never_comes_up_is_reported_
         await asyncio.sleep(0.5)  # room for a second record
         await c.list_tools()
     assert fed() == [("start_not_woken", "Coordinator")]
+
+
+def alerting(tmp_path):
+    """A stand-in for the owner's notifier: a command that writes the title and text it is given to
+    a file, and reading that file."""
+    out = tmp_path / "alert.txt"
+    write = "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2] + '|' + sys.argv[3], newline='')"
+    command = [sys.executable, "-c", write, str(out), "{title}", "{text}"]
+    return command, lambda: out.read_text(encoding="utf-8") if out.exists() else ""
+
+
+def test_the_alert_names_each_session_left_down_on_one_line():
+    title, text = wake_at_start.alert(
+        [
+            ("s-1", "Builder", wake_at_start.NAMED, "Workspace not\ntrusted\0 \udc80"),
+            ("", "Notes", wake_at_start.NAMED, "no"),
+        ]
+    )
+    assert "nobody was told" in title
+    assert "Builder (s-1), named in wake_at_start: Workspace not trusted" in text and "; Notes, named" in text
+    # A program's argument can't hold a NUL or half a character, and a reason can be terminal output.
+    assert "\n" not in text and "\0" not in text
+    text.encode("utf-8")
+
+
+def test_an_alert_command_that_is_not_a_list_of_texts_is_said_in_the_log(tmp_path, caplog):
+    path = tmp_path / "config.toml"
+    for written in ('"notify {title}"', '["notify", 3]', "[]"):
+        path.write_text(f"wake_failures_alert = {written}\n", encoding="utf-8", newline="")
+        with caplog.at_level(logging.WARNING, logger="claude_voice"):
+            assert wake_at_start.alert_command(path) == []
+    said = [r.message for r in caplog.records if "wake_failures_alert" in r.message]
+    assert len(said) == 3 and all("must be a list of texts" in m and "no alert will be sent" in m for m in said)
+
+
+def test_an_alert_command_keeps_its_arguments_as_written_and_a_missing_program_is_said(tmp_path, caplog):
+    path = tmp_path / "config.toml"
+    command = [sys.executable, "", " {text} ", "-x"]
+    path.write_text(f"wake_failures_alert = {json.dumps(command)}\n", encoding="utf-8", newline="")
+    assert wake_at_start.alert_command(path) == command
+    path.write_text('wake_failures_alert = ["no-such-notifier-here", "{title}"]\n', encoding="utf-8", newline="")
+    with caplog.at_level(logging.WARNING, logger="claude_voice"):
+        assert wake_at_start.alert_command(path) == []
+    assert any("no-such-notifier-here" in r.message and "no alert will be sent" in r.message for r in caplog.records)
+    assert wake_at_start.alert_command(None) == []
+
+
+async def test_the_owner_is_alerted_when_no_session_was_told_of_the_sessions_left_down(tmp_path, monkeypatch):
+    # The session that hears of failed wakes is the one that coordinates the others. Left down
+    # itself, nobody heard anything, and no session was up to tell the owner (owner, 2026-12-23).
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.05)
+    command, alerted = alerting(tmp_path)
+
+    class Refusing(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            raise RuntimeError("Workspace not trusted")
+
+    starter = Refusing(tmp_path / "live", register=False)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(tmp_path, monkeypatch, ended, starter, failures_to=["Coordinator"], alert=command)
+    async with Client(srv) as c:
+        await until(alerted)
+        await c.list_tools()
+    title, _, text = alerted().partition("|")
+    assert "nobody was told" in title
+    assert f"Coordinator ({COORDINATOR}), named in wake_at_start: " in text and "Workspace not trusted" in text
+
+
+async def test_the_owner_is_alerted_when_the_message_on_failed_wakes_never_gets_through(tmp_path, monkeypatch):
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.05)
+    command, alerted = alerting(tmp_path)
+
+    async def deliver(name, text):
+        return {"delivered": "doesn't list them as running" not in text, "detail": "its inbox isn't up"}
+
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path,
+        monkeypatch,
+        ended,
+        starter,
+        deliver=deliver,
+        failures_to=[COORDINATOR],
+        wake=("Coordinator", "Nobody"),
+        alert=command,
+    )
+    async with Client(srv) as c:
+        await until(alerted)
+        await c.list_tools()
+    assert "nobody was told" in alerted() and "Nobody, named in wake_at_start" in alerted()
+
+
+async def test_the_owner_is_not_alerted_when_the_session_named_for_it_was_told(tmp_path, monkeypatch):
+    sent, deliver = recorder()
+    command, alerted = alerting(tmp_path)
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path,
+        monkeypatch,
+        ended,
+        starter,
+        deliver=deliver,
+        failures_to=[COORDINATOR],
+        wake=("Coordinator", "Nobody"),
+        alert=command,
+    )
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await asyncio.sleep(0.5)  # room for a wrong alert
+        await c.list_tools()
+    assert alerted() == ""
+
+
+@pytest.mark.parametrize("failures_to", [["Somebody else"], []])
+async def test_the_owner_is_not_alerted_at_a_start_that_leaves_no_session_down(tmp_path, monkeypatch, failures_to):
+    # Also when the session to tell isn't running, or none is named: with nothing to say, that is no alert.
+    command, alerted = alerting(tmp_path)
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    _, deliver = recorder()
+    srv, _, _ = served(tmp_path, monkeypatch, ended, starter, deliver=deliver, failures_to=failures_to, alert=command)
+    async with Client(srv) as c:
+        await settle(starter)
+        await asyncio.sleep(0.5)  # room for a wrong alert
+        await c.list_tools()
+    assert starter.woken and alerted() == ""
+
+
+async def test_the_owner_is_not_alerted_when_one_of_the_sessions_named_for_it_was_told(tmp_path, monkeypatch):
+    # The alert says nobody was told. With one session told, somebody knows, and it said so wrongly.
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.05)
+    sent, deliver = recorder()
+    command, alerted = alerting(tmp_path)
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path,
+        monkeypatch,
+        ended,
+        starter,
+        deliver=deliver,
+        failures_to=["Somebody else", COORDINATOR],
+        wake=("Coordinator", "Nobody"),
+        alert=command,
+    )
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await asyncio.sleep(0.5)  # room for a wrong alert
+        await c.list_tools()
+    assert len(failures(sent)) == 1 and alerted() == ""
+
+
+async def test_the_owner_is_alerted_when_no_session_is_named_to_be_told(tmp_path, monkeypatch):
+    _, deliver = recorder()
+    command, alerted = alerting(tmp_path)
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path, monkeypatch, ended, starter, deliver=deliver, wake=("Coordinator", "Nobody"), alert=command
+    )
+    async with Client(srv) as c:
+        await until(alerted)
+        await c.list_tools()
+    assert "Nobody, named in wake_at_start" in alerted()
+
+
+async def test_the_owner_is_alerted_once_when_two_sessions_named_for_it_were_not_told(tmp_path, monkeypatch):
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.05)
+    count = tmp_path / "count.txt"
+    add = "import pathlib, sys; p = pathlib.Path(sys.argv[1]); p.write_text(p.read_text() + 'x' if p.exists() else 'x')"
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path,
+        monkeypatch,
+        ended,
+        starter,
+        deliver=recorder()[1],
+        failures_to=["Somebody else", "And another"],
+        wake=("Coordinator", "Nobody"),
+        alert=[sys.executable, "-c", add, str(count), "{title}"],
+    )
+    async with Client(srv) as c:
+        await until(count.exists)
+        await asyncio.sleep(0.5)  # room for a second alert
+        await c.list_tools()
+    assert count.read_text(encoding="utf-8") == "x"
+
+
+def still_runs(pids):
+    """The processes whose ids the file lists that still run: not gone, and not a zombie that its
+    vanished parent no longer reaps."""
+    running = []
+    for pid in pids.read_text(encoding="utf-8").split():
+        stat = Path(f"/proc/{pid}/stat")
+        if stat.exists() and stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] != "Z":
+            running.append(pid)
+    return running
+
+
+async def test_an_alert_command_that_hangs_is_ended_with_what_it_started_and_said_in_the_log(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setattr(wake_at_start, "ALERT_SECONDS", 0.5)
+    pids = tmp_path / "pids"
+    hang = (
+        "import os, pathlib, subprocess, sys, time;"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+        "pathlib.Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}');"
+        "time.sleep(60)"
+    )
+    with caplog.at_level(logging.WARNING, logger="claude_voice"):
+        # Well under the stand-in's minute: with nothing ended, the wait would last until it ends by itself.
+        await asyncio.wait_for(wake_at_start.send_alert([sys.executable, "-c", hang, str(pids)], "T", "X"), 10)
+    said = [r.message for r in caplog.records if "wake_failures_alert" in r.message]
+    assert len(said) == 1 and "didn't finish within" in said[0] and "T: X" in said[0]
+    await asyncio.sleep(0.2)
+    assert not still_runs(pids)
+
+
+async def test_an_alert_command_that_leaves_a_child_behind_is_not_taken_for_failed(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(wake_at_start, "ALERT_SECONDS", 2.0)
+    leave = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])"
+    with caplog.at_level(logging.INFO, logger="claude_voice"):
+        await wake_at_start.send_alert([sys.executable, "-c", leave], "T", "X")
+    assert [r.levelname for r in caplog.records if "wake_failures_alert" in r.message] == ["INFO"]
+
+
+async def test_what_an_alert_command_says_as_it_succeeds_is_in_the_log(caplog):
+    # A notifier that kept the alert for later, with no desktop to show it on, says so and exits 0.
+    kept = "import sys; print('kept for the next login', file=sys.stderr)"
+    with caplog.at_level(logging.INFO, logger="claude_voice"):
+        await wake_at_start.send_alert([sys.executable, "-c", kept], "T", "X")
+    assert any("kept for the next login" in r.message and "T: X" in r.message for r in caplog.records)
+
+
+async def test_an_alert_command_that_fails_is_said_in_the_log(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger="claude_voice"):
+        await wake_at_start.send_alert([sys.executable, "-c", "import sys; sys.exit('no bus')"], "T", "X")
+        await wake_at_start.send_alert([str(tmp_path / "no-such-program"), "{title}"], "T", "X")
+        await wake_at_start.send_alert([sys.executable, "-c", "pass", "\0"], "T", "X")  # not a valid argument
+    said = [r.message for r in caplog.records if "wake_failures_alert" in r.message]
+    assert len(said) == 3 and "no bus" in said[0] and all("T: X" in m for m in said)

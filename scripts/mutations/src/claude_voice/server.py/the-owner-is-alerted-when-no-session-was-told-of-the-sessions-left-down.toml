@@ -1,0 +1,5 @@
+[[rule]]
+name = "the owner is alerted when no session was told of the sessions left down"
+file = "src/claude_voice/server.py"
+find = 'if alert and not told and \(failed := still_down\(\)\):'
+replace = 'if False:'

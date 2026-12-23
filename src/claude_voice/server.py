@@ -2137,6 +2137,8 @@ def build_server(
         one failed for. The log's "could not wake" was the only trace, read by nobody, while the
         session that coordinates the others stayed down after a boot (2026-12-23, ledger F541 and
         F542)."""
+        # Read at every start, so a command that can't be run is said before the day it is needed.
+        alert = wake_at_start.alert_command(repos.file)
         deadline = time.monotonic() + RESUMED_SECONDS
         while True:
             running_now()
@@ -2168,15 +2170,16 @@ def build_server(
             with background_step(f"the record that {name} was left down", {}):
                 # RULE: a session the bridge could not wake at its start is recorded for the owner
                 watcher.record(name, "start_not_woken", text)
-        await tell_of_failed_wakes(still_down)
+        await tell_of_failed_wakes(still_down, alert)
 
-    async def tell_of_failed_wakes(still_down: Callable[[], list[tuple[str, str, str, str]]]) -> None:
+    async def tell_of_failed_wakes(still_down: Callable[[], list[tuple[str, str, str, str]]], alert: list[str]) -> None:
         """Tell the sessions config.toml names for it which sessions this start left down, each
         once, however often it is named. A send that fails is tried again, CARRY_ON_TRIES times in
         all, since such a session has often just been woken itself; what is left down is looked at
         again at each try, so one that came up meanwhile, the session told among them, isn't
         listed. One that isn't running, left down itself or closed, is not told: a message would
-        wait for a session that may never come."""
+        wait for a session that may never come. When none was told, or none is named, the
+        command `alert` alerts the owner."""
         told: set[str] = set()
         for session in wake_at_start.told_of_failures(repos.file):
             why, text = "", ""
@@ -2209,6 +2212,11 @@ def build_server(
                 why = str(sent.get("detail"))
             if why:
                 log.warning("%s names %r, which wasn't told (%s): %s", wake_at_start.FAILURES_KEY, session, why, text)
+        # With the session that coordinates the others down or out of reach, no session is up to
+        # tell the owner, so the machine's own notifier does. One session told is enough: it knows.
+        # RULE: the owner is alerted when no session was told of the sessions left down
+        if alert and not told and (failed := still_down()):
+            await wake_at_start.send_alert(alert, *wake_at_start.alert(failed))
 
     async def told_at_start(sid: str) -> None:
         """Tell a session resumed because config.toml names it to run its start-up steps, and record for
