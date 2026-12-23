@@ -171,7 +171,8 @@ def _drop_channel(flags: list[Any]) -> list[str]:
 #: this in every transcript on the owner's PC with one (2026-12-23); past it, the saved model is kept.
 RAN_ON_TAIL = 4 * 1024 * 1024
 
-#: The model aliases Claude Code resolves to a family's current model.
+#: The model aliases Claude Code resolves to a family's current model: the one named in
+#: ANTHROPIC_DEFAULT_OPUS_MODEL and the like when it is set, or else the newest it knows.
 FAMILY_ALIASES = ("fable", "opus", "sonnet", "haiku")
 
 
@@ -180,7 +181,8 @@ def last_ran_on(transcript: Path) -> str | None:
 
     Read from the replies, not from the request entries Claude Code writes beside them: those tell a
     session's own turns from a /compact run's only in a terminal or background session. In the desktop
-    app both are marked sdk, and some versions write none. A /compact run writes no reply."""
+    app both are marked sdk, and some versions write none. A compaction's summary is no reply, but its
+    run answers a message queued meanwhile, so compact_stopped keeps it on the session's family."""
     try:
         with transcript.open("rb") as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - RAN_ON_TAIL))
@@ -209,9 +211,10 @@ def _replied_by(raw: bytes) -> str | None:
 
 
 def resumes_on(session_id: str, cwd: str, projects_dir: Path) -> str | None:
-    """The model to resume a conversation on that Claude Code has no job record of: the alias of the
-    family it last ran on. None, so Claude Code picks its default, when that can't be read, which the
-    log says: a change in what Claude Code writes would otherwise go unseen."""
+    """The model to name when Claude Code is given a conversation without its job record's flags, for a
+    first resume or a compaction: the alias of the family it last ran on. None, so Claude Code picks
+    its default, when that can't be read, which the log says: a change in what Claude Code writes
+    would otherwise go unseen."""
     try:
         ran = last_ran_on(conversation_of(session_id, cwd, projects_dir))
     except Exception as exc:
@@ -256,8 +259,9 @@ def _keep_model(session_id: str, flags: list[Any], model: str | None) -> bool:
     current then. A model whose family has no alias is saved as its id, and an alias that picks
     among families (opusplan, default) is replaced by the family that ran.
 
-    A model Claude Code fell back to when its safeguards stopped a turn counts as the one the
-    session last ran on, since its replies come from it from then on.
+    A model Claude Code fell back to when its safeguards stopped a turn is read like any other: a
+    fallback to another family is kept, and one to an older version of the same family is not, so the
+    session is back on the current one, which may be stopped, and fall back, again.
 
     The log says what changed, and that no model was read, which is what a change in the entries
     Claude Code writes would look like, so neither goes unseen."""
@@ -532,24 +536,35 @@ async def wake_background(
 COMPACT_SECONDS = 600  # how long a compaction may take before it counts as failed
 
 
-def compact_command(cli: str, session_id: str, instructions: str | None = None) -> list[str]:
+def compact_command(cli: str, session_id: str, instructions: str | None = None, model: str | None = None) -> list[str]:
     """The command that compacts a stopped session's conversation in place, without a terminal:
     Claude Code runs /compact in print mode and writes the summary into the same transcript."""
-    return [cli, "-p", f"/compact {instructions or ''}".strip(), "--resume", session_id]
+    compact = [cli, "-p", f"/compact {instructions or ''}".strip(), "--resume", session_id]
+    return [*compact, "--model", model] if model else compact
 
 
 async def compact_stopped(
-    cwd: str, session_id: str, instructions: str | None = None, started: Callable[[int], None] | None = None
+    cwd: str,
+    session_id: str,
+    instructions: str | None = None,
+    started: Callable[[int], None] | None = None,
+    projects_dir: Path = transcripts.PROJECTS_DIR,
 ) -> None:
     """Compact a stopped session's conversation, as typing /compact in it would.
 
     The session must not be running: two processes writing one conversation would clash. Its
     PreCompact hooks run as for a /compact typed in it. `started` is told the process's id as soon
-    as it runs, so a bridge restarted meanwhile can find it (ledger F361)."""
+    as it runs, so a bridge restarted meanwhile can find it (ledger F361).
+
+    It runs on the session's model family, not Claude Code's default: a message queued for the session
+    meanwhile is answered by this very run, and that answer is then the session's last reply, which
+    its wake takes its model from."""
 
     cli = procs.claude_or_fail()
+    # RULE: a compaction runs on its session's model family
+    model = await asyncio.to_thread(resumes_on, session_id, cwd, projects_dir)
     proc = await asyncio.create_subprocess_exec(
-        *compact_command(cli, session_id, instructions),
+        *compact_command(cli, session_id, instructions, model),
         cwd=cwd,
         env=clean_env(os.environ),
         stdin=asyncio.subprocess.DEVNULL,

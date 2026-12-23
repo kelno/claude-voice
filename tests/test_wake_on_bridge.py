@@ -175,7 +175,7 @@ def test_only_a_session_s_own_turns_say_what_it_runs_on(tmp_path):
     talk = ran_on(tmp_path / "talk.jsonl", "claude-fable-5-2")
     ran_on(talk, "claude-haiku-5-5", isSidechain=True)  # a helper agent's
     ran_on(talk, "<synthetic>")  # Claude Code's own words, such as an error's
-    # Its compaction's /compact run leaves a request entry, on Claude Code's default model, and no reply.
+    # A compaction's summary leaves a request entry and no reply.
     with talk.open("a", encoding="utf-8", newline="") as f:
         run = {"type": "api-request", "querySource": "sdk", "params": {"model": "claude-opus-5-5"}}
         f.write(json.dumps(run) + "\n")

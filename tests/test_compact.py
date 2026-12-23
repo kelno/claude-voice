@@ -1250,12 +1250,31 @@ def test_a_process_is_taken_for_a_record_s_only_when_it_started_when_the_record_
     assert own_process.poll() is None
 
 
+async def test_a_compaction_runs_on_its_session_s_model_family(tmp_path, monkeypatch):
+    # A message queued for the session while it is compacted is answered by the compaction's own run.
+    # Given no model, that run was on Claude Code's default (tried 2026-12-23 with 2.1.347: a session on
+    # Sonnet answered on Opus), and the wake after it took the answer's model for the session's.
+    monkeypatch.setattr(procs, "claude_or_fail", lambda: "claude")
+    talk = tmp_path / "projects" / project_key_for_directory(str(tmp_path)) / "sid-7.jsonl"
+    talk.parent.mkdir(parents=True)
+    reply = {"type": "assistant", "message": {"role": "assistant", "model": "claude-fable-5-2"}}
+    talk.write_text(json.dumps(reply) + "\n", encoding="utf-8", newline="")
+    given = []
+
+    def command(*args):
+        given.append(compact_command(*args))
+        return [sys.executable, "-c", ""]
+
+    compact_command = jobs.compact_command
+    monkeypatch.setattr(jobs, "compact_command", command)
+    await jobs.compact_stopped(str(tmp_path), "sid-7", projects_dir=tmp_path / "projects")
+    assert given == [["claude", "-p", "/compact", "--resume", "sid-7", "--model", "fable"]]
+
+
 async def test_a_compaction_s_own_process_is_told_as_soon_as_it_runs(tmp_path, monkeypatch):
     # The tests above stand in for compact_stopped, so this holds that the real one tells its pid.
     monkeypatch.setattr(procs, "claude_or_fail", lambda: sys.executable)
-    monkeypatch.setattr(
-        jobs, "compact_command", lambda cli, sid, instructions=None: [cli, "-c", "import time; time.sleep(1)", sid]
-    )
+    monkeypatch.setattr(jobs, "compact_command", lambda cli, sid, *_: [cli, "-c", "import time; time.sleep(1)", sid])
     seen = []
     await jobs.compact_stopped(str(tmp_path), "sid-7", started=lambda pid: seen.append(psutil.Process(pid).cmdline()))
     assert len(seen) == 1 and "sid-7" in seen[0]
