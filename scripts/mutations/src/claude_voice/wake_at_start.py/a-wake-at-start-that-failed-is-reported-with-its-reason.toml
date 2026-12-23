@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wake at start that failed is reported with its reason"
+file = "src/claude_voice/wake_at_start.py"
+find = 'not_woken\(sid, str\(found\.get\("name"\) or sid\), reason\(exc\)\)'
+replace = 'pass'

@@ -28,9 +28,14 @@ from claude_voice.store import Store
 COORDINATOR = "252eb71d-d82d-4a4b-9212-8ba291e1e692"
 
 
-def settings(tmp_path, *named):
+def settings(tmp_path, *named, failures_to=()):
     path = tmp_path / "config.toml"
-    path.write_text("wake_at_start = [" + ", ".join(json.dumps(n) for n in named) + "]\n", encoding="utf-8", newline="")
+    lines = [
+        f"{key} = [" + ", ".join(json.dumps(n) for n in names) + "]\n"
+        for key, names in (("wake_at_start", named), ("wake_failures_to", failures_to))
+        if names
+    ]
+    path.write_text("".join(lines) or "wake_at_start = []\n", encoding="utf-8", newline="")
     return path
 
 
@@ -44,6 +49,41 @@ def test_no_file_or_no_list_names_no_session(tmp_path):
     other = tmp_path / "other.toml"
     other.write_text('wake_at_start = "Coordinator"\n', encoding="utf-8", newline="")
     assert wake_at_start.configured(other) == []
+
+
+def test_the_sessions_told_of_failed_wakes_are_named_in_config_toml(tmp_path):
+    assert wake_at_start.told_of_failures(settings(tmp_path, "Coordinator", failures_to=["Coordinator"])) == [
+        "Coordinator"
+    ]
+    assert wake_at_start.told_of_failures(settings(tmp_path, "Coordinator")) == []
+    assert wake_at_start.told_of_failures(None) == []
+
+
+def test_the_message_on_failed_wakes_names_each_session_and_why():
+    text = wake_at_start.failures_text(
+        [
+            ("s-1", "Builder", wake_at_start.INTERRUPTED, "Workspace not\ntrusted"),
+            ("", "Notes", wake_at_start.NAMED, "no session has that name"),
+        ]
+    )
+    # One line a session, with the id the next step takes, and a reason kept on its line.
+    assert "\n- Builder (s-1), interrupted by the last shutdown: Workspace not trusted\n" in text
+    assert "\n- Notes, named in wake_at_start: no session has that name\n" in text
+    assert "doesn't list them as running" in text and "attach_conversation" in text
+
+
+def test_a_failure_that_says_nothing_still_gets_a_reason():
+    # asyncio's TimeoutError has no text, and the session told read "Other: " with nothing after it.
+    assert "TimeoutError" in wake_at_start.reason(TimeoutError())
+    assert wake_at_start.reason(RuntimeError("Workspace not trusted")) == "Workspace not trusted"
+
+
+def test_a_list_of_sessions_written_as_plain_text_is_said_in_the_log(tmp_path, caplog):
+    path = tmp_path / "config.toml"
+    path.write_text('wake_failures_to = "Coordinator"\n', encoding="utf-8", newline="")
+    with caplog.at_level(logging.WARNING, logger="claude_voice"):
+        assert wake_at_start.told_of_failures(path) == []
+    assert any("wake_failures_to" in r.message and "list" in r.message for r in caplog.records)
 
 
 class World:
@@ -150,6 +190,45 @@ async def test_a_session_at_a_prompt_after_its_wake_at_start_is_not_counted_as_c
     assert said and "approve 1 new project MCP server" in said[0] and "claude attach 252eb71d" in said[0]
 
 
+async def test_a_wake_at_start_that_failed_is_reported_with_its_reason():
+    # Written only to the bridge's log, a session that must always be up stayed down with nobody
+    # hearing of it (the review of 2026-12-23, ledger F542).
+    said = []
+    world = World(known={"A": record("s-a", "A"), "B": record("s-b", "B")}, broken={"s-a"})
+    woken = await wake_at_start.wake(
+        ["A", "B"], world.runs, world.known, world.resume, not_woken=lambda *a: said.append(a)
+    )
+    assert woken == ["s-b"]
+    assert said == [("s-a", "A", "Workspace not trusted")]
+
+
+async def test_a_name_to_wake_at_start_that_no_session_has_is_reported():
+    said = []
+    world = World()
+    await wake_at_start.wake(["Nobody"], world.runs, world.known, world.resume, not_woken=lambda *a: said.append(a))
+    assert said == [("", "Nobody", "no session the bridge knows has that name or id")]
+
+
+async def test_a_session_still_coming_up_is_not_reported_as_a_wake_that_failed():
+    from claude_voice import start_blocked
+
+    class Slow(World):
+        async def resume(self, found):
+            raise start_blocked.StillStarting(found["name"], found["claude_session_id"], 20.0)
+
+    said = []
+    world = Slow(known={"Coordinator": record(COORDINATOR, "Coordinator")})
+    await wake_at_start.wake(
+        ["Coordinator"],
+        world.runs,
+        world.known,
+        world.resume,
+        coming_up=start_blocked.coming_up,
+        not_woken=lambda *a: said.append(a),
+    )
+    assert said == []
+
+
 async def test_a_session_named_twice_is_resumed_once():
     world = World(known={"Coordinator": record(COORDINATOR, "Coordinator"), COORDINATOR: record(COORDINATOR, "C")})
     assert await wake_at_start.wake(["Coordinator", COORDINATOR], world.runs, world.known, world.resume) == [
@@ -196,7 +275,17 @@ class Reader:  # the served bridge warms its side-question reader; no real one h
         pass
 
 
-def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=None, **extra):
+def served(
+    tmp_path,
+    monkeypatch,
+    jobs_listed,
+    starter,
+    was_live=(),
+    daemon_log=None,
+    failures_to=(),
+    wake=("Coordinator",),
+    **extra,
+):
     monkeypatch.setattr(transcripts, "shared_reader", Reader)
     work = tmp_path / "vault"
     work.mkdir()
@@ -234,13 +323,13 @@ def served(tmp_path, monkeypatch, jobs_listed, starter, was_live=(), daemon_log=
         background_sessions=background,
         connectors_reachable=up,
         jobs_dir=jobs_dir,
-        repo_config=config.load(settings(tmp_path, "Coordinator"), env={"HOME": str(tmp_path)}),
+        repo_config=config.load(settings(tmp_path, *wake, failures_to=failures_to), env={"HOME": str(tmp_path)}),
         daemon_log=daemon_log,
         **extra,
     )
     with store.db:  # what the bridge saw running before the shutdown
-        for sid in was_live:
-            store.db.execute("INSERT INTO live_snapshot VALUES(?,?,?)", ("Coordinator", "idle", sid))
+        for n, sid in enumerate(was_live):
+            store.db.execute("INSERT INTO live_snapshot VALUES(?,?,?)", (f"Coordinator{n or ''}", "idle", sid))
     return srv, work, live
 
 
@@ -455,9 +544,6 @@ async def test_a_session_resumed_at_start_for_another_reason_is_not_told(tmp_pat
         sent.append((name, text))
         return {"delivered": True, "detail": ""}
 
-    def both(work):
-        return [*ended(work), {"sessionId": OTHER, "cwd": str(work), "state": "done", "name": "Other"}]
-
     starter = Starter(tmp_path / "live", register=True)
     (tmp_path / "live").mkdir()
     srv, work, live = served(tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver)
@@ -495,3 +581,478 @@ async def test_a_session_woken_at_start_that_couldn_t_be_told_is_recorded_for_th
     [(session, text)] = fed()
     assert session == "Prompt test" and "couldn't confirm it told it to run its start-up steps" in text
     assert len(tries) == server.CARRY_ON_TRIES
+
+
+async def test_a_session_the_bridge_could_not_wake_at_its_start_is_recorded_for_the_owner(tmp_path, monkeypatch):
+    # Seen 2026-12-23 (ledger F541, F542): the session that coordinates the others stayed down after
+    # a boot, and the only trace was "could not wake" in the bridge's log.
+    class Refusing(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            raise RuntimeError("Workspace not trusted")
+
+    starter = Refusing(tmp_path / "live", register=False)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(tmp_path, monkeypatch, ended, starter)
+    store = Store(tmp_path / "b.db")
+
+    def fed():
+        return store.db.execute("SELECT session, text FROM feed WHERE kind = 'start_not_woken'").fetchall()
+
+    async with Client(srv) as c:
+        await until(fed)
+        await c.list_tools()
+    [(session, text)] = fed()
+    assert session == "Coordinator"
+    assert "couldn't wake Coordinator" in text and "Workspace not trusted" in text
+
+
+async def test_a_session_named_for_it_is_told_which_sessions_the_bridge_s_start_left_down(tmp_path, monkeypatch):
+    # The owner asked for it on 2026-12-23: the session that starts and stops the others is the
+    # one to hear that one of them stayed down, where the bridge's log was the only trace (F542).
+    sent = []
+
+    async def deliver(name, text):
+        sent.append((name, text))
+        return {"delivered": True, "detail": ""}
+
+    class RefusingOther(Starter):
+        async def wake(self, cwd, session_id):
+            if session_id == OTHER:
+                self.woken.append((cwd, session_id))
+                raise RuntimeError("Workspace not trusted")
+            return await super().wake(cwd, session_id)
+
+    starter = RefusingOther(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver, failures_to=[COORDINATOR]
+    )
+
+    def failures():
+        return [
+            (name, text)
+            for name, text in sent
+            if f"Other ({OTHER}), interrupted by the last shutdown: Workspace not trusted" in text
+        ]
+
+    async with Client(srv) as c:
+        await until(failures)
+        await c.list_tools()
+    [(name, text)] = failures()
+    assert name == "Prompt test" and "doesn't list them as running" in text
+
+
+async def test_a_session_left_down_is_not_told_of_its_own_failed_wake(tmp_path, monkeypatch):
+    # It isn't running, so a message to it would only wait for a session that never comes.
+    sent = []
+
+    async def deliver(name, text):
+        sent.append((name, text))
+        return {"delivered": True, "detail": ""}
+
+    class Refusing(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            raise RuntimeError("Workspace not trusted")
+
+    starter = Refusing(tmp_path / "live", register=False)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(tmp_path, monkeypatch, ended, starter, deliver=deliver, failures_to=["Coordinator"])
+    async with Client(srv) as c:
+        await until(lambda: starter.woken)
+        await asyncio.sleep(0.5)  # room for a wrong message
+        await c.list_tools()
+    assert sent == []
+
+
+def both(work):
+    return [*ended(work), {"sessionId": OTHER, "cwd": str(work), "state": "done", "name": "Other"}]
+
+
+def knows_other(tmp_path, work):
+    """Claude Code's record of OTHER, where the bridge reads the name of a session that isn't running."""
+    (tmp_path / "jobs" / OTHER[:8]).mkdir()
+    (tmp_path / "jobs" / OTHER[:8] / "state.json").write_text(
+        json.dumps({"sessionId": OTHER, "name": "Other", "cwd": str(work), "updatedAt": "2026-11-21"}),
+        encoding="utf-8",
+        newline="",
+    )
+
+
+def recorder():
+    sent = []
+
+    async def deliver(name, text):
+        sent.append((name, text))
+        return {"delivered": True, "detail": ""}
+
+    return sent, deliver
+
+
+def not_woken(tmp_path):
+    rows = Store(tmp_path / "b.db").db.execute("SELECT session, text FROM feed WHERE kind = 'start_not_woken'")
+    return [tuple(r) for r in rows]
+
+
+def failures(sent):
+    return [(name, text) for name, text in sent if "doesn't list them as running" in text]
+
+
+async def test_a_session_running_once_the_wakes_are_over_is_not_reported_as_left_down(tmp_path, monkeypatch):
+    # A session named to wake at start that the bridge also saw running is woken a second time when
+    # its first wake fails. The second wake worked, and the session itself was told it wasn't
+    # running (the review of 2026-12-23).
+    sent, deliver = recorder()
+
+    class Flaky(Starter):
+        async def wake(self, cwd, session_id):
+            if not self.woken:
+                self.woken.append((cwd, session_id))
+                raise RuntimeError("first try failed")
+            return await super().wake(cwd, session_id)
+
+    starter = Flaky(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path, monkeypatch, ended, starter, was_live=[COORDINATOR], deliver=deliver, failures_to=[COORDINATOR]
+    )
+    async with Client(srv) as c:
+        await until(lambda: len(starter.woken) == 2)
+        await asyncio.sleep(0.5)  # room for a wrong report
+        await c.list_tools()
+    assert len(starter.woken) == 2
+    assert not_woken(tmp_path) == [] and failures(sent) == []
+
+
+async def test_a_session_both_wakes_left_down_is_reported_once(tmp_path, monkeypatch):
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.05)
+    sent, deliver = recorder()
+
+    class Refusing(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            if session_id == COORDINATOR:
+                raise RuntimeError("Workspace not trusted")
+            return await super().wake(cwd, session_id)
+
+    starter = Refusing(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path, monkeypatch, both, starter, was_live=[COORDINATOR, OTHER], deliver=deliver, failures_to=[OTHER]
+    )
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await c.list_tools()
+    assert len([w for w in starter.woken if w[1] == COORDINATOR]) == 2
+    assert [session for session, _ in not_woken(tmp_path)] == ["Coordinator"]
+    [(_, text)] = failures(sent)
+    assert text.count("Coordinator (") == 1
+
+
+async def test_the_failures_found_are_still_told_when_the_wakes_break_off(tmp_path, monkeypatch):
+    # Claude Code's listing timed out while the interrupted sessions were looked for, which ended
+    # the wakes, and nobody heard of the failure already found. That listing fails when Claude Code
+    # is unwell, which is when wakes fail too (the review of 2026-12-23).
+    import inspect
+
+    sent, deliver = recorder()
+
+    raised = []
+
+    def listing(work):
+        if any(f.function == "wake_interrupted" for f in inspect.stack()):
+            raised.append(1)
+            raise TimeoutError
+        return ended(work)
+
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path,
+        monkeypatch,
+        listing,
+        starter,
+        deliver=deliver,
+        failures_to=[COORDINATOR],
+        wake=("Coordinator", "Nobody"),
+    )
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await c.list_tools()
+    [(name, text)] = failures(sent)
+    assert raised
+    assert name == "Prompt test" and "- Nobody, named in wake_at_start: no session the bridge knows" in text
+
+
+async def test_a_wake_claude_code_accepted_that_never_shows_the_session_running_is_reported(tmp_path, monkeypatch):
+    # An interrupted session's wake counts any clean exit as woken, and a session named to wake at
+    # start that is slow to come up counts as woken too: one that then never ran was left out of
+    # the message, though it was down (ledger F542, the review of 2026-12-23).
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "RESUMED_SECONDS", 0.3)
+    sent, deliver = recorder()
+
+    class Half(Starter):
+        async def wake(self, cwd, session_id):
+            if session_id == OTHER:
+                self.woken.append((cwd, session_id))
+                return "backgrounded"  # exit 0, and nothing listed
+            return await super().wake(cwd, session_id)
+
+    starter = Half(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, work, _ = served(
+        tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver, failures_to=[COORDINATOR]
+    )
+    knows_other(tmp_path, work)
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await c.list_tools()
+    [(session, recorded)] = not_woken(tmp_path)
+    assert session == "Other" and "didn't list it as running" in recorded
+    [(_, text)] = failures(sent)
+    assert f"- Other ({OTHER}), interrupted by the last shutdown: Claude Code accepted" in text
+    assert "list_active_sessions" in text
+
+
+async def test_a_session_named_twice_to_be_told_is_told_once(tmp_path, monkeypatch):
+    sent, deliver = recorder()
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path,
+        monkeypatch,
+        ended,
+        starter,
+        deliver=deliver,
+        failures_to=[COORDINATOR, "Prompt test"],
+        wake=("Coordinator", "Nobody"),
+    )
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await asyncio.sleep(0.3)  # room for a second message
+        await c.list_tools()
+    assert len(failures(sent)) == 1
+
+
+async def test_a_session_to_tell_of_failed_wakes_is_told_again_when_a_send_fails(tmp_path, monkeypatch):
+    # It has often just been woken itself, and an inbox may not be up a moment after a wake.
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.05)
+    tries = []
+
+    async def deliver(name, text):
+        if "doesn't list them as running" not in text:
+            return {"delivered": True, "detail": ""}
+        tries.append(name)
+        return {"delivered": len(tries) > 1, "detail": "its inbox isn't up"}
+
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path,
+        monkeypatch,
+        ended,
+        starter,
+        deliver=deliver,
+        failures_to=[COORDINATOR],
+        wake=("Coordinator", "Nobody"),
+    )
+    async with Client(srv) as c:
+        await until(lambda: len(tries) > 1)
+        await c.list_tools()
+    assert len(tries) == 2
+
+
+async def test_a_session_the_wakes_never_looked_at_because_they_broke_off_is_reported(tmp_path, monkeypatch):
+    # With Claude Code's listing down, no interrupted session is woken and none had failed a wake,
+    # so every one of them stayed down with only the log saying so (the second review of 2026-12-23).
+    import inspect
+
+    sent, deliver = recorder()
+    raised = []
+
+    def listing(work):
+        if any(f.function == "wake_interrupted" for f in inspect.stack()):
+            raised.append(1)
+            raise TimeoutError("claude agents took over 60 s")
+        return both(work)
+
+    starter = Starter(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, work, _ = served(
+        tmp_path, monkeypatch, listing, starter, was_live=[OTHER], deliver=deliver, failures_to=[COORDINATOR]
+    )
+    knows_other(tmp_path, work)
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await c.list_tools()
+    assert raised
+    [(_, text)] = failures(sent)
+    assert f"- Other ({OTHER}), interrupted by the last shutdown: the wakes broke off (TimeoutError: claude" in text
+    assert "can't tell whether it was stopped on purpose" in text
+    assert [session for session, _ in not_woken(tmp_path)] == ["Other"]
+
+
+COPY = "deadbeef-0000-4000-8000-000000000009"
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_an_interrupted_session_whose_wake_started_a_copy_is_reported_with_the_copy_s_id(
+    tmp_path, monkeypatch, listed
+):
+    # The bridge reads the copy's id in what Claude Code printed. Told a minute later that the
+    # session "may have started a copy", the reader attaches the original beside the running copy.
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "RESUMED_SECONDS", 1.0)
+    sent, deliver = recorder()
+
+    class Copying(Starter):
+        async def wake(self, cwd, session_id):
+            if session_id == OTHER:
+                self.woken.append((cwd, session_id))
+                if listed:
+                    self.registered(cwd, "Other", COPY)
+                return "backgrounded\n  claude attach deadbeef\n"
+            return await super().wake(cwd, session_id)
+
+    starter = Copying(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, work, _ = served(
+        tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver, failures_to=[COORDINATOR]
+    )
+    knows_other(tmp_path, work)
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await c.list_tools()
+    [(_, text)] = failures(sent)
+    assert f"- Other ({OTHER}), interrupted by the last shutdown: Claude Code started a copy" in text
+    assert "stop_active_session" in text
+    if listed:
+        # The whole id, which is what stop_active_session finds a session by: Claude Code prints
+        # eight characters of it, and stopping those answers that no such session runs.
+        assert f"under id {COPY} instead" in text and "the copy still runs" in text
+    else:
+        assert "an id that starts with deadbeef" in text and "list_active_sessions" in text
+        assert "still runs" not in text
+
+
+async def test_a_session_that_came_up_and_was_stopped_since_is_not_reported_as_left_down(tmp_path, monkeypatch):
+    # Archived in the app or stopped by another session while the bridge still waited for a slower
+    # one: reported as never listed, it would be brought back against that stop.
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "RESUMED_SECONDS", 1.5)
+    sent, deliver = recorder()
+    third = "9c9c9c9c-0000-4000-8000-000000000003"
+
+    def three(work):
+        return [*both(work), {"sessionId": third, "cwd": str(work), "state": "done", "name": "Third"}]
+
+    class Mixed(Starter):
+        async def wake(self, cwd, session_id):
+            if session_id == third:
+                self.woken.append((cwd, session_id))
+                return "backgrounded"  # never listed
+            self.woken.append((cwd, session_id))
+            return self.registered(cwd, "Other" if session_id == OTHER else "Prompt test", session_id)
+
+    starter = Mixed(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, live = served(
+        tmp_path, monkeypatch, three, starter, was_live=[OTHER, third], deliver=deliver, failures_to=[COORDINATOR]
+    )
+    async with Client(srv) as c:
+        await until(lambda: len(starter.woken) == 3)
+        await asyncio.sleep(0.5)
+        for f in live.glob("*.json"):
+            if json.loads(f.read_text(encoding="utf-8")).get("sessionId") == OTHER:
+                f.unlink()  # stopped, once it was up
+        await until(lambda: failures(sent))
+        await c.list_tools()
+    [(_, text)] = failures(sent)
+    assert third in text and OTHER not in text
+
+
+async def test_a_session_named_to_wake_at_start_keeps_that_and_its_first_reason_when_a_second_wake_fails(
+    tmp_path, monkeypatch
+):
+    # The coordinating session after a boot: named to wake at start, and also running at the
+    # bridge's last look, so woken twice. The second failure took its label and its first reason.
+    sent, deliver = recorder()
+
+    class Refusing(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            if session_id == COORDINATOR:
+                raise RuntimeError("Workspace not trusted" if len(self.woken) == 1 else "the daemon is down")
+            return self.registered(cwd, "Other", session_id)
+
+    starter = Refusing(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path, monkeypatch, both, starter, was_live=[COORDINATOR, OTHER], deliver=deliver, failures_to=[OTHER]
+    )
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await c.list_tools()
+    [(_, text)] = failures(sent)
+    assert f"- Coordinator ({COORDINATOR}), named in wake_at_start: " in text
+    first, _, second = text.partition(". Then a second wake: ")
+    assert "Workspace not trusted" in first and "the daemon is down" in second
+
+
+async def test_a_session_that_came_up_before_it_could_be_told_is_not_told_it_is_down(tmp_path, monkeypatch):
+    # Slow to start after a boot: not running at the first try, running at the second, it got a
+    # message listing itself among the sessions that don't run, with the advice to attach it.
+    from claude_voice import server
+
+    monkeypatch.setattr(server, "RESUMED_SECONDS", 0.3)
+    monkeypatch.setattr(server, "CARRY_ON_RETRY_SECONDS", 0.6)
+    sent, deliver = recorder()
+
+    class Late(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            if session_id == OTHER:
+                asyncio.get_running_loop().call_later(0.6, self.registered, cwd, "Other", session_id)
+                return "backgrounded"
+            return await super().wake(cwd, session_id)
+
+    starter = Late(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver, failures_to=[OTHER])
+    async with Client(srv) as c:
+        await until(lambda: len(starter.woken) == 2)
+        await asyncio.sleep(2.0)  # past the first try, the wait and the second
+        await c.list_tools()
+    assert failures(sent) == []
+
+
+async def test_a_session_named_to_wake_at_start_that_never_comes_up_is_reported_once(tmp_path, monkeypatch):
+    # Claude Code started it, so it counts as resumed, and it never showed: it is the coordinating
+    # session's own case. It was recorded twice, as resumed but untold and then as not woken.
+    from claude_voice import jobs, server
+
+    monkeypatch.setattr(server, "RESUMED_SECONDS", 0.4)
+    monkeypatch.setattr(jobs, "spawned", lambda log=None: {COORDINATOR[:8]: "9999"})
+    sent, deliver = recorder()
+    starter = Starter(tmp_path / "live", register=False)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(tmp_path, monkeypatch, ended, starter, deliver=deliver, start_seconds=0.3)
+    store = Store(tmp_path / "b.db")
+
+    def fed():
+        return [tuple(r) for r in store.db.execute("SELECT kind, session FROM feed WHERE kind LIKE 'start_%'")]
+
+    async with Client(srv) as c:
+        await until(fed)
+        await asyncio.sleep(0.5)  # room for a second record
+        await c.list_tools()
+    assert fed() == [("start_not_woken", "Coordinator")]

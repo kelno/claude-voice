@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wake Claude Code accepted that never shows the session running is reported"
+file = "src/claude_voice/server.py"
+find = 'not_woken_at_start\(taken\[sid\], sid, name_of\(sid\), why\)'
+replace = 'pass'

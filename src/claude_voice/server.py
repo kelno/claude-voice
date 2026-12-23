@@ -1369,6 +1369,7 @@ async def wake_interrupted(
     patience: float = 300.0,
     skip: Collection[str] = (),
     starting: Callable[[str], bool] = lambda sid: False,
+    not_woken: Callable[[str, str, str], Any] = lambda sid, name, why: None,
 ) -> list[str]:
     """Wake the background sessions the last shutdown interrupted, the owner's own too.
 
@@ -1386,7 +1387,8 @@ async def wake_interrupted(
     there is one to wake, `ready` is asked every `retry` seconds until claude.ai answers, for up
     to `patience` seconds; past that they are woken anyway. The ids in `skip` were just resumed
     another way (wake_at_start.py) and are left out, and so are those `starting` says Claude Code
-    is still bringing up from a start just made (jobs.still_starting).
+    is still bringing up from a start just made (jobs.still_starting). `not_woken` is given each
+    one whose wake failed, by its id, its name and why.
     """
     todo = []
     for job in await background_jobs():
@@ -1415,6 +1417,8 @@ async def wake_interrupted(
             await wake_background(cwd, sid)
         except Exception as exc:
             log.info("could not wake %s (%s) after the restart: %s", name, sid, exc)
+            # RULE: an interrupted session that could not be woken is reported with its reason
+            not_woken(sid, name, wake_at_start.reason(exc))
             continue
         log.info("woke %s (%s), interrupted by the last shutdown", name, sid)
         woken.append(name)
@@ -2013,7 +2017,69 @@ def build_server(
 
     async def wake_at_logon(was_live: set[str]) -> None:
         """First the sessions config.toml names to wake at every start, whether the bridge saw them
-        running or not (wake_at_start.py); then the others the last shutdown interrupted."""
+        running or not (wake_at_start.py); then the others the last shutdown interrupted. Then the
+        sessions left down are recorded and told, also when the wakes broke off: Claude Code's
+        listing fails when Claude Code is unwell, which is when wakes fail too."""
+        left_down.clear()
+        seen_running.clear()
+        copies.clear()
+        taken: dict[str, str] = {}  # the sessions whose wake Claude Code accepted, and why each was woken
+        looking = asyncio.create_task(note_running())
+        try:
+            try:
+                await wake_them(was_live, taken)
+            except Exception as exc:
+                unlooked(was_live, taken, exc)
+                await report_left_down(taken)
+                raise
+            await report_left_down(taken)
+        finally:
+            looking.cancel()
+
+    # The sessions seen listed as running at any moment since this start's wakes began. One that
+    # came up and was stopped since, archived in the app or stopped by another session, was woken:
+    # reported as down, it would be brought back against that stop (the review of 2026-12-23). One
+    # that came up and crashed at once looks the same and isn't reported either, which is accepted.
+    seen_running: set[str] = set()
+
+    def running_now() -> set[str]:
+        now = {str(d.get("sessionId")) for d in live_sessions()}
+        seen_running.update(now)
+        return now
+
+    async def note_running() -> None:
+        while True:
+            with background_step("the look at which woken sessions run", {}):
+                running_now()
+            await asyncio.sleep(0.2)
+
+    def name_of(sid: str) -> str:
+        return str((every_session.known(store, sid, jobs_dir, last_active) or {}).get("name") or sid)
+
+    def unlooked(was_live: set[str], taken: dict[str, str], exc: Exception) -> None:
+        """The wakes broke off, so the sessions running at the bridge's last look that nothing woke
+        were never looked at: each one not running now counts as left down, with the failure as the
+        reason. With Claude Code's listing down, that can be every interrupted session."""
+        why = (
+            f"the wakes broke off ({type(exc).__name__}{f': {exc}' if str(exc) else ''}) before the bridge looked"
+            " at it. It ran at the bridge's last look and doesn't now; the bridge can't tell whether it was"
+            " stopped on purpose"
+        )
+        running = running_now()
+        for sid in sorted(was_live - running - set(taken) - set(left_down) - set(copies) - set(compacting)):
+            # RULE: a session the wakes never looked at because they broke off is reported
+            not_woken_at_start(wake_at_start.INTERRUPTED, sid, name_of(sid), why)
+
+    async def wake_them(was_live: set[str], taken: dict[str, str]) -> None:
+        async def wake_noted(cwd: str, sid: str) -> str | None:
+            said = await wake_background(cwd, sid)
+            copy = jobs.woken_as(said or "")
+            if copy and copy != sid[:8]:
+                copies[sid] = copy  # known from what Claude Code printed, so not waited for
+            else:
+                taken.setdefault(sid, wake_at_start.INTERRUPTED)
+            return said
+
         resumed = await wake_at_start.wake(
             wake_at_start.configured(repos.file),
             # A compaction taken up again wakes its session itself, once its own process has ended.
@@ -2023,19 +2089,126 @@ def build_server(
             resume_known,
             connectors_reachable,
             coming_up=start_blocked.coming_up,
+            not_woken=functools.partial(not_woken_at_start, wake_at_start.NAMED),
         )
+        taken.update(dict.fromkeys(resumed, wake_at_start.NAMED))
         # RULE: a session woken at the bridge's start is told to run its start-up steps
         telling = [asyncio.create_task(told_at_start(sid)) for sid in resumed]
         await wake_interrupted(
             manager.store,
             background_jobs,
             was_live,
-            wake_background,
+            wake_noted,
             connectors_reachable,
             skip=[*resumed, *compacting],
             starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
+            not_woken=functools.partial(not_woken_at_start, wake_at_start.INTERRUPTED),
         )
         await asyncio.gather(*telling)
+
+    # The sessions a wake of this start failed for, by id (by name when no session has it), each
+    # with its id, name, why it was being woken and why that failed. By id, since a session named
+    # to wake at start that the bridge also saw running is woken twice when its first wake fails.
+    left_down: dict[str, tuple[str, str, str, str]] = {}
+
+    def not_woken_at_start(woken_as: str, sid: str, name: str, why: str) -> None:
+        """Note a session a wake failed for. A second failure keeps what the first said: named to
+        wake at start is the stronger reason to bring it back, and the first reason is often the
+        concrete one."""
+        key = sid or name
+        if key in left_down:
+            _, _, woken_as, first = left_down[key]
+            why = why if why == first else f"{first.rstrip('.')}. Then a second wake: {why}"
+        left_down[key] = (sid, name, woken_as, why)
+
+    # The interrupted sessions whose wake started a copy instead, each with the copy's short id.
+    copies: dict[str, str] = {}
+
+    def still_down() -> list[tuple[str, str, str, str]]:
+        running_now()
+        # RULE: a session running once the wakes are over is not reported as left down
+        return [down for down in left_down.values() if down[0] not in seen_running]
+
+    async def report_left_down(taken: dict[str, str]) -> None:
+        """Record for the owner, and tell the sessions config.toml names for it, which sessions this
+        start left down: those a wake failed for, and those whose wake Claude Code accepted without the
+        session showing as running within RESUMED_SECONDS, as when the session never came up. Looked
+        at once the wakes are over, since a second wake may have brought back a session the first
+        one failed for. The log's "could not wake" was the only trace, read by nobody, while the
+        session that coordinates the others stayed down after a boot (2026-12-23, ledger F541 and
+        F542)."""
+        deadline = time.monotonic() + RESUMED_SECONDS
+        while True:
+            running_now()
+            unseen = [s for s in taken if s not in seen_running]
+            # A copy is listed a few seconds after its start, and is stopped by its whole id.
+            unlisted = [c for c in copies.values() if not any(s.startswith(c) for s in seen_running)]
+            if not (unseen or unlisted) or time.monotonic() >= deadline:
+                break
+            if any(s in restarting or s in compacting for s in unseen):
+                deadline = time.monotonic() + RESUMED_SECONDS  # the bridge itself is bringing it back
+            await asyncio.sleep(0.2)
+        for sid in unseen:
+            why = (
+                f"Claude Code accepted the wake, but didn't list it as running within {RESUMED_SECONDS:.0f} s."
+                " It may have started a copy under another id, or still be bringing the session up, so look"
+                " at list_active_sessions before bringing it back"
+            )
+            # RULE: a wake Claude Code accepted that never shows the session running is reported
+            not_woken_at_start(taken[sid], sid, name_of(sid), why)
+        for sid, copy in copies.items():
+            # Told only that the session isn't listed, the reader attaches the original beside a
+            # copy that still runs; given the eight characters Claude Code printed, it can't stop it.
+            whole = next((s for s in running_now() if s.startswith(copy)), None)
+            said = wake_at_start.COPY.format(other=whole) if whole else wake_at_start.COPY_UNSEEN.format(other=copy)
+            # RULE: an interrupted session whose wake started a copy is reported with the copy's id
+            not_woken_at_start(wake_at_start.INTERRUPTED, sid, name_of(sid), said)
+        for _, name, _, why in still_down():
+            text = f"The bridge couldn't wake {name} as it started, and Claude Code doesn't list it as running: {why}"
+            with background_step(f"the record that {name} was left down", {}):
+                # RULE: a session the bridge could not wake at its start is recorded for the owner
+                watcher.record(name, "start_not_woken", text)
+        await tell_of_failed_wakes(still_down)
+
+    async def tell_of_failed_wakes(still_down: Callable[[], list[tuple[str, str, str, str]]]) -> None:
+        """Tell the sessions config.toml names for it which sessions this start left down, each
+        once, however often it is named. A send that fails is tried again, CARRY_ON_TRIES times in
+        all, since such a session has often just been woken itself; what is left down is looked at
+        again at each try, so one that came up meanwhile, the session told among them, isn't
+        listed. One that isn't running, left down itself or closed, is not told: a message would
+        wait for a session that may never come."""
+        told: set[str] = set()
+        for session in wake_at_start.told_of_failures(repos.file):
+            why, text = "", ""
+            for attempt in range(CARRY_ON_TRIES):
+                if attempt:
+                    await asyncio.sleep(CARRY_ON_RETRY_SECONDS)
+                if not (failed := still_down()):
+                    return
+                text = wake_at_start.failures_text(failed)
+                try:
+                    target = named(live_sessions(), session, closed_too=False)
+                except org.Ambiguous:
+                    why = "several running sessions answer to it"
+                    break
+                if target is None:
+                    why = "it isn't running"
+                    continue
+                if (sid := str(target.get("sessionId"))) in told:
+                    why = ""
+                    break
+                try:
+                    # RULE: a session named for it is told which sessions the bridge's start left down
+                    sent = await send_into(target, text)
+                except Exception as exc:
+                    sent = {"detail": wake_at_start.reason(exc)}
+                if sent.get("delivered"):
+                    told.add(sid)
+                    why = ""
+                    break
+                why = str(sent.get("detail"))
+            if why:
+                log.warning("%s names %r, which wasn't told (%s): %s", wake_at_start.FAILURES_KEY, session, why, text)
 
     async def told_at_start(sid: str) -> None:
         """Tell a session resumed because config.toml names it to run its start-up steps, and record for
@@ -2045,6 +2218,8 @@ def build_server(
             log.info("told %s, woken at start, to run its start-up steps", sid)
             return
         log.warning("%s %s: not told to run its start-up steps: %s", wake_at_start.KEY, sid, why)
+        if sid not in running_now():
+            return  # it isn't up, so it wasn't resumed: it is recorded with the sessions left down
         name = next((str(d.get("name")) for d in live_sessions() if str(d.get("sessionId")) == sid), sid)
         # RULE: a session woken at start that couldn't be told is recorded for the owner
         watcher.record(

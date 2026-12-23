@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session named for it is told which sessions the bridge's start left down"
+file = "src/claude_voice/server.py"
+find = 'sent = await send_into\(target, text\)$'
+replace = 'sent = {"delivered": True}'

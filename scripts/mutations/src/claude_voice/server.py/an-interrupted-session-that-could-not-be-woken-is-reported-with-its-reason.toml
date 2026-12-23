@@ -1,0 +1,5 @@
+[[rule]]
+name = "an interrupted session that could not be woken is reported with its reason"
+file = "src/claude_voice/server.py"
+find = 'not_woken\(sid, name, wake_at_start\.reason\(exc\)\)'
+replace = 'pass'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "an interrupted session whose wake started a copy is reported with the copy's id"
+file = "src/claude_voice/server.py"
+find = 'not_woken_at_start\(wake_at_start\.INTERRUPTED, sid, name_of\(sid\), said\)'
+replace = 'pass'

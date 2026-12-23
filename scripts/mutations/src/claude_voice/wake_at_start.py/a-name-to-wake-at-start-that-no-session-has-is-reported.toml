@@ -1,0 +1,5 @@
+[[rule]]
+name = "a name to wake at start that no session has is reported"
+file = "src/claude_voice/wake_at_start.py"
+find = 'not_woken\("", session, "no session the bridge knows has that name or id"\)'
+replace = 'pass'

@@ -92,6 +92,21 @@ async def test_a_session_that_will_not_wake_is_logged_and_the_others_still_are(t
     assert any("s-broken" in r.message and "Workspace not trusted" in r.message for r in caplog.records)
 
 
+async def test_an_interrupted_session_that_could_not_be_woken_is_reported_with_its_reason(tmp_path):
+    work, store = setup(tmp_path)
+    store.record_started("s-broken", "s-broken", str(work))
+    said = []
+
+    async def wake(cwd, session_id):
+        raise RuntimeError("Workspace not trusted")
+
+    async def jobs():
+        return [job("s-broken", work)]
+
+    await wake_interrupted(store, jobs, {"s-broken"}, wake, not_woken=lambda *a: said.append(a))
+    assert said == [("s-broken", "s-broken", "Workspace not trusted")]
+
+
 async def test_the_served_bridge_wakes_what_was_running_at_its_last_look(tmp_path, monkeypatch):
     class Reader:  # the served bridge warms its side-question reader; no real one here
         async def warm(self):

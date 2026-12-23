@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session running once the wakes are over is not reported as left down"
+file = "src/claude_voice/server.py"
+find = 'return \[down for down in left_down\.values\(\) if down\[0\] not in seen_running\]'
+replace = 'return list(left_down.values())'

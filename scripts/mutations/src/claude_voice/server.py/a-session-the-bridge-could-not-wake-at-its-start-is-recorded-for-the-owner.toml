@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session the bridge could not wake at its start is recorded for the owner"
+file = "src/claude_voice/server.py"
+find = 'watcher\.record\(name, "start_not_woken", text\)'
+replace = 'watcher.record(name, "something_else", text)'
