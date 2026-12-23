@@ -1769,7 +1769,7 @@ def build_server(
     background_jobs: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None,
     claude_config: Path | None = None,  # Claude Code's config file; None looks it up when written
     stop_background: Callable[[str], Awaitable[None]] = transcripts.stop_background,
-    compact_stopped: Callable[..., Awaitable[None]] = jobs.compact_stopped,
+    compact_stopped: Callable[..., Awaitable[None]] | None = None,
     stop_window: Callable[[int], None] = transcripts.stop_window,
     trust_folder: Callable[[Path], Any] | None = None,
     plugin_approvals: Path | None = None,
@@ -1915,6 +1915,7 @@ def build_server(
     background_sessions = background_sessions or jobs.background_sessions
     background_jobs = background_jobs or jobs.background_jobs
     # Its own jobs_dir, which rename_job and start_blocked read too.
+    compact_stopped = compact_stopped or functools.partial(jobs.compact_stopped, projects_dir=projects_dir)
     wake_background = wake_background or functools.partial(
         jobs.wake_background, jobs_dir=jobs_dir, projects_dir=projects_dir
     )
