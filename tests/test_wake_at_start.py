@@ -108,6 +108,48 @@ async def test_a_session_that_will_not_resume_is_logged_and_the_others_still_are
     assert any("s-a" in r.message and "Workspace not trusted" in r.message for r in caplog.records)
 
 
+async def test_a_session_still_coming_up_after_its_wake_at_start_counts_as_woken(caplog):
+    # A long conversation was listed 20 to 25 s after its wake, past the bridge's wait (F285).
+    # Counted as a wake that failed, such a session came up with nobody telling it to run its
+    # start-up steps, and nothing said so (the review of 2026-12-23, ledger F541).
+    from claude_voice import start_blocked
+
+    class Slow(World):
+        async def resume(self, found):
+            raise start_blocked.StillStarting(found["name"], found["claude_session_id"], 20.0)
+
+    world = Slow(known={"Coordinator": record(COORDINATOR, "Coordinator")})
+    with caplog.at_level(logging.INFO, logger="claude_voice"):
+        woken = await wake_at_start.wake(
+            ["Coordinator"], world.runs, world.known, world.resume, coming_up=start_blocked.coming_up
+        )
+    assert woken == [COORDINATOR]
+    assert not any("could not wake" in r.message for r in caplog.records)
+    assert any("still coming up" in r.message for r in caplog.records)
+
+
+async def test_a_session_at_a_prompt_after_its_wake_at_start_is_not_counted_as_coming_up(caplog):
+    # Its record still shows a need, so it may sit there until the owner answers in a terminal.
+    # The failure names the need and the command: said only as "still coming up", the owner would
+    # hear that it never came up, not what to type (the second review of 2026-12-23).
+    from claude_voice import start_blocked
+
+    need = {"needs": "approve 1 new project MCP server (vam) — attach to respond", "daemonShort": COORDINATOR[:8]}
+
+    class AtPrompt(World):
+        async def resume(self, found):
+            raise start_blocked.StillStarting(found["name"], found["claude_session_id"], 20.0, need)
+
+    world = AtPrompt(known={"Coordinator": record(COORDINATOR, "Coordinator")})
+    with caplog.at_level(logging.INFO, logger="claude_voice"):
+        woken = await wake_at_start.wake(
+            ["Coordinator"], world.runs, world.known, world.resume, coming_up=start_blocked.coming_up
+        )
+    assert woken == []
+    said = [r.message for r in caplog.records if "could not wake" in r.message]
+    assert said and "approve 1 new project MCP server" in said[0] and "claude attach 252eb71d" in said[0]
+
+
 async def test_a_session_named_twice_is_resumed_once():
     world = World(known={"Coordinator": record(COORDINATOR, "Coordinator"), COORDINATOR: record(COORDINATOR, "C")})
     assert await wake_at_start.wake(["Coordinator", COORDINATOR], world.runs, world.known, world.resume) == [
@@ -362,6 +404,38 @@ async def test_a_session_woken_at_the_bridge_s_start_is_told_to_run_its_start_up
         await settle(starter)
         await until(lambda: told(sent))
         await asyncio.sleep(0.2)  # room for a second, wrong message
+        await c.list_tools()
+    assert starter.woken == [(str(work), COORDINATOR)]
+    assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
+
+
+async def test_the_served_bridge_tells_a_session_listed_after_the_start_wait(tmp_path, monkeypatch):
+    # A long conversation is listed after the bridge's wait for a start (F285): the wake at start
+    # still tells it to run its start-up steps once it is up.
+    from claude_voice import jobs
+
+    sent = []
+
+    async def deliver(name, text):
+        sent.append((name, text))
+        return {"delivered": True, "detail": ""}
+
+    log = tmp_path / "daemon.log"
+    log.write_text("", encoding="utf-8", newline="")
+
+    class Slow(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            with log.open("a", encoding="utf-8", newline="") as f:
+                f.write(f"[{jobs.stamp()}] [bg] bg claimed-spare {session_id[:8]} (fleet)\n")
+            asyncio.get_running_loop().call_later(0.8, self.registered, cwd, "Prompt test", session_id)
+
+    starter = Slow(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, work, _ = served(tmp_path, monkeypatch, ended, starter, deliver=deliver, daemon_log=log, start_seconds=0.3)
+    async with Client(srv) as c:
+        await settle(starter)
+        await until(lambda: told(sent))
         await c.list_tools()
     assert starter.woken == [(str(work), COORDINATOR)]
     assert told(sent) == [("Prompt test", wake_at_start.TOLD)]

@@ -71,12 +71,14 @@ async def wake(
     ready: Callable[[], Awaitable[bool]] | None = None,
     retry: float = 5.0,
     patience: float = 300.0,
+    coming_up: Callable[[Exception], bool] = lambda exc: False,
 ) -> list[str]:
     """Resume each session `wanted` names that isn't running; returns the ids resumed.
 
     `running` says whether a session runs, by a name or id; `known` finds one that doesn't (its
     claude_session_id, name and cwd, as every_session.known gives it); `resume` continues it in
-    place. A failure is logged and the others are still resumed."""
+    place. A failure is logged and the others are still resumed. `coming_up` says whether what
+    `resume` raised means the session is on its way up, not listed yet and waiting on nothing."""
     todo: dict[str, dict[str, Any]] = {}
     for session in wanted:
         # RULE: a session named to wake at start that already runs is left alone
@@ -98,6 +100,15 @@ async def wake(
             # RULE: a session named to wake at start is resumed when it is not running
             await resume(found)
         except Exception as exc:
+            # Claude Code started it and hasn't listed it yet, as with a long conversation, or is
+            # bringing it up from an earlier start. It is on its way, so it is one of the sessions
+            # woken: the caller tells it to run its start-up steps once it is idle, and records for
+            # the owner one that never comes up. Counted as failed, it came up untold.
+            # RULE: a session still coming up after its wake at start counts as woken
+            if coming_up(exc):
+                woken.append(getattr(exc, "session_id", None) or sid)
+                log.info("%s (%s), named in %s, is still coming up: %s", found.get("name"), sid, KEY, exc)
+                continue
             log.warning("could not wake %s (%s), named in %s: %s", found.get("name"), sid, KEY, exc)
             continue
         log.info("woke %s (%s), named in %s", found.get("name"), sid, KEY)

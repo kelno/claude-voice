@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session still coming up after its wake at start counts as woken"
+file = "src/claude_voice/wake_at_start.py"
+find = 'if coming_up\(exc\):'
+replace = 'if False:'

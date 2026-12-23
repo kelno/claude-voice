@@ -2021,6 +2021,7 @@ def build_server(
             lambda session: every_session.known(store, session, jobs_dir, last_active),
             resume_known,
             connectors_reachable,
+            coming_up=start_blocked.coming_up,
         )
         # RULE: a session woken at the bridge's start is told to run its start-up steps
         telling = [asyncio.create_task(told_at_start(sid)) for sid in resumed]

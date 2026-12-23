@@ -99,6 +99,14 @@ class StillStarting(ToolError):
         self.restarting = restarting
 
 
+def coming_up(exc: Exception) -> bool:
+    """Whether a start's failure means the session is on its way up: Claude Code started it and
+    hasn't listed it yet, and its job record shows it waiting on nothing. One whose record still
+    shows a need may sit at a prompt until the owner answers, so it isn't: its failure names the
+    need and the `claude attach` that answers it, which the caller must not lose."""
+    return isinstance(exc, StillStarting) and exc.waiting_on is None
+
+
 def starting(
     name: str,
     session_id: str,
