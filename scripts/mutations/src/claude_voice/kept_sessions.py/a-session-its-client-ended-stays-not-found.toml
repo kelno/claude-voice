@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session its client ended stays not found"
+file = "src/claude_voice/kept_sessions.py"
+find = 'ending = request\.method == "DELETE" and session in manager\._server_instances'
+replace = 'ending = False'

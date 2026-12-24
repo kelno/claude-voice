@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session that ends late leaves the one opened again under its id"
+file = "src/claude_voice/kept_sessions.py"
+find = 'if manager\._server_instances\.get\(session, transport\) is transport:'
+replace = 'if True:'

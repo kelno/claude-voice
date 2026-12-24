@@ -1,0 +1,5 @@
+[[rule]]
+name = "a call from a conversation whose session was forgotten is answered at once"
+file = "src/claude_voice/kept_sessions.py"
+find = 'if session and request\.method == "POST" and session not in ended:'
+replace = 'if False:'

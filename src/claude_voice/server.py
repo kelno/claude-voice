@@ -74,6 +74,7 @@ from . import (
     hook_records,
     idle,
     jobs,
+    kept_sessions,
     launch,
     lineage,
     listen_log,
@@ -2506,9 +2507,9 @@ def build_server(
     # it goes on in the background, and a second call made meanwhile, without the handle, would get
     # another one, and the replies under it would go unheard (owner, 2026-11-14). Every call of one
     # voice conversation carries the same id, so the second gets the same handle. The id is no handle
-    # itself: it changes at every bridge restart, and a typed chat carries none (SESSIONLESS), so it is
-    # kept here only, and the relay's own handle carries it past those. In memory: after a restart the
-    # ids are new anyway.
+    # itself: a typed chat carries none (SESSIONLESS), so it is kept here only, in memory, and after a
+    # restart the relay's own handle carries on. Only the sign-in that had an id gets it back while the
+    # bridge runs (kept_sessions.py), so no other one meets its handle here.
     conversation_handles: dict[str, str] = {}
 
     def conversation_handle(connection: str | None) -> str | None:
@@ -7574,6 +7575,7 @@ def build_app(
         allowed_origins=[f"https://{h}" for h in public_hosts or []] + ["http://127.0.0.1:*", "http://localhost:*"],
     )
     app = server.streamable_http_app(transport_security=security)
+    kept_sessions.answer_forgotten(server.session_manager)
     if ui_dir is not None:
         from starlette.responses import RedirectResponse
         from starlette.routing import Route

@@ -134,8 +134,8 @@ def kept(tmp_path) -> dict[str, dict[str, Any]]:
 
 
 async def elsewhere(url, tool, **args):
-    """One call from a conversation of its own: another relay, or this one's after a bridge restart,
-    since each carries its own MCP session id."""
+    """One call from a conversation of its own: another relay, or this one's once the app opened it a
+    new MCP session, since each carries its own id."""
     http, client = conversation(url)
     async with http, client as c:
         return await call(c, tool, **args)

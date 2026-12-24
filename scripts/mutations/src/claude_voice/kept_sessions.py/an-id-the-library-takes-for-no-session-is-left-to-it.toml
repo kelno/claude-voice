@@ -1,0 +1,5 @@
+[[rule]]
+name = "an id the library takes for no session is left to it"
+file = "src/claude_voice/kept_sessions.py"
+find = 'if session and not SESSION_ID_PATTERN\.fullmatch\(session\):'
+replace = 'if False:'

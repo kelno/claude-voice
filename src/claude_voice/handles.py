@@ -2,7 +2,7 @@
 
 The owner often has two or more voice conversations open at once, and each must hear only of its
 own sessions. Nothing a call carries identifies its conversation for long: a voice call carries an
-MCP session id, but that id changes at every bridge restart, and a typed chat in the Claude app
+MCP session id, which the app gives up when its own session ends, and a typed chat in the Claude app
 carries none (seen 2026-11-15; likely because it speaks the MCP version without sessions,
 unconfirmed). So the conversation names itself, with a handle the bridge hands out (checked with the
 owner, 2026-11-14).
@@ -46,14 +46,15 @@ IDLE_SECONDS = 3 * 24 * 3600
 # because the owner talks to one relay at a time, so two conversations don't start within ten
 # seconds of each other; two that did would merge. Within one bridge run a voice conversation's calls
 # already share its handle by their MCP session id (server.py, conversation_handles), so this now
-# only meets calls that came over different MCP sessions, as across a bridge restart.
+# only meets calls that came over different MCP sessions, or on both sides of a bridge restart.
 MERGE_SECONDS = 10
 # A handle handed out to a call that forgot or mistyped the relay's own, not passed back since, is
 # folded into the relay's handle when it next passes it, within this time, if it follows only
-# sessions the relay's handle already had: that keeps a new relay's first handle, on sessions of its
-# own, from being swallowed (owner, 2026-11-13). Within one bridge run a voice call that leaves its
-# handle out already gets its conversation's by its MCP session id, so this now covers the slip just
-# after a bridge restart, when that id changed. Never seen happen; kept for that case.
+# sessions the relay's handle already had: that keeps a new relay's first handle, on sessions of
+# its own, from being swallowed (owner, 2026-11-13). Within one bridge run a voice call that leaves
+# its handle out already gets its conversation's by its MCP session id, so this now covers the slip
+# just after a bridge restart, when the bridge no longer knows which handle went with it. Never
+# seen happen; kept for that case.
 STRAY_SECONDS = 60
 
 

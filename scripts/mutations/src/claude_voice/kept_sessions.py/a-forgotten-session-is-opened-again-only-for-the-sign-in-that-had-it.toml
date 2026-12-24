@@ -1,0 +1,5 @@
+[[rule]]
+name = "a forgotten session is opened again only for the sign-in that had it"
+file = "src/claude_voice/kept_sessions.py"
+find = 'if session not in manager\._server_instances and owners\.get\(session, caller\) == caller:'
+replace = 'if session not in manager._server_instances:'
