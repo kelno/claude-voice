@@ -969,7 +969,7 @@ def load_config(env: Mapping[str, str], transport: str, *, need_root: bool = Tru
         # RULE: the local port is opened only when one is set
         local_port=int(env["CLAUDE_VOICE_LOCAL_PORT"]) if env.get("CLAUDE_VOICE_LOCAL_PORT") else None,
         token=env.get("CLAUDE_VOICE_TOKEN"),
-        public_hosts=[h for h in env.get("CLAUDE_VOICE_PUBLIC_HOSTS", "").split(",") if h],
+        public_hosts=[h.strip() for h in env.get("CLAUDE_VOICE_PUBLIC_HOSTS", "").split(",") if h.strip()],
     )
     # RULE: the two ports can not be the same
     if cfg.local_port == cfg.port:
