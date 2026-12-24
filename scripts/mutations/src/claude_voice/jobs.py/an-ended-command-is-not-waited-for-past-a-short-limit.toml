@@ -1,0 +1,5 @@
+[[rule]]
+name = "an ended command is not waited for past a short limit"
+file = "src/claude_voice/jobs.py"
+find = 'await asyncio\.wait_for\(proc\.wait\(\), ENDED_SECONDS\)$'
+replace = 'await proc.wait()'

@@ -9,6 +9,7 @@ doesn't meet them there.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -500,6 +501,10 @@ def stopped(log: Path = DAEMON_LOG) -> dict[str, Closed]:
     return found
 
 
+#: How long the bridge waits for a command it has just ended to be gone.
+ENDED_SECONDS = 2.0
+
+
 class Outlasted(RuntimeError):
     """A Claude Code command took longer than it was given."""
 
@@ -523,7 +528,11 @@ async def _printed(what: str, args: list[str], seconds: float, *, errors_apart: 
         # text, so the caller answered with a reason that said nothing.
         # RULE: a claude code command that outlasts its time is ended and said
         proc.kill()
-        await proc.wait()
+        # asyncio counts it as ended only once its pipes are closed too, and a child of its own that
+        # still holds one would keep the caller here as long as that child lives.
+        # RULE: an ended command is not waited for past a short limit
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), ENDED_SECONDS)
         raise Outlasted(f"{what} took longer than {seconds:g} seconds, so the bridge ended it") from None
     if proc.returncode:
         said = (err if errors_apart else out).decode(errors="replace").strip()[-300:]

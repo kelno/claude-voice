@@ -395,6 +395,19 @@ async def test_a_claude_code_command_that_outlasts_its_time_is_ended_and_said(tm
     assert not procs.alive(pid)
 
 
+async def test_an_ended_command_is_not_waited_for_past_a_short_limit(tmp_path, monkeypatch):
+    # asyncio counts a process as ended only once its pipes are closed too, so a child of the ended
+    # command that still held one kept the bridge waiting: the later wakes, the report of the
+    # sessions left down and the alert would wait as long as that child lived.
+    claude_that(tmp_path, monkeypatch, "sleep 15 &\nexec sleep 30\n")
+    monkeypatch.setattr(claude_jobs, "WAKE_SECONDS", 0.5)
+    monkeypatch.setattr(claude_jobs, "ENDED_SECONDS", 0.5)
+    with pytest.raises(RuntimeError, match="took longer than 0.5 seconds"):
+        await asyncio.wait_for(
+            the_real_wake(str(tmp_path), "0f1e2d3c-0000-4000-8000-000000000001", tmp_path, tmp_path), 5
+        )
+
+
 def running(live, cwd, name, sid):
     from live_files import live_session, session_pid
 
