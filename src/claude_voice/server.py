@@ -1279,7 +1279,7 @@ def result_notes(
     news: Callable[[str, str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, str]]] | None = None,
     claude_code_transcript: Callable[[], Path | None] | None = None,
     guide: str = INSTRUCTIONS,
-    who: Callable[[str | None, dict[str, Any]], Awaitable[str | None]] | None = None,
+    who: Callable[[str | None, dict[str, Any]], str | None] | None = None,
     relay_notes: Callable[[], str | None] | None = None,
 ) -> Any:
     """Middleware adding notes to results: the manual to the first result of a conversation that
@@ -1322,7 +1322,7 @@ def result_notes(
         token = relay_call.set(state)
         try:
             if who is not None and ctx.method == "tools/call":
-                state["handle"] = await who(connection, args)
+                state["handle"] = who(connection, args)
             return await noted(ctx, call_next, params, args, connection, relay, pending, waiting, session)
         finally:
             relay_call.reset(token)
@@ -2556,7 +2556,7 @@ def build_server(
             conversation_handles[state["connection"]] = handle
         relays.save()
 
-    async def who(connection: str | None, args: dict[str, Any]) -> str | None:
+    def who(connection: str | None, args: dict[str, Any]) -> str | None:
         """The calling relay's handle: the one it passed, matched whatever its capitals; for a
         Claude Code session, its session id; else None, and a handle not in use is noted as unknown."""
         given = str(args.get("handle") or "").strip()
@@ -2571,7 +2571,7 @@ def build_server(
         elif from_claude_code():
             handle = claude_code_handles.get(connection or "")
             if handle is None:
-                session = await calling_session()
+                session = calling_session()
                 if session is None:
                     # Claude Code often writes a call into its transcript only with its result
                     # (ADR-CV-109), so which session made it is known only once answered. A handle
@@ -2650,25 +2650,26 @@ def build_server(
         placing.add(task)
         task.add_done_callback(placing.discard)
 
-    async def calling_session() -> dict[str, Any] | None:
+    def calling_session() -> dict[str, Any] | None:
         """The Claude Code session on this PC that made this call, as Claude Code lists it, found
-        from the transcript that records the call; None if none did."""
+        from the transcript that records the call; None if none does yet. Claude Code wrote the call
+        there before sending it, or most often only with its result (ADR-CV-109): of about 840 messages
+        over ten days of December 2026, a second's wait found some 28 callers more than this one look,
+        and some 650 waited it out for nothing. What the call follows is filed once its line lands
+        (place_later)."""
         tool_use = confirm.current_caller.get().tool_use_id
         if not tool_use:
             return None
-        for _ in range(10):  # the session may still be writing the call
-            running_now = live_sessions()
-            sid = transcripts.session_of_tool_use(tool_use, running_now, projects_dir)
-            if sid:
-                return next(d for d in running_now if str(d.get("sessionId")) == sid)
-            await asyncio.sleep(0.1)
-        return None
+        running_now = live_sessions()
+        # RULE: a caller is looked for once and its call is not held up for it
+        sid = transcripts.session_of_tool_use(tool_use, running_now, projects_dir)
+        return next((d for d in running_now if str(d.get("sessionId")) == sid), None) if sid else None
 
-    async def calling_session_name() -> tuple[str, str | None] | None:
+    def calling_session_name() -> tuple[str, str | None] | None:
         """The name Claude Code itself knows the session that made this call by, for a SendMessage to
         it, and the one it gets once its turn ends, for one in the background just renamed; None if no
         Claude Code session on this PC made it."""
-        session = await calling_session()
+        session = calling_session()
         if session is None:
             return None
         # RULE: a sender renamed on the bridge alone is answered at claude code's own name
@@ -5332,8 +5333,7 @@ def build_server(
                         took,
                         "" if own else "; the retry itself in no transcript yet",
                     )
-                # How late Claude Code wrote it (ledger F230, Q181), counted from this search, which may
-                # begin up to a second after the call arrived (the relay-handle lookup runs first).
+                # How late Claude Code wrote it (ledger F230, Q181).
                 elif took > confirm.FIND_SLOW:
                     log.info("found call %s in its transcript after %.1f s", look_for, took)
                 return next(d for d in running_now if str(d.get("sessionId")) == sid)
@@ -6319,9 +6319,7 @@ def build_server(
         budget = repos.budgets.seconds(transcripts.current_client.get())
         # Upstream says what box holds the session up; here only once answering by voice is on.
         behind = answers.queued_behind(target, prompt_book, projects_dir) if answering_on else {}
-        delivery = asyncio.ensure_future(
-            send_into(target, relayed(message, await relay_note(waits=False, resumed=bool(resumed))))
-        )
+        delivery = asyncio.ensure_future(send_into(target, relayed(message, relay_note(waits=False))))
         try:
             out = await asyncio.wait_for(asyncio.shield(delivery), budget)
         except TimeoutError:
@@ -6342,15 +6340,11 @@ def build_server(
             **behind,
         }
 
-    async def relay_note(waits: bool, resumed: bool = False) -> str:
+    def relay_note(waits: bool) -> str:
         """The note under a relayed message, by who sends it: the claude.ai relay, which has no inbox,
         or a Claude Code session on this PC, named or not yet, answered by direct message unless it
-        waits for the reply. With `resumed`, a session was resumed since the call came in, which takes
-        long enough for the caller's line to have landed."""
-        # Not found over a second's look a moment ago, it most likely isn't written yet (ADR-CV-109).
-        # RULE: a caller not found once is not looked for again for the note
-        look = resumed or not (relay_call.get() or {}).get("unplaced")
-        sender = await calling_session_name() if look else None
+        waits for the reply."""
+        sender = calling_session_name()
         # RULE: a message from a claude code session says to answer it by direct message
         if sender is not None:
             return session_note(sender[0], waits, sender[1])
@@ -6736,7 +6730,7 @@ def build_server(
         before = len(numbered_turns(target))
         typed = owner_typed(target)
         was_busy = target.get("status") in BUSY
-        out = await send_into(target, relayed(message, await relay_note(waits=True, resumed=bool(resumed))))
+        out = await send_into(target, relayed(message, relay_note(waits=True)))
         if not out.get("delivered"):
             raise await undelivered(out)
         if out.get("restarted"):

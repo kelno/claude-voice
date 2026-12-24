@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -717,17 +718,18 @@ async def test_a_session_just_sent_a_message_is_not_stopped_to_be_compacted(brid
 
 
 async def test_a_message_for_a_session_whose_compaction_has_begun_is_not_sent(bridge, monkeypatch):
-    # Its sender found the session listed, then looked for who sent it, for the note under the
-    # message (up to a second when the call isn't in a transcript yet), while the compaction stopped it.
-    looked_up = asyncio.Event()
-    real = transcripts.session_of_tool_use
+    # Its sender found the session listed, then read its conversation, which takes seconds for a long
+    # one the bridge hasn't read yet, while the compaction stopped it.
+    looked_up, stopping = asyncio.Event(), threading.Event()
+    loop, real = asyncio.get_running_loop(), transcripts.read_raw_transcript
 
-    def session_of_tool_use(tool_use, sessions, projects_dir):
-        if tool_use == "toolu_nobody":
-            looked_up.set()  # past finding the session: it looks for the sender now
-        return real(tool_use, sessions, projects_dir)
+    def slow_reading(sid, cwd, projects_dir):
+        if threading.current_thread() is not threading.main_thread() and not looked_up.is_set():
+            loop.call_soon_threadsafe(looked_up.set)  # past finding the session: it reads it now
+            stopping.wait(10)
+        return real(sid, cwd, projects_dir)
 
-    monkeypatch.setattr(transcripts, "session_of_tool_use", session_of_tool_use)
+    monkeypatch.setattr(transcripts, "read_raw_transcript", slow_reading)
     bridge["held"].clear()
     (bridge["live"] / "7.json").write_text(
         json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
@@ -738,6 +740,11 @@ async def test_a_message_for_a_session_whose_compaction_has_begun_is_not_sent(br
         )
         await asyncio.wait_for(looked_up.wait(), 10)
         await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
+        for _ in range(100):  # until the compaction has begun to stop it
+            if "stop" in steps(bridge):
+                break
+            await asyncio.sleep(0.05)
+        stopping.set()
         refused = await sending
         bridge["held"].set()
     assert "stop" in steps(bridge) and "told" not in steps(bridge)

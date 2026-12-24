@@ -1,0 +1,5 @@
+[[rule]]
+name = "a caller is looked for once and its call is not held up for it"
+file = "src/claude_voice/server.py"
+find = 'sid = transcripts\.session_of_tool_use\(tool_use, running_now, projects_dir\)'
+replace = 'sid = next((s for _ in range(10) if (s := transcripts.session_of_tool_use(tool_use, running_now, projects_dir))), None)'

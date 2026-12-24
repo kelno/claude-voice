@@ -1,5 +1,0 @@
-[[rule]]
-name = "a caller not found once is not looked for again for the note"
-file = "src/claude_voice/server.py"
-find = 'look = resumed or not \(relay_call\.get\(\) or \{\}\)\.get\("unplaced"\)'
-replace = 'look = True'
