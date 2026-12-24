@@ -1,0 +1,5 @@
+[[rule]]
+name = "a failed listing of background sessions is tried once more"
+file = "src/claude_voice/jobs.py"
+find = '^    except RuntimeError as exc:$'
+replace = '    except ZeroDivisionError as exc:'

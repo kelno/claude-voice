@@ -1,5 +1,5 @@
 [[rule]]
 name = "a resume is refused when claude code's listing failed"
 file = "src/claude_voice/server.py"
-find = '^            background = await background_sessions\(\)$'
-replace = '            background = set()'
+find = 'background = await listed_or_refused\(background_sessions, claude_session_id\)$'
+replace = 'background = set()'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wake is refused when claude code's listing failed"
+file = "src/claude_voice/server.py"
+find = 'listed = await listed_or_refused\(background_jobs, session_id\)$'
+replace = 'listed = await background_jobs()'

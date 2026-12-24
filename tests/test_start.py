@@ -256,6 +256,23 @@ async def test_a_resume_is_refused_when_claude_code_s_listing_failed(tmp_path, w
     assert "exited 1: daemon unavailable" in out.content[0].text and "wasn't resumed" in out.content[0].text
 
 
+async def test_a_wake_is_refused_when_claude_code_s_listing_failed(tmp_path, world):
+    # The wake lists the background sessions itself, to see whether one still runs unlisted. That
+    # listing failing after the resume's own had worked, the answer gave no reason at all.
+    async def known():
+        return {OLD}
+
+    async def broken():
+        raise RuntimeError("claude agents --json --all exited 1: daemon unavailable")
+
+    starter = Starter(world[1])
+    srv = resuming(tmp_path, world, starter, background_sessions=known, background_jobs=broken)
+    async with Client(srv) as c:
+        out = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert out.is_error and starter.calls == [] and starter.woken == []
+    assert "exited 1: daemon unavailable" in out.content[0].text and "wasn't resumed" in out.content[0].text
+
+
 async def test_a_conversation_still_running_is_not_started_again(tmp_path, world):
     # Seen 2026-11-13: an archived session still ran in the background; waking it made Claude Code
     # start a copy under the same name, and messages to that name then reached neither.

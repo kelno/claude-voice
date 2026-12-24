@@ -464,3 +464,13 @@ def test_a_session_that_comes_back_under_a_new_id_is_said_ended_then_started(tmp
         old.unlink()
     running(tmp_path / "live", work, "Shaman*", "sid-b")
     assert [(e["session"], e["kind"]) for e in watcher.check()] == [("Shaman*", "ended"), ("Shaman*", "started")]
+
+
+async def test_a_failed_listing_of_background_sessions_is_tried_once_more(tmp_path, monkeypatch):
+    # At the bridge's start, one failure left every interrupted session down until someone acted.
+    monkeypatch.setattr(claude_jobs, "LISTING_RETRY_SECONDS", 0.01)
+    again = (
+        f"if [ -e {tmp_path}/asked ]; then echo '[]'; else touch {tmp_path}/asked; echo 'starting up' >&2; exit 1; fi\n"
+    )
+    claude_that(tmp_path, monkeypatch, again)
+    assert await the_real_listing() == []

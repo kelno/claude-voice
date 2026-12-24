@@ -500,6 +500,10 @@ def stopped(log: Path = DAEMON_LOG) -> dict[str, Closed]:
     return found
 
 
+class Outlasted(RuntimeError):
+    """A Claude Code command took longer than it was given."""
+
+
 async def _printed(what: str, args: list[str], seconds: float, *, errors_apart: bool = False, **how: Any) -> str:
     """What a short Claude Code command printed. Raises RuntimeError saying why when it fails or
     outlasts `seconds`: `what` names the command in that text. With `errors_apart`, what it wrote
@@ -520,11 +524,15 @@ async def _printed(what: str, args: list[str], seconds: float, *, errors_apart: 
         # RULE: a claude code command that outlasts its time is ended and said
         proc.kill()
         await proc.wait()
-        raise RuntimeError(f"{what} took longer than {seconds:g} seconds, so the bridge ended it") from None
+        raise Outlasted(f"{what} took longer than {seconds:g} seconds, so the bridge ended it") from None
     if proc.returncode:
         said = (err if errors_apart else out).decode(errors="replace").strip()[-300:]
         raise RuntimeError(f"{what} exited {proc.returncode}" + (f": {said}" if said else ""))
     return out.decode(errors="replace")
+
+
+#: How long the bridge waits before it asks Claude Code for its background sessions a second time.
+LISTING_RETRY_SECONDS = 3.0
 
 
 async def background_jobs() -> list[dict[str, Any]]:
@@ -532,7 +540,21 @@ async def background_jobs() -> list[dict[str, Any]]:
     sessionId, cwd, name, and state (running, done, stopped, failed, ...). Raises RuntimeError when
     the listing fails or isn't a list: read as no background session, a former one was resumed with
     flags, which makes Claude Code start a copy, and the bridge's start woke and reported nothing
-    (ledger F542)."""
+    (ledger F542). A failure is tried once more first, since at the bridge's start one failure leaves
+    every interrupted session down; a listing that outlasted its minute is not, since whoever asked
+    has waited long enough."""
+    try:
+        return await _background_jobs()
+    except Outlasted:
+        raise
+    except RuntimeError as exc:
+        log.warning("%s, so the bridge asks once more in %g s", exc, LISTING_RETRY_SECONDS)
+    await asyncio.sleep(LISTING_RETRY_SECONDS)
+    # RULE: a failed listing of background sessions is tried once more
+    return await _background_jobs()
+
+
+async def _background_jobs() -> list[dict[str, Any]]:
     what = "claude agents --json --all"
     raw = await _printed(what, ["agents", "--json", "--all"], 60, errors_apart=True)
     try:

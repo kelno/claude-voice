@@ -3785,7 +3785,9 @@ def build_server(
         # Unlisted while Claude Code's process for it still runs, it is coming up or waits at a
         # prompt before it starts, however long ago it was spawned: a wake would leave one more
         # process waiting (2026-11-29; the review of 2026-12-05).
-        job = next((j for j in await background_jobs() if j.get("sessionId") == session_id), None)
+        # RULE: a wake is refused when claude code's listing failed
+        listed = await listed_or_refused(background_jobs, session_id)
+        job = next((j for j in listed if j.get("sessionId") == session_id), None)
         pid = int(job.get("pid") or 0) if job else 0
         started = float(job.get("startedAt") or 0) / 1000 if job else 0.0
         # RULE: a session whose process still runs unlisted is not woken again
@@ -4852,19 +4854,24 @@ def build_server(
             raise
         mark_left_stopped(sid, "")  # back
 
+    async def listed_or_refused[T](listing: Callable[[], Awaitable[T]], session_id: str) -> T:
+        """What Claude Code's list of background sessions gives, or a refusal of the resume that
+        says why the list couldn't be read."""
+        try:
+            return await listing()
+        except Exception as exc:
+            raise ToolError(
+                f"{session_id} wasn't resumed: the bridge couldn't read Claude Code's list of background"
+                f" sessions, which says how to resume it ({wake_at_start.reason(exc)}). Try again."
+            ) from None
+
     async def resume_in(path: Path, label: str | None, claude_session_id: str) -> dict[str, Any]:
         """Continue a conversation that isn't running, in place where Claude Code can; one begun in
         the desktop app, as a copy (app_sync.py)."""
-        try:
-            background = await background_sessions()
-        except Exception as exc:
-            # Taken for one that never ran in the background, a former background session would be
-            # started with flags, and Claude Code then starts a copy of it.
-            # RULE: a resume is refused when claude code's listing failed
-            raise ToolError(
-                f"{claude_session_id} wasn't resumed: the bridge couldn't read Claude Code's list of background"
-                f" sessions, which says how to resume it ({wake_at_start.reason(exc)}). Try again."
-            ) from None
+        # Taken for one that never ran in the background, a former background session would be
+        # started with flags, and Claude Code then starts a copy of it.
+        # RULE: a resume is refused when claude code's listing failed
+        background = await listed_or_refused(background_sessions, claude_session_id)
         was_background = claude_session_id in background
         born_in = None if was_background else history.ran_in(claude_session_id, str(path), projects_dir)
         how, target = app_sync.how_to_resume(claude_session_id, was_background, born_in, desktop_copies())
