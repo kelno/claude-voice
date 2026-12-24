@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wait by name and the news agree on a turn that ended silent"
+file = "src/claude_voice/server.py"
+find = 'if idle and mark is not None and following\.stance\(mark\) == "followed":'
+replace = 'if False:'

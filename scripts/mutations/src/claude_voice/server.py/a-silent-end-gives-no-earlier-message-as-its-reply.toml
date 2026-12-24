@@ -1,0 +1,5 @@
+[[rule]]
+name = "a silent end gives no earlier message as its reply"
+file = "src/claude_voice/server.py"
+find = 'if now is not None and status == "idle" and mark is not None and following\.stance\(mark\) == "followed":'
+replace = 'if False:'

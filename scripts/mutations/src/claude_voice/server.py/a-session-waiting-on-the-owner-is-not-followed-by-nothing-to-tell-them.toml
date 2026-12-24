@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session waiting on the owner is not followed by nothing to tell them"
+file = "src/claude_voice/server.py"
+find = '\(NEXT_DONE_PAUSED if paused else NEXT_DONE\)'
+replace = 'sentences.append(NEXT_DONE.format(left=left))'

@@ -7,7 +7,8 @@ Each relay keeps one mark per session it has read or follows (by handle: handles
   message, its question, or a hand-off), with `probe`, the first words of its own message, and
   `replied`, whether that turn was seen to end; also `since` (when following started), `told`
   (whether a pause on a permission prompt was said), `state` and `last` (how it stood at the last
-  call, and its latest message) and `silent_since` (when it was first seen at rest with no reply);
+  call, and its latest message) and `silent_since` (whether its message had landed, and when it was
+  first seen at rest so, with no reply);
 - `then` and `then_probe`: a message sent while an earlier reply was still unread, followed once that
   reply is read;
 - `quiet`: once a followed reply is read, when the quiet follow started or last saw something new;
@@ -79,13 +80,16 @@ def own_message(turns: list[dict[str, Any]], mark: dict[str, Any]) -> int | None
     return next((i for i in relayed if i > mark["sent"] and probe in turns[i]["text"]), None)
 
 
-def follow_state(turns: list[dict[str, Any]], mark: dict[str, Any], state: str, now: float) -> tuple[Where, str | None]:
+def follow_state(
+    turns: list[dict[str, Any]], mark: dict[str, Any], state: str, now: float, rests_since: float | None = 0.0
+) -> tuple[Where, str | None]:
     """Where a followed, running session stands, from its turns and its state: "unread" (its turn
     ended, not read yet), "read" (read: following it is over), "waiting" (paused mid-turn on a
     permission prompt, or on a question it asked its user before writing anything), "silent" (its turn
     ended with nothing written, as when it was interrupted) or "working"; and its latest message
     since the relay's, if any. Notes in the mark once the reply is seen to have ended, and since
-    when the session has rested without one (`now`, in seconds)."""
+    when the session has rested without one (`now`, in seconds). `rests_since` is when it last changed
+    by its own records, which the relay's looks may have missed; None when it is about to go on."""
     # A message to a busy session reaches it at its next tool call, as no turn of its own, or, when
     # the turn ends first, starts the next one: what comes before it then is the end of that turn,
     # not a reply to it.
@@ -104,10 +108,15 @@ def follow_state(turns: list[dict[str, Any]], mark: dict[str, Any], state: str, 
     # RULE: a session that asks its user before it wrote anything is paused on the owner
     if state in (PERMISSION_PROMPT, ASKING):
         return "waiting", last
-    if state != "idle":
+    # RULE: a session the bridge is about to have go on is not said to have ended silent
+    if state != "idle" or rests_since is None:
         mark.pop("silent_since", None)
         return "working", last
-    rested = now - mark.setdefault("silent_since", now)
+    # Counted afresh once the message lands, since that starts a turn Claude Code may list a moment later.
+    if (mark.get("silent_since") or [None])[0] != (landed is not None):
+        mark["silent_since"] = [landed is not None, now]
+    # RULE: a turn worked between two looks is not taken for a rest
+    rested = now - max(mark["silent_since"][1], rests_since)
     # RULE: a turn that ended with nothing written is no longer waited for
     if rested >= (SILENT_UNLANDED_SECONDS if landed is None else SILENT_SECONDS):
         return "silent", last

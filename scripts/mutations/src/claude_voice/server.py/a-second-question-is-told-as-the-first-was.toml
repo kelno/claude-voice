@@ -1,0 +1,5 @@
+[[rule]]
+name = "a second question is told as the first was"
+file = "src/claude_voice/server.py"
+find = 'mark\.get\("told"\) == pause_id\(d\)'
+replace = 'return bool(mark.get("told"))'

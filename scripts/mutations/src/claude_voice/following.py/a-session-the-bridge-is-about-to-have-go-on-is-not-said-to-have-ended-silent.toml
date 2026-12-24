@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session the bridge is about to have go on is not said to have ended silent"
+file = "src/claude_voice/following.py"
+find = 'if state != "idle" or rests_since is None:'
+replace = 'if state != "idle":'

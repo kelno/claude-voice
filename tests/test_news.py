@@ -56,6 +56,7 @@ class Desk:
 
     def set(self, status, waiting_for=None):
         entry = {"pid": self.pid, "sessionId": self.sid, "cwd": self.cwd, "name": self.name, "status": status}
+        entry["statusUpdatedAt"] = time.time() * 1000
         if waiting_for:
             entry["waitingFor"] = waiting_for
         live_session(self.live, entry)
@@ -690,10 +691,119 @@ async def test_a_turn_that_ended_with_nothing_written_is_no_longer_waited_for(tm
             woken = await call(c, "wait_for_session")
     assert out["status"] == "idle" and out["session"] == "billing-ab" and out["reply"] == ""
     assert out["news"] == "[Juniper] billing-ab (idle): its turn ended without a reply"
-    assert out["next_step"].startswith("billing-ab ended its turn without writing a reply")
+    assert out["next_step"].startswith("billing-ab's turn ended and it wrote nothing after your message")
     assert "every reply" not in out["next_step"]
     assert "news" not in later and "next_step" not in later
     assert woken["reply"] == "Export done."
+
+
+def silent(mark, now, turns=(), **more):
+    return following.follow_state(list(turns), mark, "idle", now, **more)[0]
+
+
+def test_a_turn_worked_between_two_looks_is_not_taken_for_a_rest():
+    """Seen at rest as its message was sent, a session that worked with nobody looking, and was listed idle
+    a moment before its words were on disk, was said to have ended its turn without a reply."""
+    mark = {"sent": -1, "seen": -1, "replied": False, "probe": "Run it."}
+    landed = [{"role": "user", "text": "Run it.", "origin": "peer"}]
+    assert silent(mark, 100, landed) == "working"
+    assert silent(mark, 110, landed, rests_since=109.0) == "working"  # listed idle a second ago
+    assert silent(mark, 113, landed, rests_since=109.0) == "silent"
+
+
+def test_a_message_that_lands_late_starts_the_count_again():
+    mark = {"sent": -1, "seen": -1, "replied": False, "probe": "Run it."}
+    landed = [{"role": "user", "text": "Run it.", "origin": "peer"}]
+    assert silent(mark, 100) == "working" and silent(mark, 110) == "working"
+    assert silent(mark, 111, landed) == "working"  # Claude Code lists the turn it starts a moment later
+    assert silent(mark, 115, landed) == "silent"
+
+
+async def test_a_second_question_is_told_as_the_first_was(served, tmp_path):
+    """Answered and asked something else with no call from the relay in between, the session was said to
+    leave nothing to wait for and nothing to tell."""
+    url, desk = served
+    path = tmp_path / "projects" / project_key_for_directory(desk.cwd) / f"{desk.sid}.jsonl"
+    path.parent.mkdir(parents=True)
+
+    def asks(question, number):
+        block = {"type": "tool_use", "id": number, "name": "AskUserQuestion", "input": {"questions": [question]}}
+        with path.open("a", encoding="utf-8", newline="") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"content": [block]}}) + "\n")
+        desk.set("waiting", waiting_for="input needed")
+
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Close the month.")
+        asks({"question": "Which month?"}, "t1")
+        first = await call(c, "wait_for_session")
+        await asyncio.sleep(0.01)
+        asks({"question": "Which year?"}, "t2")
+        second = await call(c, "wait_for_session")
+    assert "only the owner can answer: Which month? Tell the owner once" in first["next_step"]
+    assert "only the owner can answer: Which year? Tell the owner once" in second["next_step"]
+
+
+async def test_a_session_waiting_on_the_owner_is_not_followed_by_nothing_to_tell_them(served):
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Delete the old exports.")
+        desk.set("waiting", waiting_for="permission prompt")
+        out = await call(c, "wait_for_session")
+    assert out["next_step"].endswith("Nothing else is left to follow; billing-ab waits on the owner's answer.")
+    assert "every reply is read" not in out["next_step"] and "no need to tell" not in out["next_step"]
+
+
+async def test_a_wait_by_name_and_the_news_agree_on_a_turn_that_ended_silent(tmp_path, world, monkeypatch):
+    """The wait gave idle while the next step said to wait again, three times over."""
+    monkeypatch.setattr(following, "SILENT_SECONDS", 1.5)
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), budget=5) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            sent = await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+            desk.set("busy")
+            await call(c, "list_active_sessions")
+            desk.set("idle")
+            out = await call(c, "wait_for_session", session="billing-ab", after=sent["next_after"])
+    assert out["status"] == "idle" and out["next_step"].startswith("billing-ab's turn ended and it wrote nothing")
+
+
+async def test_a_silent_end_gives_no_earlier_message_as_its_reply(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(following, "SILENT_SECONDS", 0.05)
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), budget=1) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            sent = await call(c, "message_active_session", session="billing-ab", message="The first thing.")
+            desk.transcript.append(turn("assistant", "Looking."))
+            await call(c, "read_session_output", session="billing-ab", after=sent["next_after"])
+            desk.transcript.append(turn("assistant", "The first thing is done."))
+            await call(c, "message_active_session", session="billing-ab", message="Now delete the backups?")
+            await asyncio.sleep(0.1)
+            out = await call(c, "wait_for_session")
+    assert out["reply"] == "" and out["reply_final"] is False
+    assert [t["text"] for t in out["turns"]] == ["The first thing is done."]
+
+
+async def test_a_session_handed_over_that_ends_silent_is_read_before_the_owner_is_told(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(following, "SILENT_UNLANDED_SECONDS", 0.05)
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), budget=1) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            desk.transcript.append(turn("user", "Do the export", "human"))
+            desk.transcript.append(turn("assistant", "All is exported, tidying up."))
+            desk.set("busy")
+            await call(c, "follow_session", session="billing-ab")
+            desk.set("idle")
+            out = await call(c, "wait_for_session")
+    assert "wrote nothing since you began following it" in out["next_step"]
+    assert "your message" not in out["next_step"]
 
 
 async def test_a_session_at_rest_a_moment_before_its_reply_is_still_waited_for(served):

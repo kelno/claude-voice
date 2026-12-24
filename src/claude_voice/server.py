@@ -479,7 +479,7 @@ def call_handle() -> str | None:
 # so the result says the situation and what follows from it, at the moment of choice. Each
 # names the situation, so the line varies with it rather than repeating one order.
 NEXT_WAITING = (
-    "{name} is paused on {what} only the owner can answer{prompt}. Tell the owner once "
+    "{name} is paused on {what} only the owner can answer{prompt} Tell the owner once "
     "what it asks, and don't wait on that session until they have answered, because once it works again, a "
     "result says so."
 )
@@ -505,12 +505,18 @@ NEXT_BACKGROUND = (
     "so call wait_for_session again now, or once you have answered the owner if they just spoke. When the app "
     "then asks you to say it's taking a while, don't, because the owner knows, and stay silent until the reply."
 )
+NEXT_DONE_PAUSED = "Nothing else is left to follow{left}."
 # An interrupted turn, or one its session was stopped in, writes no reply: the relay waited for ever.
 NEXT_SILENT = (
-    "{name} ended its turn without writing a reply, most often because someone interrupted it, so none is coming "
-    "by itself. Tell the owner once, and send your message again only if they still want an answer."
+    "{name}'s turn ended and it wrote nothing after your message, as happens when it is interrupted, so no reply is "
+    "coming by itself. Tell the owner once, and send your message again only if they still want an answer."
 )
-NEXT_DONE = "Nothing is left to follow, because every reply is read{left}. There's no need to tell the owner."
+# The same for a session handed over with follow_session, which the relay sent nothing.
+NEXT_SILENT_HANDED = (
+    "{name}'s turn ended and it wrote nothing since you began following it. Read its last messages with "
+    "read_session_output, then tell the owner it has stopped and what it last said."
+)
+NEXT_DONE = "Nothing is left to follow, because every reply is read. There's no need to tell the owner."
 # A follow ends once the reply to the relay is read, but the session may already be on a later turn
 # (one the owner typed, say): saying nothing is left made the relay stop reading (ledger F123).
 NEXT_READ = "You have read every reply to you{left}."
@@ -2786,6 +2792,16 @@ def build_server(
             return NEXT_PARTIAL.format(after=structured.get("next_after"))
         return None
 
+    def pause_id(d: dict[str, Any] | None) -> Any:
+        """Which pause on the owner a session is in: when it began, by Claude Code's listing."""
+        return (d or {}).get("statusUpdatedAt") or True
+
+    def pause_told(mark: dict[str, Any], d: dict[str, Any] | None) -> bool:
+        """Whether the relay was told of the very pause a session is in. It may have been answered and
+        asked something else with no call from the relay in between."""
+        # RULE: a second question is told as the first was
+        return bool(mark.get("told") == pause_id(d))
+
     def lasted(since: float | None) -> str:
         """How long a session has been on the relay's message, as said in a sentence."""
         if not since:
@@ -2807,22 +2823,25 @@ def build_server(
             if following.stance(mark) != "followed":
                 if mark.get("state") == "silent":
                     silent, mark["state"] = True, None
-                    # A session that asked may have its answer already, as a direct message.
-                    unless = "Unless it answered you by direct message, " if from_claude_code() else ""
-                    sentences.append(unless + NEXT_SILENT.format(name=mark.get("name")))
+                    said = NEXT_SILENT if mark.get("probe") else NEXT_SILENT_HANDED
+                    sentences.append(said.format(name=mark.get("name")))
+                    if from_claude_code():
+                        sentences.append("Its answer may have reached you as a direct message instead.")
                 continue
             name, state = mark.get("name"), mark.get("state")
             if state == "waiting":
                 paused.append(str(name))
-                if not mark.get("told"):
+                if not pause_told(mark, live.get(sid)):
                     # RULE: a session paused on the owner is told once, not waited on
-                    mark["told"] = True
+                    mark["told"] = pause_id(live.get(sid))
                     asks = (await waiting(live[sid]) if sid in live else None) or {}
                     question = asks.get("question")
                     prompt = question["text"] if question else asks.get("prompt")
                     at_prompt = sid in live and session_state(live[sid]) == following.PERMISSION_PROMPT
                     what = "a permission prompt" if at_prompt else "a question"
-                    sentences.append(NEXT_WAITING.format(name=name, what=what, prompt=f": {prompt}" if prompt else ""))
+                    told = f": {prompt}" if prompt else ""
+                    told += "" if told.endswith(("?", ".", "!")) else "."
+                    sentences.append(NEXT_WAITING.format(name=name, what=what, prompt=told))
             elif state == "unread":
                 unread = True
                 sentences.append(NEXT_UNREAD.format(name=name))
@@ -2848,7 +2867,8 @@ def build_server(
                 sentences.append(" ".join([*read, *(NEXT_LATER_TURN.format(name=n) for n in later)]))
             # RULE: unread messages a question leaves out are in its next step
             elif not unshown:
-                sentences.append(NEXT_DONE.format(left=left))
+                # RULE: a session waiting on the owner is not followed by nothing to tell them
+                sentences.append((NEXT_DONE_PAUSED if paused else NEXT_DONE).format(left=left))
         if unread:
             # RULE: unread replies end the next step with one subject per turn once
             sentences.append(NEXT_ONE_SUBJECT)
@@ -3119,7 +3139,17 @@ def build_server(
     def follow_state(sid: str, mark: dict[str, Any], d: dict[str, Any]) -> tuple[str, str | None]:
         """Where a followed, running session stands, and its latest message: following.follow_state."""
         turns = all_turns(sid, str(d.get("cwd") or mark.get("cwd")))
-        return following.follow_state(turns, mark, session_state(d), manager.clock())
+        return following.follow_state(turns, mark, session_state(d), manager.clock(), rests_since(sid, d))
+
+    def rests_since(sid: str, d: dict[str, Any]) -> float | None:
+        """When a session last changed: Claude Code's listing of it, or its transcript. None while the
+        bridge is about to have it go on: a compaction holds until it has told it to carry on."""
+        if sid in compacting or sid in restarting:
+            return None
+        written = 0.0
+        with contextlib.suppress(OSError):
+            written = transcript_path(projects_dir, str(d.get("cwd")), sid).stat().st_mtime
+        return max(float(d.get("statusUpdatedAt") or 0) / 1000, written)
 
     def session_state(d: dict[str, Any] | None) -> str:
         state = following.session_state(d, background_running)
@@ -6414,7 +6444,7 @@ def build_server(
                     continue
                 where = "ended" if d is None else follow_state(sid, mark, d)[0]
                 # RULE: a wait on all followed sessions returns at the first with news
-                if where in ("ended", "unread") or (where == "waiting" and not mark.get("told")):
+                if where in ("ended", "unread") or (where == "waiting" and not pause_told(mark, d)):
                     ready.append(sid)
                 elif where == "silent":
                     silent.append(sid)
@@ -6426,8 +6456,10 @@ def build_server(
                 if sid not in live:
                     return {"status": "session_ended", "session": mark.get("name") or sid, "session_ended": True}
                 return await wait_on(sid, 0, read_from(sid, mark, live[sid]), max_chars)
-            if silent:
-                return await wait_on(silent[0], 0, None, max_chars)  # there is no reply to wait for
+            if silent:  # there is no reply to wait for
+                return await wait_on(
+                    silent[0], 0, read_from(silent[0], followed_now[silent[0]], live[silent[0]]), max_chars
+                )
             for sid, mark in mine().items():
                 quiet = following.stance(mark) == "quiet" and sid in live
                 # RULE: a new turn in a quiet follow wakes a wait
@@ -6498,6 +6530,11 @@ def build_server(
             quiet_since = (quiet_since if quiet_since is not None else clock()) if quiet else None
             # RULE: a turn that seems to end with nothing new is believed only after a short while
             ended_silent = quiet_since is not None and clock() - quiet_since >= silent_grace
+            # Judged as the news line judges it, or the result said it had ended and its next step to wait on.
+            # RULE: a wait by name and the news agree on a turn that ended silent
+            if idle and mark is not None and following.stance(mark) == "followed":
+                where = follow_state(str(now.get("sessionId")), mark, now)[0]
+                ended_silent = where == "silent" or (ended_silent and where != "working")
             taken = not idle or bool(past(now, "user"))
             done = blocked is not None or (idle and (after is None or bool(past(now, "assistant")) or ended_silent))
             if done or asyncio.get_running_loop().time() >= deadline:
@@ -6517,11 +6554,20 @@ def build_server(
         # A session that ended keeps its transcript, so what it wrote before it went is still read.
         written = [t for t in numbered_turns(target) if t["role"] == "assistant" and t["index"] > shown]
         reply = final_reply(written, status, max_chars)
+        # What it wrote before the message is still shown in turns, but isn't the reply to it.
+        # RULE: a silent end gives no earlier message as its reply
+        if now is not None and status == "idle" and mark is not None and following.stance(mark) == "followed":
+            if follow_state(sid, mark, target)[0] == "silent":
+                reply = {"reply": "", "reply_final": False}
         final = reply["reply_final"]
         new = [dict(t) for t in written[:30]]
         reply_of(new, max_chars, False)  # cuts each message in turns to max_chars
         left = len(written) - len(new)
-        latest = {"index": written[-1]["index"], "role": "assistant", "text": reply["reply"]} if left else None
+        latest = (
+            {"index": written[-1]["index"], "role": "assistant", "text": reply["reply"]}
+            if left and reply["reply"]
+            else None
+        )
         return {
             "status": status,
             "session": target["name"],

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a turn worked between two looks is not taken for a rest"
+file = "src/claude_voice/following.py"
+find = 'max\(mark\["silent_since"\]\[1\], rests_since\)'
+replace = 'rested = now - mark["silent_since"][1]'
