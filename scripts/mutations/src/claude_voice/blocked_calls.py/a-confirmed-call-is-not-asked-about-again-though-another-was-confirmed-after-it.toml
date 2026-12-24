@@ -1,0 +1,5 @@
+[[rule]]
+name = "a confirmed call is not asked about again though another was confirmed after it"
+file = "src/claude_voice/blocked_calls.py"
+find = 'self\.confirmations\.can_pass\(req, confirm\.PASS_SECONDS\)'
+replace = 'passable = req and state == "confirmed" and req == self.confirmations.passable(session, confirm.PASS_SECONDS)'

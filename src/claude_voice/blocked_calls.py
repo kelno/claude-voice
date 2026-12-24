@@ -351,7 +351,9 @@ class Calls:
             raise ValueError(UNKNOWN_REF.format(ref=ref, minutes=OFFER_SECONDS // 60))
         req = self.confirmations.for_call(session, offer.key)
         state = self.confirmations.state(req) if req else ""
-        passable = state == "confirmed" and req == self.confirmations.passable(session, confirm.PASS_SECONDS)
+        # Judged by itself: another call confirmed after it takes nothing from it.
+        # RULE: a confirmed call is not asked about again though another was confirmed after it
+        passable = req and state == "confirmed" and self.confirmations.can_pass(req, confirm.PASS_SECONDS)
         # A second request for the same call costs the owner a confirmation that lets nothing more through.
         # RULE: a call one request already covers is not asked about again
         if req and (state == "pending" or passable):

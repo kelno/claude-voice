@@ -303,11 +303,16 @@ class Confirmations:
         ).fetchall()
         for (code,) in codes:
             req = self.by_code(code)
-            kept = req["payload"] if req else {}
-            if req and kept.get("key") and kept.get("passed_at") is None:
-                if self.clock() <= req["confirmed_at"] + seconds:
-                    return req
+            if req and self.can_pass(req, seconds):
+                return req
         return None
+
+    def can_pass(self, req: dict[str, Any], seconds: float) -> bool:
+        """Whether the call a request asks about can still pass on the owner's confirmation."""
+        kept, at = req["payload"], req["confirmed_at"]
+        return bool(
+            at is not None and kept.get("key") and kept.get("passed_at") is None and self.clock() <= at + seconds
+        )
 
     def ask_folder(self, summary: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Opening a folder: done by the bridge itself once the owner confirms."""

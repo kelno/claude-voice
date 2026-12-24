@@ -231,6 +231,20 @@ async def test_a_call_one_request_already_covers_is_not_asked_about_again(tmp_pa
     assert calls.claim("sid-7", ref_in(await calls.decide(prompt())))["call"] == "ls"
 
 
+async def test_a_confirmed_call_is_not_asked_about_again_though_another_was_confirmed_after_it(tmp_path):
+    """Only the newest confirmed call was looked at, so the owner was asked a second time about one they
+    had confirmed a moment before, and that new request then stood in its confirmation's way."""
+    now = [100.0]
+    calls, requests = calls_with(tmp_path, lambda: [ROW], clock=lambda: now[0])
+    first, second = [ref_in(await calls.decide(prompt(command))) for command in ("ls", "pwd")]
+    for ref in (first, second):
+        now[0] += 1
+        requests.decide(requests.ask("sid-7", "desk", "Run it", calls.claim("sid-7", ref))["link"], confirmed=True)
+    with pytest.raises(ValueError, match="The owner confirmed request"):
+        calls.claim("sid-7", first)
+    assert await calls.decide(prompt("ls")) == {"decision": "allow"}
+
+
 async def test_a_call_claude_code_takes_from_no_hook_is_left_to_its_own_box(tmp_path):
     # Claude Code ignores a hook's allow for deleting a claude.ai artifact (seen 2026-12-20), so asking
     # the owner by link would settle nothing: its own box shows in the session, and they answer there.
