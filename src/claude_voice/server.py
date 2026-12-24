@@ -467,8 +467,9 @@ UNKNOWN_HANDLE = 'Handle "{given}" isn\'t one in use (a typo, or dropped after t
 # The calling relay, during a call: its handle (given, handed out by this call, or a Claude Code
 # session's id; None without, as for a Claude Code call not in its transcript yet, which is noted as
 # `unplaced`), whether a handle is wanted (calls news reaches, those with an MCP session), a handle
-# given that isn't in use, and one this call handed out. One dict per call, changed in place, so a
-# tool run on a worker thread changes what the middleware reads.
+# given that isn't in use, one this call handed out, what it follows without one (`marks`), and when a
+# call placed late was made (`at`). One dict per call, changed in place, so a tool run on a worker
+# thread changes what the middleware reads.
 relay_call: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("relay_call", default=None)
 
 
@@ -1464,6 +1465,11 @@ class NotAsked(ToolError):
     """A resume refused before Claude Code was asked for any wake, so trying again starts no copy."""
 
 
+# Said to a Claude Code session whose wait names no session while the bridge can't tell who calls.
+WAIT_UNPLACED = (
+    "The bridge can't tell yet which session made this call, so it doesn't know which sessions you follow. Call"
+    " wait_for_session again with `session` set to the one you're waiting on."
+)
 RESTARTING = "restarting"  # a session's status while the bridge restarts it in place
 STOP_LATER = (
     "The bridge is {doing} it and starts it again itself, usually within two minutes, so it isn't stopped. Call this "
@@ -2496,8 +2502,6 @@ def build_server(
     # Each relay's marks, by its handle, then by Claude session id: what a mark holds is in
     # following.py, how handles are kept in handles.py.
     relays = handles.Handles(manager.store, manager.clock)
-    # What a call without a handle marks: thrown away once the call is done.
-    nameless: dict[str, dict[str, Any]] = {}
     # A Claude Code session's handle, by the MCP connection it calls over (one per session): its
     # session id. Its name is only a label, which the owner or an agent may change at any time, by the
     # bridge or by hand; what it follows belongs to the session, so it is kept under the id, which
@@ -2519,9 +2523,14 @@ def build_server(
         return handle if handle is not None and handle in relays.all else None
 
     def mine() -> dict[str, dict[str, Any]]:
-        """The calling relay's marks, by session id: those of its handle."""
+        """The calling relay's marks, by session id: those of its handle, or for a call without one,
+        marks of its own, which go with it."""
         handle = call_handle()
-        return nameless if handle is None else relays.marks(handle)
+        if handle is not None:
+            return relays.marks(handle)
+        state = relay_call.get()
+        # RULE: what a call without a handle follows is seen by no other call
+        return {} if state is None else state.setdefault("marks", {})
 
     relays.drop_idle()  # those left idle while the bridge was down
 
@@ -2542,6 +2551,11 @@ def build_server(
         state = relay_call.get()
         # RULE: a call that follows without a handle gets a new one
         if state is None or state.get("handle") is not None or not state.get("wanted"):
+            return
+        # A Claude Code session's handle is its own id: one handed out here would follow in its place,
+        # untold, and be listed to the voice app as one it could take for its own.
+        # RULE: a claude code call not yet placed is handed no handle
+        if state.get("unplaced") is not None:
             return
         # Should two calls of one conversation both start before either has a handle, the one that
         # comes back second takes the first's rather than a handle of its own.
@@ -2604,15 +2618,26 @@ def build_server(
         state = relay_call.get()
         if state is not None:
             state["unplaced"] = (confirm.current_caller.get().tool_use_id, connection)
+            state["at"] = manager.clock()
 
     # Placing a call after it was answered: kept here so a task isn't dropped while it runs.
     placing: set[asyncio.Task[None]] = set()
+    # The last call being placed on each MCP connection, which the next one there waits for.
+    placed_last: dict[str, asyncio.Task[None]] = {}
 
-    def place_later(call: tuple[str, str | None], tool: str, args: dict[str, Any], structured: dict[str, Any]) -> None:
+    def place_later(
+        call: tuple[str, str | None],
+        tool: str,
+        args: dict[str, Any],
+        structured: dict[str, Any],
+        once_placed: Callable[[], None] | None = None,
+    ) -> None:
         """Once the transcript of the session that made this call (its id, and the connection it came
-        over) records it, mark for that session what the call would have marked (mark_after_call),
-        as if it had been placed in time."""
+        over) records it, mark for that session what the call would have marked (`once_placed`, which
+        the tool left, or mark_after_call), as if it had been placed in time."""
         tool_use, connection = call
+        at = (relay_call.get() or {}).get("at")
+        earlier = placed_last.get(connection or "")
 
         async def place() -> None:
             sid = None
@@ -2629,11 +2654,18 @@ def build_server(
                     round(PLACE_TRIES * PLACE_EVERY),
                 )
                 return
+            # A follow and its end mean the opposite in the other order.
+            # RULE: calls placed late are filed in the order they were made
+            if earlier:
+                await asyncio.wait({earlier})
             live = {str(d.get("sessionId")): d for d in live_sessions() if not is_courier(d)}
             relays.session(sid, str((live.get(sid) or {}).get("name") or relays.label(sid)))
-            token = relay_call.set({"handle": sid, "connection": connection})
+            token = relay_call.set({"handle": sid, "connection": connection, "at": at})
             try:
-                mark_after_call(tool, args, structured, live)
+                if once_placed is not None:
+                    once_placed()
+                else:
+                    mark_after_call(tool, args, structured, live)
             finally:
                 relay_call.reset(token)
             relays.save_if_changed()
@@ -2650,6 +2682,14 @@ def build_server(
         task = asyncio.create_task(logged())
         placing.add(task)
         task.add_done_callback(placing.discard)
+        if connection:
+            placed_last[connection] = task
+
+            def done(ended: asyncio.Task[None]) -> None:
+                if placed_last.get(connection) is ended:
+                    del placed_last[connection]
+
+            task.add_done_callback(done)
 
     def calling_session() -> dict[str, Any] | None:
         """The Claude Code session on this PC that made this call, as Claude Code lists it, found
@@ -2708,7 +2748,8 @@ def build_server(
             mark["quiet"] = manager.clock()  # something new was read: the quiet follow runs on
         mark["seen"] = max(mark["seen"], seen)
         if sent is not None:  # -1 too: a message to a session with no turns yet
-            mark.update(sent=sent, probe=probe, replied=False, since=manager.clock(), told=False)
+            since = (relay_call.get() or {}).get("at") or manager.clock()  # when a call placed late was made
+            mark.update(sent=sent, probe=probe, replied=False, since=since, told=False)
             mark.pop("then", None)
             mark.pop("silent_since", None)
 
@@ -2758,9 +2799,9 @@ def build_server(
         state = relay_call.get() or {}
         if state.get("unplaced"):
             # Its session isn't known yet, so nothing it follows is either: no news, no next step.
-            if tool in READ_MARKING_TOOLS or tool in STARTING_TOOLS:
+            if state.get("once_placed") or tool in READ_MARKING_TOOLS or tool in STARTING_TOOLS:
                 # RULE: a claude code call placed late follows under its own session
-                place_later(state["unplaced"], tool, args, structured)
+                place_later(state["unplaced"], tool, args, structured, state.get("once_placed"))
             return {}
         handle = call_handle()
         marks = mine()
@@ -2803,7 +2844,6 @@ def build_server(
             step = " ".join(filter(None, [state.get("told"), step]))
         elif handle is None and tool in HANDLED_TOOLS and state.get("wanted") and not from_claude_code():
             step = in_use_said(NO_HANDLE)
-        nameless.clear()
         relays.drop_idle(keep=handle)
         relays.save_if_changed()
         # RULE: the news line starts with the handle
@@ -4504,30 +4544,55 @@ def build_server(
         (read_session_output shows what it last said).
         Once you have read the turn, it stays quietly followed, which means it is named again only when another
         turn of it ends, until follow=false or a day with nothing new."""
-        marks = mine()
+        state = relay_call.get() or {}
         if not follow:
-            sid = followed(session, quiet=True)
+            if state.get("unplaced"):
+                # Whether the caller follows it is known once the call is placed; stopped then if so.
+                state["once_placed"] = lambda: stop_following(session)
+                return {"session": session, "status": "not_followed"}
+            sid = stop_following(session)
             if sid is None:
                 raise ToolError(f"{session!r} isn't followed, and the news line names the sessions you follow")
-            marks[sid].update(sent=None, replied=False)
-            marks[sid].pop("then", None)
-            # RULE: a quiet follow can be stopped
-            marks[sid].pop("quiet", None)
-            relays.save()
-            return {"session": marks[sid].get("name") or sid, "status": "not_followed"}
+            return {"session": mine()[sid].get("name") or sid, "status": "not_followed"}
         d = find_live(session)
         sid = str(d.get("sessionId"))
         at_rest = session_state(d) == "idle"
         # RULE: a session handed over at rest is already done, not followed
         if at_rest:
             return {"session": d.get("name"), "status": "already_done"}
+        last = len(all_turns(sid, str(d.get("cwd")))) - 1  # as of now, however late the call is placed
+        if state.get("unplaced"):
+            # RULE: a session handed over by a call not yet placed is followed once it is
+            state["once_placed"] = lambda: start_following(d, last)
+        else:
+            start_following(d, last)
+        return {"session": d.get("name"), "status": "following"}
+
+    def start_following(d: dict[str, Any], last: int) -> None:
+        """Follow session `d` for the calling relay, for the turn it finishes after its turn `last`."""
+        sid = str(d.get("sessionId"))
         if followed(sid) is None:
             ensure_handle()
-            marks = mine()
-            mark = marks.get(sid)
-            mark_read(d, seen=mark["seen"] if mark else None, sent=len(all_turns(sid, str(d.get("cwd")))) - 1)
+            mark = mine().get(sid)
+            mark_read(d, seen=mark["seen"] if mark else last, sent=last)
             relays.save()
-        return {"session": d.get("name"), "status": "following"}
+
+    def stop_following(session: str) -> str | None:
+        """End the calling relay's follow of `session`, a quiet one too: its id, or None if it had none."""
+        sid = followed(session, quiet=True)
+        if sid is None:
+            return None
+        mark = mine()[sid]
+        asked = (relay_call.get() or {}).get("at")
+        # RULE: an end of follow placed late leaves a newer follow
+        if asked and (mark.get("since") or 0) > asked:
+            return None
+        mark.update(sent=None, replied=False)
+        mark.pop("then", None)
+        # RULE: a quiet follow can be stopped
+        mark.pop("quiet", None)
+        relays.save()
+        return sid
 
     def under_root(cwd: str | None) -> str | None:
         """Folder name: relative to the root, the full path in a granted folder, or None
@@ -6518,6 +6583,12 @@ def build_server(
         reply_final means its turn ended with something new, and reply is whole up to 12,000 characters
         (reply_cut past that)."""
         if session is None:
+            state = relay_call.get() or {}
+            if state.get("unplaced"):
+                # RULE: a wait refused for its caller places that caller for the next
+                place_later(state["unplaced"], "wait_for_session", {}, {}, lambda: None)
+                # RULE: a wait on every followed session by a caller not yet placed asks for the session's name
+                raise ToolError(WAIT_UNPLACED)
             return await wait_on_followed(wait_seconds, max_chars)
         return await wait_on(session, wait_seconds, after, max_chars)
 

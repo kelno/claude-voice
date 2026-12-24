@@ -1732,6 +1732,157 @@ async def test_a_claude_code_call_placed_late_follows_under_its_own_session(tmp_
     assert "Claude Code" not in kept(tmp_path)
 
 
+class Unplaced:
+    """The planner, whose calls reach its transcript only when `lands` says so."""
+
+    def __init__(self, tmp_path, world):
+        root, live = world
+        self.tmp_path = tmp_path
+        self.desk = Desk(live, str(root / "billing"))
+        self.planner = Desk(live, str(root / "billing"), name="planner", sid="sid-cc", pid=os.getppid())
+        self.record = tmp_path / "projects" / project_key_for_directory(self.planner.cwd) / "sid-cc.jsonl"
+        self.record.parent.mkdir(parents=True)
+
+    @contextlib.asynccontextmanager
+    async def calling(self):
+        async with bridge(self.tmp_path, self.desk, Store(self.tmp_path / "bridge.db"), self.planner) as url:
+            http, client = conversation(url)
+            async with http, client as c:
+
+                async def called(n, tool, **args):
+                    return await c.call_tool(tool, args, meta={"claudecode/toolUseId": f"toolu_planner_{n}"})
+
+                yield called
+
+    def lands(self, n: int) -> None:
+        line = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"toolu_planner_{n}"}]}}
+        with self.record.open("a", encoding="utf-8", newline="") as f:
+            f.write(json.dumps(line) + "\n")
+
+    async def until(self, follows: bool) -> None:
+        """Wait until the planner follows billing-ab, or no longer does."""
+        for _ in range(50):
+            mark = kept(self.tmp_path).get("sid-cc", {}).get("sessions", {}).get("sid-1", {})
+            if (mark.get("sent") is not None) == follows:
+                return
+            await asyncio.sleep(0.1)
+        raise AssertionError(kept(self.tmp_path))
+
+    async def placed(self, n: int, caplog) -> None:
+        """Wait until the bridge says it placed the planner's call `n`."""
+        for _ in range(50):
+            if any(f"toolu_planner_{n} of" in m and "placed in session" in m for m in caplog.messages):
+                return
+            await asyncio.sleep(0.1)
+        raise AssertionError(caplog.messages)
+
+
+async def test_a_session_handed_over_by_a_call_not_yet_placed_is_followed_once_it_is(tmp_path, world):
+    # It was answered "following", and the planner never followed it.
+    unplaced = Unplaced(tmp_path, world)
+    unplaced.desk.transcript.append(turn("user", "Run the export.", "human"))
+    unplaced.desk.set("busy")
+    async with unplaced.calling() as called:
+        handed = await called(1, "follow_session", session="billing-ab")
+        # The turn ends before the call is placed: it is still the one the planner is told of.
+        unplaced.desk.transcript.append(turn("assistant", "Exported."))
+        unplaced.desk.set("idle")
+        unplaced.lands(1)
+        await unplaced.until(follows=True)
+        dropped = await called(2, "follow_session", session="billing-ab", follow=False)
+        unplaced.lands(2)
+        await unplaced.until(follows=False)
+    assert handed.structured_content["status"] == "following"
+    assert dropped.structured_content["status"] == "not_followed"
+
+
+async def test_a_claude_code_call_not_yet_placed_is_handed_no_handle(tmp_path, world):
+    # The planner was never told of it, and the voice app was shown it among the handles in use.
+    unplaced = Unplaced(tmp_path, world)
+    unplaced.desk.set("busy")
+    async with unplaced.calling() as called:
+        before = set(kept(tmp_path))
+        asked = await called(1, "ask_active_session", session="billing-ab", message="Done?", wait_seconds=0)
+        assert not asked.is_error, asked.content
+        assert set(kept(tmp_path)) == before
+
+
+async def test_a_wait_on_every_followed_session_by_a_caller_not_yet_placed_asks_for_the_session_s_name(tmp_path, world):
+    # It was answered "nothing_to_wait_for", though it may follow a session at work.
+    async with Unplaced(tmp_path, world).calling() as called:
+        waited = await called(1, "wait_for_session", wait_seconds=0)
+    assert waited.is_error and "`session`" in waited.content[0].text
+
+
+async def test_what_a_call_without_a_handle_follows_is_seen_by_no_other_call(tmp_path, world):
+    # The voice app was told of the planner's reply, and its wait was handed the answer.
+    unplaced = Unplaced(tmp_path, world)
+    unplaced.desk.transcript.append(turn("user", "Run the export.", "human"))
+    unplaced.desk.set("busy")
+    async with bridge(tmp_path, unplaced.desk, Store(tmp_path / "bridge.db"), unplaced.planner) as url:
+        http, planner = conversation(url)
+        async with http, planner as c:
+            meta = {"claudecode/toolUseId": "toolu_planner_1"}
+            question = {"session": "billing-ab", "message": "Done?", "wait_seconds": 0}
+            await c.call_tool("ask_active_session", question, meta=meta)
+            unplaced.desk.transcript.append(turn("assistant", "Exported."))
+            unplaced.desk.set("idle")
+            http, voice = conversation(url)
+            async with http, voice as v:
+                waited = await call(v, "wait_for_session", wait_seconds=0, handle=None)
+                listed = await call(v, "list_folders")
+    assert waited["status"] == "nothing_to_wait_for"
+    assert "news" not in waited and "news" not in listed
+
+
+async def test_an_end_of_follow_placed_late_leaves_a_newer_follow(tmp_path, world, caplog):
+    # The reply to the message sent after it was never news.
+    caplog.set_level("INFO")
+    unplaced = Unplaced(tmp_path, world)
+    unplaced.desk.transcript.append(turn("user", "Run the export.", "human"))
+    unplaced.desk.set("busy")
+    async with unplaced.calling() as called:
+        await called(1, "follow_session", session="billing-ab")
+        unplaced.lands(1)
+        await unplaced.until(follows=True)
+    async with unplaced.calling() as called:  # another connection, whose session isn't known yet
+        await called(2, "follow_session", session="billing-ab", follow=False)
+        unplaced.lands(2)
+        unplaced.lands(3)
+        await called(3, "message_active_session", session="billing-ab", message="Now the archive.")
+        await unplaced.placed(2, caplog)
+        await unplaced.until(follows=True)
+
+
+async def test_calls_placed_late_are_filed_in_the_order_they_were_made(tmp_path, world, caplog):
+    # The end of the follow was filed first, and the follow it was meant to end stayed.
+    caplog.set_level("INFO")
+    unplaced = Unplaced(tmp_path, world)
+    unplaced.desk.transcript.append(turn("user", "Run the export.", "human"))
+    unplaced.desk.set("busy")
+    async with unplaced.calling() as called:
+        await called(1, "follow_session", session="billing-ab")
+        await called(2, "follow_session", session="billing-ab", follow=False)
+        unplaced.lands(2)
+        await asyncio.sleep(1.2)
+        unplaced.lands(1)
+        await unplaced.placed(1, caplog)
+        await unplaced.placed(2, caplog)
+        await unplaced.until(follows=False)
+
+
+async def test_a_wait_refused_for_its_caller_places_that_caller_for_the_next(tmp_path, world, caplog):
+    # Called again, it was refused again, for as long as the session only waited.
+    caplog.set_level("INFO")
+    unplaced = Unplaced(tmp_path, world)
+    async with unplaced.calling() as called:
+        assert (await called(1, "wait_for_session", wait_seconds=0)).is_error
+        unplaced.lands(1)
+        await unplaced.placed(1, caplog)
+        again = await called(2, "wait_for_session", wait_seconds=0)
+    assert again.structured_content["status"] == "nothing_to_wait_for"
+
+
 async def test_a_send_while_a_reply_is_unread_is_followed_once_that_reply_is_read(served):
     # The relay sends again before reading the reply to its earlier message, while the session
     # answers another session: reading up to that answer reads the earlier reply, and the follow

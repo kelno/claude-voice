@@ -1,0 +1,5 @@
+[[rule]]
+name = "what a call without a handle follows is seen by no other call"
+file = "src/claude_voice/server.py"
+find = 'return \{\} if state is None else state\.setdefault\("marks", \{\}\)'
+replace = 'return relays.marks("")'

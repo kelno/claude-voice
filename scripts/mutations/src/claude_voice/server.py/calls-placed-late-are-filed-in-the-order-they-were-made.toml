@@ -1,0 +1,5 @@
+[[rule]]
+name = "calls placed late are filed in the order they were made"
+file = "src/claude_voice/server.py"
+find = 'if earlier:$'
+replace = 'if False:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session handed over by a call not yet placed is followed once it is"
+file = "src/claude_voice/server.py"
+find = 'state\["once_placed"\] = lambda: start_following\(d, last\)'
+replace = 'pass'
