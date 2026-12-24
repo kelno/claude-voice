@@ -1441,6 +1441,11 @@ COMPACT_GIVE_UP_SECONDS = 1800.0  # how long it waits for that turn to end befor
 # archives its claude.ai session; the wake un-archives it and reattaches, within seconds when it
 # works (Claude Code 2.1.325, tested 2026-11-14, ledger F94).
 RELISTED_SECONDS = 30.0
+# Said to the sender of a message for a session the bridge is restarting in place.
+RESTARTING_NOT_SENT = (
+    "'{name}' is being restarted in place, which means the bridge stopped it and starts it again itself, keeping"
+    " its conversation, usually in under a minute. The message wasn't sent, so send it again then."
+)
 # What a session woken after its compaction is told: Claude Code wakes it with no turn to take,
 # so it sat idle until the owner told it to resume (ledger F119, 2026-11-19).
 CARRY_ON = (
@@ -4855,6 +4860,11 @@ def build_server(
         # RULE: a session woken from its compaction can be restarted in place
         if under_way.now(sid, listed_now):
             raise connectors.NotNow(compactions.AWAY.format(name=under_way.sessions[sid].name))
+        # Claude Code may list a session at rest a moment after a message reached it, and the stop
+        # would end the turn the message starts, as before a compaction (ledger F343).
+        # RULE: a session just sent a message is not restarted in place
+        if messaging.busy(sid):
+            raise connectors.NotNow(f"a message has just reached {d.get('name')}")
         # Only the connectors check restarts in place now, one session at a time, but a second caller
         # must not stop the session the first had just woken.
         task = restarting.get(sid)
@@ -4952,10 +4962,7 @@ def build_server(
             # Told it wasn't running, the sender would attach it, a second wake (the second review of 2026-12-05).
             # RULE: a message to a session being restarted in place says it is coming back
             if known and str(known["claude_session_id"]) in restarting:
-                raise ToolError(
-                    f"'{known['name']}' is being restarted in place, which means the bridge stopped it and starts it"
-                    " again itself, keeping its conversation, usually in under a minute. Send the message again then."
-                ) from None
+                raise ToolError(RESTARTING_NOT_SENT.format(name=known["name"])) from None
             why = why_gone(str(known["claude_session_id"])) if known else ""
             # RULE: a message to a session Claude Code closed for low memory resumes it first
             if not known or not why:
@@ -5943,6 +5950,10 @@ def build_server(
         # RULE: a message for a session whose compaction has begun is not sent
         if under_way.now(sid, target):
             return {"delivered": False, "detail": compactions.NOT_SENT.format(name=target.get("name")), "path": None}
+        # Listed until its stop takes effect, it took the message and was then stopped with it.
+        # RULE: a message for a session being restarted in place is not sent
+        if sid in restarting:
+            return {"delivered": False, "detail": RESTARTING_NOT_SENT.format(name=target.get("name")), "path": None}
         with messaging.to(sid):
             path = transcripts.transcript_path(projects_dir, str(target.get("cwd") or ""), sid)
             before = await asyncio.to_thread(transcripts.transcript_end, path)

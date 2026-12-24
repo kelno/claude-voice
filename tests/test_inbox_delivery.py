@@ -199,6 +199,7 @@ def restarting_bridge(
     copy=None,
     sid=None,
     stopped=None,
+    held=None,
     **options,
 ):
     """A watched bridge whose connectors check finds the background session without its claude.ai
@@ -206,7 +207,8 @@ def restarting_bridge(
     Claude Code's daemon log says it settled `settles_after` seconds later; waking puts it back
     `lists_after` seconds later, or, with `copy`, starts a new session under that short id instead,
     as Claude Code did once (ledger F271). `sid` gives the session another id than the world's, and
-    the event `stopped` is set once the bridge stops it."""
+    the event `stopped` is set once the bridge stops it, which takes effect only once the event `held`
+    is set, if given."""
     tmp_path, root, live = world
     record = live / f"{PID}.json"
     row = (
@@ -235,6 +237,8 @@ def restarting_bridge(
         done.append(("stop", sid))
         if stopped is not None:
             stopped.set()
+        if held is not None:
+            await held.wait()
         if record.exists():
             record.unlink()
             later.append(asyncio.create_task(settle(sid)))
@@ -324,6 +328,19 @@ async def test_a_restarted_session_is_waited_for_until_it_is_listed_again(world,
         await until(lambda: any("restarted billing" in r.getMessage() for r in caplog.records), tries=300)
     assert [step for step, _ in done][:3] == ["stop", "settled", "wake"]
     assert not any("doesn't list it again" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_message_for_a_session_being_restarted_in_place_is_not_sent(world, monkeypatch):
+    """Still listed while its stop took effect, it was sent the message, which was reported delivered
+    and stopped with it."""
+    stopped, held = asyncio.Event(), asyncio.Event()
+    srv, done = restarting_bridge(world, monkeypatch, stopped=stopped, held=held)
+    async with Client(srv) as c:
+        await asyncio.wait_for(stopped.wait(), 5)
+        out = await c.call_tool("message_active_session", {"session": "sid-1", "message": "Hi"})
+        held.set()
+        await until(lambda: ("wake", "sid-1") in done)
+    assert out.is_error and "is being restarted in place" in out.content[0].text
 
 
 async def test_a_session_being_restarted_in_place_is_not_woken_again(world, monkeypatch):

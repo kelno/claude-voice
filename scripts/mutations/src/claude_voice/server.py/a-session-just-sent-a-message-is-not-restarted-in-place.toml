@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session just sent a message is not restarted in place"
+file = "src/claude_voice/server.py"
+find = 'raise connectors\.NotNow\(f"a message has just reached'
+replace = '''log.info(f"a message has just reached {d.get('name')}")'''

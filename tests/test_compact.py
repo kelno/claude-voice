@@ -1019,29 +1019,14 @@ def mended_bridge(tmp_path, monkeypatch, claude_ai_answers, **more):
 async def test_a_session_being_restarted_in_place_is_not_taken_for_ended_by_its_compaction(tmp_path, monkeypatch):
     # The restart takes it off the list until its wake, and a compaction that looked then dropped
     # itself as ended: the session came back never compacted nor told to carry on.
-    go = asyncio.Event()
-
-    async def claude_ai_answers():
-        await go.wait()
-        return True
-
-    bridge = mended_bridge(tmp_path, monkeypatch, claude_ai_answers)
-    bridge["gate"].clear()
+    bridge = held_restart_bridge(tmp_path, monkeypatch)
     bridge["waking"].clear()
     async with reached(bridge["build"]()) as app:
-        # A message on its way holds the compaction back, so the restart comes first.
-        sending = asyncio.ensure_future(call(app, "message_active_session", {"session": "desk", "message": "Hi"}))
-        await until(lambda: False, tries=4)
-        asked = outcome(await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact"))
-        assert asked["status"] == "scheduled"
-        go.set()
-        await until(lambda: "stop" in steps(bridge))  # the restart's stop
-        bridge["gate"].set()
-        await sending
+        await restart_under_way(bridge, app)
         await until(lambda: False, tries=10)  # the compaction looks while the restart is under way
         bridge["waking"].set()
         await until(lambda: steps(bridge).count("wake") == 2)
-    assert steps(bridge)[:6] == ["stop", "told", "wake", "stop", "compact", "wake"]
+    assert steps(bridge)[:5] == ["stop", "wake", "stop", "compact", "wake"]
 
 
 async def test_a_session_being_compacted_is_not_restarted_in_place(tmp_path, monkeypatch):
@@ -1071,6 +1056,19 @@ async def test_a_session_being_compacted_is_not_restarted_in_place(tmp_path, mon
         bridge["held"].set()
         await until(lambda: "wake" in steps(bridge))
     assert steps(bridge)[:4] == ["told", "stop", "compact", "wake"] and steps(bridge).count("stop") == 1
+
+
+async def test_a_session_just_sent_a_message_is_not_restarted_in_place(tmp_path, monkeypatch):
+    """The connectors check saw it at rest and waited on claude.ai; a message reached it meanwhile, and
+    the restart's stop ended the turn it started."""
+    bridge = held_restart_bridge(tmp_path, monkeypatch)
+    monkeypatch.setattr(compactions, "JUST_MESSAGED_SECONDS", 60)
+    async with reached(bridge["build"]()) as app:
+        await asyncio.wait_for(bridge["asked"].wait(), 10)
+        await call(app, "message_active_session", {"session": "desk", "message": "Hi"})
+        bridge["go"].set()
+        await until(lambda: False, tries=10)  # room for a wrong restart
+    assert steps(bridge) == ["told"]
 
 
 async def test_a_session_woken_from_its_compaction_can_be_restarted_in_place(tmp_path, monkeypatch):
@@ -1448,29 +1446,30 @@ async def test_a_compaction_its_session_s_stop_outlasted_is_over_whatever_comes_
 
 
 async def restart_under_way(bridge, app):
-    """A compaction scheduled for the session, held back by a message on its way, and the connectors
-    check's restart in place begun: its stop made. The message is delivered once the gate opens."""
-    sending = asyncio.ensure_future(call(app, "message_active_session", {"session": "desk", "message": "Hi"}))
-    await until(lambda: False, tries=4)
+    """A compaction scheduled for the session, held back by its turn, and the connectors check's
+    restart in place, past its look at the session at rest, begun: its stop made."""
+    await asyncio.wait_for(bridge["asked"].wait(), 10)
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "busy"}), encoding="utf-8", newline=""
+    )
     asked = outcome(await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact"))
     assert asked["status"] == "scheduled"
     bridge["go"].set()
     await until(lambda: "stop" in steps(bridge))
-    return sending
 
 
 def held_restart_bridge(tmp_path, monkeypatch):
-    """mended_bridge, whose connectors check restarts the session only once `go` is set."""
-    go = asyncio.Event()
+    """mended_bridge, whose connectors check finds the session at rest, sets `asked` and restarts it
+    only once `go` is set."""
+    asked, go = asyncio.Event(), asyncio.Event()
 
     async def claude_ai_answers():
+        asked.set()
         await go.wait()
         return True
 
     bridge = mended_bridge(tmp_path, monkeypatch, claude_ai_answers)
-    bridge["go"] = go
-    bridge["gate"].clear()
-    return bridge
+    return bridge | {"asked": asked, "go": go}
 
 
 async def after_a_failed_restart(tmp_path, monkeypatch):
@@ -1478,10 +1477,8 @@ async def after_a_failed_restart(tmp_path, monkeypatch):
     bridge = held_restart_bridge(tmp_path, monkeypatch)
     bridge["wake_fails"].append("refused")
     async with reached(bridge["build"]()) as app:
-        sending = await restart_under_way(bridge, app)
+        await restart_under_way(bridge, app)
         await until(lambda: "wake_failed" in steps(bridge))
-        bridge["gate"].set()
-        await sending
         await until(lambda: "wake" in steps(bridge))
     return steps(bridge)
 
@@ -1496,7 +1493,7 @@ async def test_a_session_the_bridge_left_stopped_is_not_taken_for_ended_by_its_c
 async def test_a_session_the_bridge_left_stopped_is_compacted_and_woken_from_that_stop(tmp_path, monkeypatch):
     # It makes no stop of its own, and wakes the session once Claude Code has settled the restart's.
     done = await after_a_failed_restart(tmp_path, monkeypatch)
-    assert done[:5] == ["stop", "wake_failed", "told", "compact", "wake"]
+    assert done[:4] == ["stop", "wake_failed", "compact", "wake"]
 
 
 async def test_a_restart_in_place_tells_a_compaction_waiting_on_its_session_when_it_stopped_it(tmp_path, monkeypatch):
@@ -1504,13 +1501,11 @@ async def test_a_restart_in_place_tells_a_compaction_waiting_on_its_session_when
     bridge = held_restart_bridge(tmp_path, monkeypatch)
     bridge["waking"].clear()
     async with reached(bridge["build"]()) as app:
-        sending = await restart_under_way(bridge, app)
+        await restart_under_way(bridge, app)
         assert compactions.kept(bridge["store"])["sid-7"]["left_stopped_at"]
-        bridge["gate"].set()
-        await sending
         bridge["waking"].set()
         await until(lambda: "compact" in steps(bridge))
-    assert steps(bridge)[:5] == ["stop", "told", "wake", "stop", "compact"]
+    assert steps(bridge)[:4] == ["stop", "wake", "stop", "compact"]
 
 
 async def test_a_compaction_whose_session_the_bridge_left_stopped_is_taken_up_at_start(tmp_path, monkeypatch):
@@ -1520,17 +1515,15 @@ async def test_a_compaction_whose_session_the_bridge_left_stopped_is_taken_up_at
     bridge = held_restart_bridge(tmp_path, monkeypatch)
     bridge["waking"].clear()  # the restart's wake doesn't come back before the bridge stops
     async with reached(bridge["build"]()) as app:
-        sending = await restart_under_way(bridge, app)
-        bridge["gate"].set()
-        await sending
+        await restart_under_way(bridge, app)
         cut = [t for t in asyncio.all_tasks() if t.get_coro().__name__ in ("stop_and_wake", "compaction")]
         for task in cut:
             task.cancel()  # as the bridge's stop cancels them
         await asyncio.gather(*cut, return_exceptions=True)
     bridge["waking"].set()
     async with reached(bridge["build"]()):
-        await until(lambda: steps(bridge).count("told") == 2)
-    assert steps(bridge) == ["stop", "told", "compact", "wake", "told"]
+        await until(lambda: "told" in steps(bridge))
+    assert steps(bridge) == ["stop", "compact", "wake", "told"]
 
 
 async def test_a_compaction_taken_up_and_started_over_keeps_the_old_stop_as_one_that_may_still_land(
@@ -1576,13 +1569,11 @@ async def test_a_session_back_since_the_bridge_s_stop_loses_the_mark(tmp_path, m
     monkeypatch.setattr(connectors, "missing", lambda cache, d: "stop" not in steps(bridge))  # one restart
     bridge["wake_fails"].append("starting")
     async with reached(bridge["build"]()) as app:
-        sending = await restart_under_way(bridge, app)
+        await restart_under_way(bridge, app)
         await until(lambda: "wake_failed" in steps(bridge))
         await until(lambda: (bridge["live"] / "7.json").exists())
         await until(lambda: not compactions.kept(bridge["store"])["sid-7"]["left_stopped_at"])
         assert not compactions.kept(bridge["store"])["sid-7"]["left_stopped_at"]
-        bridge["gate"].set()
-        await sending
 
 
 def left_stopped_by_the_bridge(bridge):
