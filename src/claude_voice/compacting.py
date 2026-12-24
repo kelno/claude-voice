@@ -1,14 +1,11 @@
 """A session the bridge has stopped to compact, until it runs again (fork feature, compact_after_turn).
 
-While the bridge compacts a stopped session, Claude Code runs `claude -p /compact --resume <id>`,
-and lists that short process under the session's own id: as a session in a terminal, with no
-relay channel and no Remote Control. A message to it was refused as one the owner opened
-themselves, which is theirs to type to, and the relay told the owner it couldn't be reached
-(2026-12-05, ledger F340). Between the stop and that process, and between it and the wake, the
-session isn't listed at all.
+Claude Code runs /compact in a background session only when it starts on it, so the bridge stops the
+session and wakes it on /compact (jobs.wake_to_compact). From the stop until the summary is made, the
+session isn't listed, or is listed at work on nothing the owner or the relay gave it (ledger F340).
 
-So the bridge keeps the sessions it stopped to compact, from the stop until it has woken them and
-Claude Code lists them as background sessions again, and says so: a message to one is refused
+So the bridge keeps the sessions it stopped to compact, from the stop until their compaction is over
+and Claude Code lists them as background sessions, and says so: a message to one is refused
 with when to send it again, and the session list shows it as compacting. The rest follows from
 the same mark (the two reviews of 2026-12-05): it isn't stopped, nor restarted in place, nor
 checked for missing connectors; a wait on it, even one begun before its
@@ -26,30 +23,40 @@ The fork's own; it lives apart from upstream's files so a merge from upstream do
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import math
+import re
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .transcripts import added_since
 
 if TYPE_CHECKING:
     from .store import Store
 
 # The store's setting for the compactions asked for and not over yet, by session id: name, cwd,
 # instructions and remote from the ask; stopped_at (jobs.stamp), offset (the transcript's length
-# then) and stop_asked from the stop; compact_pid and compact_at, the compaction's own process
-# (ledger F361); left_stopped_at, a stop the bridge made outside the compaction, by a restart in place
-# or before a take-up started over, which may leave the session stopped with nothing to wake it
-# (ledger F367). A bridge restart takes each up again (ledger F343).
+# then) and stop_asked from the stop; left_stopped_at, a stop the bridge made outside the compaction, by
+# a restart in place or before a take-up started over, which may leave the session stopped with nothing
+# to wake it (ledger F367). A bridge restart takes each up again (ledger F343).
 KEPT = "compactions"
 # How long after a message the bridge sent into a session it counts the session as busy for its
 # compaction: Claude Code may list it at rest until the message has started its turn. A guess, not
 # measured: a turn starts within a second or two of its message, and the compaction can wait.
 JUST_MESSAGED_SECONDS = 10.0
 
-# Said to a message for a session being compacted: whether it is listed, as the compaction's own
-# process, or not listed at all.
+# How long a compaction may take before it counts as failed, how long its session may be seen at rest, or
+# not at all, before the summary (just woken, it is for a moment), and how often the bridge looks.
+SUMMARY_SECONDS = 600
+AT_REST_SECONDS = 30.0
+LOOK_SECONDS = 0.5
+_ANSWER = re.compile(r"<local-command-std(?:out|err)>(.*?)</local-command-std")
+
+# Said to a message for a session being compacted, whether it is listed or not.
 NOT_SENT = (
     "'{name}' is being compacted, which means the bridge stopped it to run /compact and starts it again"
     " itself, usually within two minutes. The message wasn't sent, so send it again then."
@@ -67,11 +74,11 @@ STATUS = "compacting"
 @dataclass
 class Compaction:
     """One session the bridge stopped to compact: its name and folder from before the stop, and
-    whether the bridge has woken it yet."""
+    whether its compaction is over, so it only has to be listed again."""
 
     name: str
     cwd: str
-    woken: bool = False
+    over: bool = False
 
 
 class UnderWay:
@@ -84,23 +91,23 @@ class UnderWay:
         """The bridge is about to stop `sid` to compact it."""
         self.sessions[sid] = Compaction(name, cwd)
 
-    def woke(self, sid: str) -> None:
-        """The bridge has woken `sid` again: it counts as back once listed as a background session."""
+    def over(self, sid: str) -> None:
+        """`sid` was woken and its compaction is over: it counts as back once listed as a background session."""
         if sid in self.sessions:
-            self.sessions[sid].woken = True
+            self.sessions[sid].over = True
 
     def done(self, sid: str) -> None:
         self.sessions.pop(sid, None)
 
     def now(self, sid: str, listed: dict[str, Any] | None) -> bool:
         """Whether session `sid`, as Claude Code lists it now (`listed`, None when it doesn't), is
-        being compacted. Until the wake, whatever is listed under its id is the compaction's own
-        process; after it, the session is back once listed as a background session again."""
+        being compacted. Until its compaction is over, it is listed at work on it; after that, the
+        session is back once listed as a background session."""
         compaction = self.sessions.get(sid)
         if compaction is None:
             return False
         # RULE: a session stopped to be compacted counts as compacting until it is listed in the background again
-        return not compaction.woken or listed is None or listed.get("kind") != "bg"
+        return not compaction.over or listed is None or listed.get("kind") != "bg"
 
     def rows(self, listed: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         """The sessions being compacted now, given what Claude Code lists by id, as rows a session's
@@ -113,7 +120,7 @@ class UnderWay:
 
     def running(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The listed sessions that aren't being compacted, for the checks that act on whatever
-        runs: the compaction's own process, listed under the session's id, is left alone."""
+        runs: a stop there would cut the compaction off."""
         # RULE: the connectors check leaves a session being compacted alone
         return [d for d in rows if not self.now(str(d.get("sessionId")), d)]
 
@@ -139,6 +146,49 @@ def forget(store: Store, sid: str) -> None:
     marks = dict(store.get_setting(KEPT) or {})
     if marks.pop(sid, None) is not None:
         store.set_setting(KEPT, marks)
+
+
+def answered(transcript: Path, offset: int | None) -> tuple[bool, str | None]:
+    """What came of the /compact a session was woken on, in its transcript past `offset`: whether the
+    summary was made, and else what Claude Code answered, None while it is still at it."""
+    _, added = added_since(transcript, offset)
+    if b'"compact_boundary"' in added:
+        return True, None
+    asked = False
+    for raw in added.split(b"\n"):
+        if b"<command-name>/compact</command-name>" in raw:
+            asked = True
+        elif asked and (said := _ANSWER.search(raw.decode(errors="replace"))):
+            return False, said[1]
+    return False, None
+
+
+async def summary_made(transcript: Path, offset: int | None, at_work: Callable[[], bool]) -> None:
+    """Wait until the session has made the summary of the /compact it was woken on.
+
+    Raises:
+        RuntimeError: It made none, with why: what Claude Code answered, the session being at rest or
+            gone without one, or a compaction that takes too long.
+    """
+    began = rested = time.monotonic()
+    while True:
+        # Off the loop: right after the wake, what Claude Code adds can be long.
+        made, said = await asyncio.to_thread(answered, transcript, offset)
+        if made:
+            return
+        # RULE: a compaction Claude Code refuses is over with what it answered
+        if said is not None:
+            raise RuntimeError(said)
+        now = time.monotonic()
+        if at_work():
+            rested = now
+        # RULE: a compaction whose session comes to rest or ends without a summary is over
+        if now - rested > AT_REST_SECONDS:
+            raise RuntimeError("the session came to rest, or ended, without compacting")
+        # RULE: a compaction that outlasts its time is over
+        if now - began > SUMMARY_SECONDS:
+            raise RuntimeError(f"the compaction took longer than {SUMMARY_SECONDS} seconds")
+        await asyncio.sleep(LOOK_SECONDS)
 
 
 class Messages:

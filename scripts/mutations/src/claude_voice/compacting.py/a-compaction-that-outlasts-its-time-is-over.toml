@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction that outlasts its time is over"
+file = "src/claude_voice/compacting.py"
+find = 'if now - began > SUMMARY_SECONDS:'
+replace = 'if False:'

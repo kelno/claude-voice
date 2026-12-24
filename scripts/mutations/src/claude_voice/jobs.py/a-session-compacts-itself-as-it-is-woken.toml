@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session compacts itself as it is woken"
+file = "src/claude_voice/jobs.py"
+find = 'prompt = f"/compact .*'
+replace = 'prompt = None'

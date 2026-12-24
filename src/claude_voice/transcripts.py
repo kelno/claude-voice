@@ -235,19 +235,24 @@ def session_of_tool_use(
     return found[0] if found else None
 
 
-def compacted_since(path: Path, offset: int | None) -> tuple[int, bool]:
-    """A transcript's length now, and whether it was compacted past `offset` (a length read
-    earlier); with no offset, nothing is known to have happened yet."""
+def added_since(path: Path, offset: int | None) -> tuple[int, bytes]:
+    """A transcript's length now, and what was written past `offset` (a length read earlier), all of it
+    when it is shorter now; with no offset, nothing is known to have been written yet."""
     try:
         with path.open("rb") as f:
             f.seek(0, 2)
             size = f.tell()
             if offset is None:
-                return size, False
+                return size, b""
             f.seek(offset if offset <= size else 0)
-            added = f.read()
+            return size, f.read()
     except OSError:
-        return offset or 0, False
+        return offset or 0, b""
+
+
+def compacted_since(path: Path, offset: int | None) -> tuple[int, bool]:
+    """A transcript's length now, and whether it was compacted past `offset` (added_since)."""
+    size, added = added_since(path, offset)
     return size, b'"compact_boundary"' in added
 
 

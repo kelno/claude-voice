@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session is taken for down after its compaction only once it stays off the list"
+file = "src/claude_voice/server.py"
+find = 'while now is None and \(time.monotonic\(\) < deadline or jobs'
+replace = 'while False:'

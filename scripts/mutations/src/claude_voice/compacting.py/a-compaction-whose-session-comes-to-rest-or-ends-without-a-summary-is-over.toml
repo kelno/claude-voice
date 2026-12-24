@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction whose session comes to rest or ends without a summary is over"
+file = "src/claude_voice/compacting.py"
+find = 'if now - rested > AT_REST_SECONDS:'
+replace = 'if False:'

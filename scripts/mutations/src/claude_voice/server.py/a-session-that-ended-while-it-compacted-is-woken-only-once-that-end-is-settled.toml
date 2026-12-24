@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session that ended while it compacted is woken only once that end is settled"
+file = "src/claude_voice/server.py"
+find = 'since = max\(stopped_at, jobs.spawned\(daemon_log\).get\(sid\[:8\], ""\)\)'
+replace = 'since = stopped_at'

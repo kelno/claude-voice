@@ -403,8 +403,7 @@ async def test_a_session_named_to_wake_at_start_that_is_still_starting_is_not_wo
 @pytest.mark.parametrize("was_live", [(), (COORDINATOR,)])
 async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_start(tmp_path, monkeypatch, was_live):
     # A bridge restarted after it stopped the session to compact it takes the compaction up again,
-    # and wakes the session itself once the compaction's own process has ended: a wake at start
-    # beside it would be a second, maybe while /compact still writes the conversation (ledger F343).
+    # and wakes the session itself: a wake at start beside it would be a second (ledger F343).
     # Seen running at the last look, it is one the old bridge had woken before a shutdown, which
     # the wake of interrupted sessions would wake a second time.
     starter = Starter(tmp_path / "live", register=True)
@@ -412,8 +411,8 @@ async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_star
     daemon_log = tmp_path / "daemon.log"
     compacted, told = [], []
 
-    async def compact(cwd, sid, instructions, started=None):
-        await asyncio.sleep(0.3)  # /compact takes a while, during which the wake at start looks
+    async def compact(cwd, sid, instructions=None):
+        await asyncio.sleep(0.3)  # it takes a while, during which the wake at start looks
         compacted.append(sid)
 
     async def deliver(name, text):
@@ -427,7 +426,7 @@ async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_star
         starter,
         was_live=was_live,
         daemon_log=daemon_log,
-        compact_stopped=compact,
+        wake_to_compact=compact,
         deliver=deliver,
         projects_dir=tmp_path / "projects",
     )
@@ -439,12 +438,12 @@ async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_star
     daemon_log.write_text(f"[{stamp()}] [bg] bg settled {COORDINATOR[:8]} (killed)\n", encoding="utf-8", newline="")
     async with Client(srv) as c:
         for _ in range(100):
-            if compacted and starter.woken:
+            if compacted:
                 break
             await asyncio.sleep(0.02)
         await asyncio.sleep(0.2)  # room for a second, wrong wake
         await c.list_tools()
-    assert starter.woken == [(str(work), COORDINATOR)]
+    assert starter.woken == []
     assert compacted == [COORDINATOR]
 
 

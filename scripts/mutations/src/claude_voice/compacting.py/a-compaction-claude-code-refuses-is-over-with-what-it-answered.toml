@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction Claude Code refuses is over with what it answered"
+file = "src/claude_voice/compacting.py"
+find = 'if said is not None:'
+replace = 'if False:'

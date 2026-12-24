@@ -102,7 +102,6 @@ LAYERS = {
             "safefile",
             "folder_access",
             "inbox",
-            "compacting",
             "relay_notes",
             "wake_at_start",
             "window_settings",
@@ -198,6 +197,7 @@ LAYERS = {
     # parts built from parts
     **dict.fromkeys(
         (
+            "compacting",
             "events",
             "mailbox",
             "history",

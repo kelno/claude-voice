@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session archived while it compacted is not woken by a restarted bridge"
+file = "src/claude_voice/server.py"
+find = 'if now is None and archived_meanwhile\(\):'
+replace = 'if False:'

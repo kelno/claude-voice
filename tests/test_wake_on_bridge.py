@@ -47,7 +47,7 @@ def saved(record):
 def no_claude_code(monkeypatch):
     """The wake runs a harmless process in place of Claude Code, and says it ran."""
     monkeypatch.setattr(procs, "claude_or_fail", lambda: sys.executable)
-    monkeypatch.setattr(jobs, "wake_command", lambda cli, session_id: [cli, "-c", "print('woken')"])
+    monkeypatch.setattr(jobs, "wake_command", lambda cli, session_id, prompt=None: [cli, "-c", "print('woken')"])
 
 
 async def test_a_session_the_bridge_wakes_gets_back_its_remote_control_link(tmp_path, monkeypatch):

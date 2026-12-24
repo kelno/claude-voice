@@ -1,5 +1,0 @@
-[[rule]]
-name = "a compaction runs on its session's model family"
-file = "src/claude_voice/jobs.py"
-find = 'model = await asyncio\.to_thread\(resumes_on, session_id, cwd, projects_dir\)$'
-replace = 'model = None'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session the owner archived while it compacted is not woken again"
+file = "src/claude_voice/server.py"
+find = '^ +if archived_meanwhile\(\):'
+replace = 'if False:'

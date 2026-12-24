@@ -1,6 +1,6 @@
 """Claude Code's background jobs, as the fork drives them: listing them, renaming one through its job
-record, reading the permission prompt one waits on, telling which Claude Code closed on its own,
-waking a former one in place, and compacting a stopped one's conversation.
+record, reading the permission prompt one waits on, telling which Claude Code closed on its own, and
+waking a former one in place, to be compacted or not.
 
 These are the fork's own; they live apart from upstream's transcripts.py so a merge from upstream
 doesn't meet them there.
@@ -190,8 +190,7 @@ def last_ran_on(transcript: Path) -> str | None:
 
     Read from the replies, not from the request entries Claude Code writes beside them: those tell a
     session's own turns from a /compact run's only in a terminal or background session. In the desktop
-    app both are marked sdk, and some versions write none. A compaction's summary is no reply, but its
-    run answers a message queued meanwhile, so compact_stopped keeps it on the session's family."""
+    app both are marked sdk, and some versions write none. A compaction's summary is no reply."""
     reply = _last_reply(transcript)
     if reply is None:
         return None
@@ -238,9 +237,8 @@ def _last_reply(transcript: Path) -> dict[str, Any] | None:
 
 def resumes_on(session_id: str, cwd: str, projects_dir: Path) -> str | None:
     """The model to name when Claude Code is given a conversation without its job record's flags, for a
-    first resume or a compaction, as comes_back_on says. None, so Claude Code picks
-    its default, when that can't be read, which the log says: a change in what Claude Code writes
-    would otherwise go unseen."""
+    first resume, as comes_back_on says. None, so Claude Code picks its default, when that can't be read,
+    which the log says: a change in what Claude Code writes would otherwise go unseen."""
     # RULE: a conversation resumed from a window keeps the family it last ran on
     return _read_for_resume(session_id, cwd, projects_dir, "model", lambda transcript: comes_back_on(transcript))
 
@@ -604,21 +602,27 @@ RELAY_PLUGIN = "relay-channel@claude-voice"
 WAKE_SECONDS = 60  # how long Claude Code may take to hand a woken session to the background
 
 
-def wake_command(cli: str, session_id: str) -> list[str]:
+def wake_command(cli: str, session_id: str, prompt: str | None = None) -> list[str]:
     """The command that continues a former background session in place.
 
     Claude Code saved that session's options in its job record (its name, Remote Control, model,
     permission mode) and starts it again with them; on_bridge first corrects
     those it saved wrong or not at all. Given any other flag, it would start a copy of the
-    conversation instead, so this takes nothing but the id; anything else to change about a woken
-    session is changed after it is running.
+    conversation instead, so this takes nothing but the id and what the session starts on, such as
+    /compact (tried 2026-12-24 with 2.1.347); anything else to change about a woken session is changed
+    after it is running.
     """
     # RULE: a woken session is given only its id
-    return [cli, "--resume", session_id, "--bg"]
+    command = [cli, "--resume", session_id, "--bg"]
+    return [*command, prompt] if prompt else command
 
 
 async def wake_background(
-    cwd: str, session_id: str, jobs_dir: Path = JOBS_DIR, projects_dir: Path = transcripts.PROJECTS_DIR
+    cwd: str,
+    session_id: str,
+    jobs_dir: Path = JOBS_DIR,
+    projects_dir: Path = transcripts.PROJECTS_DIR,
+    prompt: str | None = None,
 ) -> str:
     """Continue a former background session in place (wake_command): a session a shutdown
     interrupted, one stopped for a compaction or a restart, or a conversation the relay attaches
@@ -636,57 +640,20 @@ async def wake_background(
         # Reading a conversation another program wrote can fail in more ways than OSError.
         # RULE: a wake goes ahead when its saved flags can't be changed
         log.warning("wake %s: its saved flags couldn't be changed, so it wakes as they are: %s", session_id, exc)
-    cli, *args = wake_command(procs.claude_or_fail(), session_id)
+    cli, *args = wake_command(procs.claude_or_fail(), session_id, prompt)
     return await _printed("claude --resume --bg", args, WAKE_SECONDS, cwd=cwd, env=clean_env(os.environ))
 
 
-COMPACT_SECONDS = 600  # how long a compaction may take before it counts as failed
-
-
-def compact_command(cli: str, session_id: str, instructions: str | None = None, model: str | None = None) -> list[str]:
-    """The command that compacts a stopped session's conversation in place, without a terminal:
-    Claude Code runs /compact in print mode and writes the summary into the same transcript."""
-    compact = [cli, "-p", f"/compact {instructions or ''}".strip(), "--resume", session_id]
-    return [*compact, "--model", model] if model else compact
-
-
-async def compact_stopped(
+async def wake_to_compact(
     cwd: str,
     session_id: str,
     instructions: str | None = None,
-    started: Callable[[int], None] | None = None,
+    jobs_dir: Path = JOBS_DIR,
     projects_dir: Path = transcripts.PROJECTS_DIR,
-) -> None:
-    """Compact a stopped session's conversation, as typing /compact in it would.
-
-    The session must not be running: two processes writing one conversation would clash. Its
-    PreCompact hooks run as for a /compact typed in it. `started` is told the process's id as soon
-    as it runs, so a bridge restarted meanwhile can find it (ledger F361).
-
-    It runs on the session's model family, not Claude Code's default: a message queued for the session
-    meanwhile is answered by this very run, and that answer is then the session's last reply, which
-    its wake takes its model from."""
-
-    cli = procs.claude_or_fail()
-    # RULE: a compaction runs on its session's model family
-    model = await asyncio.to_thread(resumes_on, session_id, cwd, projects_dir)
-    proc = await asyncio.create_subprocess_exec(
-        *compact_command(cli, session_id, instructions, model),
-        cwd=cwd,
-        env=clean_env(os.environ),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    # RULE: a compaction's own process is told as soon as it runs
-    if started is not None:
-        started(proc.pid)
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), COMPACT_SECONDS)
-    except TimeoutError:
-        proc.kill()
-        raise RuntimeError(f"the compaction took longer than {COMPACT_SECONDS} seconds") from None
-    if proc.returncode:
-        raise RuntimeError(
-            out.decode(errors="replace").strip()[-300:] or f"claude -p /compact exited {proc.returncode}"
-        )
+) -> str:
+    """Wake a stopped session on /compact, as typed in it, with what its summary must keep. The session
+    itself compacts, so a message that reaches it meanwhile waits in it and is answered with its own
+    permissions and tools; a compaction in a `claude -p` run answered it with neither (ledger F607)."""
+    # RULE: a session compacts itself as it is woken
+    prompt = f"/compact {instructions or ''}".strip()
+    return await wake_background(cwd, session_id, jobs_dir, projects_dir, prompt)
