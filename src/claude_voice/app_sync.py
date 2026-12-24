@@ -62,7 +62,7 @@ def archived_since(transcript: Path, started_ms: float) -> bool:
             tail = f.read().decode("utf-8", errors="replace")
     except OSError:
         return False
-    for line in reversed(tail.splitlines()):
+    for line in reversed(tail.split("\n")):
         if APP_ENDED[0] not in line:
             continue
         try:
