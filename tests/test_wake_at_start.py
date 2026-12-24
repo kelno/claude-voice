@@ -754,6 +754,76 @@ async def test_a_named_session_its_second_wake_brought_back_is_told_to_run_its_s
     assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
 
 
+@pytest.mark.parametrize("was_live", [[], [COORDINATOR]])
+async def test_a_named_session_that_came_up_after_its_wake_counted_as_failed_is_told(tmp_path, monkeypatch, was_live):
+    # Its wake is answered as failed while Claude Code is bringing it up all the same: slow to be
+    # listed while its job record still shows the question it had asked before the shutdown, or
+    # past the wake's own time. No second wake is made for one still starting, so it came up
+    # untold, and was recorded as left down though it ran.
+    from claude_voice import jobs
+
+    sent, deliver = recorder()
+    log = tmp_path / "daemon.log"
+    log.write_text("", encoding="utf-8", newline="")
+
+    class LateUp(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            with log.open("a", encoding="utf-8", newline="") as f:
+                f.write(f"[{jobs.stamp()}] [bg] bg claimed-spare {session_id[:8]} (fleet)\n")
+            asyncio.get_running_loop().call_later(0.8, self.registered, cwd, "Prompt test", session_id)
+            raise RuntimeError("it is waiting on a question")
+
+    starter = LateUp(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path,
+        monkeypatch,
+        ended,
+        starter,
+        was_live=was_live,
+        deliver=deliver,
+        failures_to=[COORDINATOR],
+        daemon_log=log,
+    )
+    async with Client(srv) as c:
+        await until(lambda: told(sent))
+        await asyncio.sleep(0.5)  # room for a wrong report
+        await c.list_tools()
+    assert len(starter.woken) == 1
+    assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
+    assert not_woken(tmp_path) == [] and failures(sent) == []
+
+
+async def test_a_session_waited_for_after_one_failed_wake_is_reported_with_that_wake_s_reason(tmp_path, monkeypatch):
+    # One stopped at a Claude Code prompt before it starts never comes up. Said to have had a
+    # second wake that Claude Code accepted, its report sent the reader looking for a copy and
+    # away from the prompt.
+    from claude_voice import jobs, server
+
+    monkeypatch.setattr(server, "RESUMED_SECONDS", 0.5)
+    sent, deliver = recorder()
+    log = tmp_path / "daemon.log"
+    log.write_text("", encoding="utf-8", newline="")
+
+    class AtAPrompt(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            with log.open("a", encoding="utf-8", newline="") as f:
+                f.write(f"[{jobs.stamp()}] [bg] bg claimed-spare {session_id[:8]} (fleet)\n")
+            raise RuntimeError("it waits at a prompt, which says: approve 1 new MCP server")
+
+    starter = AtAPrompt(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(tmp_path, monkeypatch, ended, starter, was_live=[COORDINATOR], deliver=deliver, daemon_log=log)
+    async with Client(srv) as c:
+        await until(lambda: not_woken(tmp_path))
+        await c.list_tools()
+    [(_, text)] = not_woken(tmp_path)
+    assert len(starter.woken) == 1 and "approve 1 new MCP server" in text
+    assert "second wake" not in text and "accepted the wake" not in text
+
+
 async def test_an_interrupted_session_its_wake_brought_back_is_not_told_to_run_start_up_steps(tmp_path, monkeypatch):
     # Only a session named to wake at start has start-up steps the bridge knows of.
     sent, deliver = recorder()

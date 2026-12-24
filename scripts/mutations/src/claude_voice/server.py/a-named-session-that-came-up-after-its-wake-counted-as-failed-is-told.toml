@@ -1,0 +1,5 @@
+[[rule]]
+name = "a named session that came up after its wake counted as failed is told"
+file = "src/claude_voice/server.py"
+find = 'if sid in running or jobs\.still_starting\(sid\[:8\], daemon_log\):$'
+replace = 'if False:'

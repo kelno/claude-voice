@@ -2023,6 +2023,7 @@ def build_server(
         left_down.clear()
         seen_running.clear()
         copies.clear()
+        waited_for.clear()
         taken: dict[str, str] = {}  # the sessions whose wake Claude Code accepted, and why each was woken
         looking = asyncio.create_task(note_running())
         try:
@@ -2101,7 +2102,7 @@ def build_server(
         taken.update(dict.fromkeys(resumed, wake_at_start.NAMED))
         # RULE: a session woken at the bridge's start is told to run its start-up steps
         telling = [asyncio.create_task(told_at_start(sid)) for sid in resumed]
-        first_failed = {sid for sid, _, woken_as, _ in left_down.values() if woken_as == wake_at_start.NAMED}
+        first_failed = {sid for sid, _, woken_as, _ in left_down.values() if sid and woken_as == wake_at_start.NAMED}
         await wake_interrupted(
             manager.store,
             background_jobs,
@@ -2112,6 +2113,16 @@ def build_server(
             starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
             not_woken=functools.partial(not_woken_at_start, wake_at_start.INTERRUPTED),
         )
+        # A wake answered as failed can leave Claude Code bringing the session up all the same: slow
+        # to be listed while its job record still shows a question from before the shutdown, or past
+        # the wake's own time. No second wake is made for one still starting, so it is waited for
+        # like one whose wake was accepted.
+        running = running_now()
+        for sid in sorted(first_failed - set(taken)):
+            # RULE: a named session that came up after its wake counted as failed is told
+            if sid in running or jobs.still_starting(sid[:8], daemon_log):
+                taken[sid] = wake_at_start.NAMED
+                waited_for.add(sid)
         # One the bridge also saw running is woken with the interrupted sessions when its own wake
         # failed. It has start-up steps like any session named to wake at start.
         # RULE: a named session its second wake brought back is told to run its start-up steps
@@ -2135,6 +2146,8 @@ def build_server(
 
     # The interrupted sessions whose wake started a copy instead, each with the copy's short id.
     copies: dict[str, str] = {}
+    # The sessions waited for after their one wake was answered as failed, with no wake accepted.
+    waited_for: set[str] = set()
 
     def still_down() -> list[tuple[str, str, str, str]]:
         running_now()
@@ -2163,6 +2176,10 @@ def build_server(
                 deadline = time.monotonic() + RESUMED_SECONDS  # the bridge itself is bringing it back
             await asyncio.sleep(0.2)
         for sid in unseen:
+            # Its one wake's own reason says what holds it, such as a prompt it stopped at.
+            # RULE: a session waited for after one failed wake is reported with that wake's reason
+            if sid in waited_for:
+                continue
             why = (
                 f"Claude Code accepted the wake, but didn't list it as running within {RESUMED_SECONDS:.0f} s."
                 " It may have started a copy under another id, or still be bringing the session up, so look"
