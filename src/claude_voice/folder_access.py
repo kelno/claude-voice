@@ -249,7 +249,11 @@ def _replaced(config: Path, before: bytes, data: dict[str, Any]) -> bool:
     text = re.sub("[\ud800-\udfff]", lambda half: f"\\u{ord(half[0]):04x}", text)
     staged = config.with_name(f"{config.name}.claude-voice-{os.getpid()}")
     try:
-        staged.write_text(text, encoding="utf-8", newline="")
+        # It holds the owner's account details, and a file written plainly is open to everyone on the computer.
+        # RULE: claude code's config stays the owner's alone when the bridge writes it
+        handle = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(handle, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
         # RULE: what Claude Code writes to its config meanwhile is kept when a folder is trusted
         if config.read_bytes() != before:
             return False

@@ -5,6 +5,10 @@ one; each message helper runs in a folder of its own, so the file grew by one en
 """
 
 import json
+import stat
+import sys
+
+import pytest
 
 from claude_voice import folder_access
 
@@ -53,3 +57,13 @@ def test_a_config_holding_half_a_character_is_rewritten_as_it_was(tmp_path):
     assert folder_access.forget_gone_helpers(PREFIX, config) == 1
     assert json.loads(config.read_text(encoding="utf-8"))["projects"] == {"/mine": {"history": "Så bra \ud83d"}}
     assert [p.name for p in tmp_path.iterdir()] == ["claude.json"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps no such file mode")
+def test_claude_code_s_config_stays_the_owner_s_alone_when_the_bridge_writes_it(tmp_path):
+    config = config_with(tmp_path / "claude.json", {(tmp_path / f"{PREFIX}side-gone").as_posix(): {}})
+    config.chmod(0o600)
+    assert folder_access.forget_gone_helpers(PREFIX, config) == 1
+    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    folder_access.trust_new_folder(tmp_path / "new", config)
+    assert stat.S_IMODE(config.stat().st_mode) == 0o600
