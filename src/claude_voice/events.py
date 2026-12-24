@@ -17,7 +17,7 @@ from . import procs
 from .store import Store
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS live_snapshot(name TEXT PRIMARY KEY, status TEXT, session_id TEXT);
+CREATE TABLE IF NOT EXISTS live_snapshot(name TEXT, status TEXT, session_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS feed(
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL NOT NULL,
@@ -28,6 +28,26 @@ CREATE TABLE IF NOT EXISTS feed(
 );
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
+
+
+def _keyed_by_session(db: Any) -> None:
+    """Convert a last look kept by session name, as it was until 2026-12-24, to one kept by session
+    id. A row without an id is dropped: it names no session the bridge could wake."""
+    columns = db.execute("PRAGMA table_info(live_snapshot)").fetchall()
+    if not any(column[1] == "name" and column[5] for column in columns):
+        return
+    with db:
+        # sqlite3 opens no transaction for a table change by itself, and a conversion left half done
+        # already has its new key: the next start would take it for done, with the last look empty.
+        # RULE: a conversion of the last look that breaks off leaves it as it was
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("ALTER TABLE live_snapshot RENAME TO live_snapshot_by_name")
+        db.execute(SCHEMA.strip().splitlines()[0])
+        db.execute(
+            "INSERT OR IGNORE INTO live_snapshot"
+            " SELECT name, status, session_id FROM live_snapshot_by_name WHERE session_id IS NOT NULL"
+        )
+        db.execute("DROP TABLE live_snapshot_by_name")
 
 
 def read_registry(live_dir: Path) -> list[dict[str, Any]]:
@@ -66,6 +86,7 @@ class LiveWatcher:
     ) -> None:
         self.db = store.db
         self.db.executescript(SCHEMA)
+        _keyed_by_session(self.db)
         self.live_dir = live_dir
         self.root = Path(root).resolve()
         self.clock = clock
@@ -87,33 +108,38 @@ class LiveWatcher:
 
     def check(self) -> list[dict[str, Any]]:
         """Diff the running sessions against the last look; record and return the changes."""
+        # By session id: by name, of two running sessions with one name only one was kept, and after
+        # a shutdown the other was neither woken nor reported as left down.
         now = {}
         for d in read_live(self.live_dir):
             folder = self._folder(d.get("cwd"))
-            if folder is not None and d.get("name"):
-                now[d["name"]] = (d.get("status"), d.get("sessionId"), folder)
+            # RULE: two running sessions with one name are both kept in the last look
+            if folder is not None and d.get("name") and d.get("sessionId"):
+                now[str(d["sessionId"])] = (d.get("status"), d["name"], folder)
 
-        before = {r[0]: (r[1], r[2]) for r in self.db.execute("SELECT * FROM live_snapshot").fetchall()}
+        rows = self.db.execute("SELECT name, status, session_id FROM live_snapshot").fetchall()
+        before = {r[2]: (r[1], r[0]) for r in rows}
         baselined = self.db.execute("SELECT 1 FROM meta WHERE key='baselined'").fetchone()
 
         changes: list[tuple[str, str, str | None, str | None]] = []
         if baselined:
-            for name, (status, _, folder) in now.items():
-                if name not in before:
+            # RULE: a session that comes back under a new id is said ended then started
+            for sid in before.keys() - now.keys():
+                changes.append((before[sid][1], "ended", None, None))
+            for sid, (status, name, folder) in now.items():
+                if sid not in before:
                     changes.append((name, "started", status, folder))
-                elif before[name][0] != status:
-                    kind = _transition(before[name][0], status)
+                elif before[sid][0] != status:
+                    kind = _transition(before[sid][0], status)
                     if kind:
                         changes.append((name, kind, status, folder))
-            for name in before.keys() - now.keys():
-                changes.append((name, "ended", None, None))
 
         ts = self.clock()
         with self.db:
             self.db.execute("DELETE FROM live_snapshot")
             self.db.executemany(
                 "INSERT INTO live_snapshot VALUES(?,?,?)",
-                [(n, s, sid) for n, (s, sid, _) in now.items()],
+                [(name, status, sid) for sid, (status, name, _) in now.items()],
             )
             self.db.execute("INSERT OR IGNORE INTO meta VALUES('baselined','1')")
             seqs: list[int] = []

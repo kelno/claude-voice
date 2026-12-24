@@ -1,0 +1,5 @@
+[[rule]]
+name = "a conversion of the last look that breaks off leaves it as it was"
+file = "src/claude_voice/events.py"
+find = 'db\.execute\("BEGIN IMMEDIATE"\)$'
+replace = 'pass'

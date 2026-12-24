@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session that comes back under a new id is said ended then started"
+file = "src/claude_voice/events.py"
+find = '^            for sid in before\.keys\(\) - now\.keys\(\):$'
+replace = '            for sid in reversed(()):'

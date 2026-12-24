@@ -1,0 +1,5 @@
+[[rule]]
+name = "two running sessions with one name are both kept in the last look"
+file = "src/claude_voice/events.py"
+find = 'now\[str\(d\["sessionId"\]\)\] = \(d\.get\("status"\), d\["name"\], folder\)$'
+replace = 'now[d["name"]] = (d.get("status"), d["name"], folder)'

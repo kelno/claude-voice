@@ -393,3 +393,74 @@ async def test_a_claude_code_command_that_outlasts_its_time_is_ended_and_said(tm
         )
     pid = int((tmp_path / "pid").read_text(encoding="utf-8"))
     assert not procs.alive(pid)
+
+
+def running(live, cwd, name, sid):
+    from live_files import live_session, session_pid
+
+    live.mkdir(exist_ok=True)
+    record = {"pid": session_pid(live, sid), "sessionId": sid, "cwd": str(cwd), "name": name}
+    live_session(live, {**record, "kind": "bg", "status": "idle"})
+
+
+def test_two_running_sessions_with_one_name_are_both_kept_in_the_last_look(tmp_path):
+    # Kept by name, only one of them was remembered, so after a shutdown the other was neither
+    # woken nor reported as left down. 19 of the 673 job records on the owner's PC shared a name
+    # (2026-12-24).
+    from claude_voice.events import LiveWatcher
+
+    work, store = setup(tmp_path)
+    for sid in ("sid-a", "sid-b"):
+        running(tmp_path / "live", work, "Shaman*", sid)
+    watcher = LiveWatcher(store, tmp_path / "live", work)
+    assert watcher.check() == []
+    assert watcher.last_seen_live() == {"sid-a", "sid-b"}
+    running(tmp_path / "live", work, "Other", "sid-c")
+    assert [(e["session"], e["kind"]) for e in watcher.check()] == [("Other", "started")]
+
+
+def test_a_last_look_kept_by_name_is_converted_once(tmp_path):
+    from claude_voice.events import LiveWatcher
+
+    work, store = setup(tmp_path)
+    with store.db:
+        store.db.execute("CREATE TABLE live_snapshot(name TEXT PRIMARY KEY, status TEXT, session_id TEXT)")
+        store.db.execute("INSERT INTO live_snapshot VALUES('Shaman*', 'idle', 'sid-a'), ('Old', 'idle', NULL)")
+    watcher = LiveWatcher(store, tmp_path / "live", work)
+    assert watcher.last_seen_live() == {"sid-a"}
+    with store.db:  # two sessions under one name now fit
+        store.db.execute("INSERT INTO live_snapshot VALUES('Shaman*', 'idle', 'sid-b')")
+    assert LiveWatcher(store, tmp_path / "live", work).last_seen_live() == {"sid-a", "sid-b"}
+
+
+def test_a_conversion_of_the_last_look_that_breaks_off_leaves_it_as_it_was(tmp_path):
+    # Half done, the table already had its new key, so the next start took it for converted: the
+    # last look was empty, and no interrupted session was woken or reported.
+    import sqlite3
+
+    from claude_voice.events import LiveWatcher
+
+    work, store = setup(tmp_path)
+    with store.db:
+        store.db.execute("CREATE TABLE live_snapshot(name TEXT PRIMARY KEY, status TEXT, session_id TEXT)")
+        store.db.execute("INSERT INTO live_snapshot VALUES('Shaman*', 'idle', 'sid-a')")
+    refuse_drop = lambda action, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_DROP_TABLE else sqlite3.SQLITE_OK  # noqa: E731
+    store.db.set_authorizer(refuse_drop)
+    with pytest.raises(sqlite3.DatabaseError):
+        LiveWatcher(store, tmp_path / "live", work)
+    store.db.set_authorizer(None)
+    assert LiveWatcher(store, tmp_path / "live", work).last_seen_live() == {"sid-a"}
+
+
+def test_a_session_that_comes_back_under_a_new_id_is_said_ended_then_started(tmp_path):
+    # Said the other way round, the last thing read was that a running session had ended.
+    from claude_voice.events import LiveWatcher
+
+    work, store = setup(tmp_path)
+    running(tmp_path / "live", work, "Shaman*", "sid-a")
+    watcher = LiveWatcher(store, tmp_path / "live", work)
+    watcher.check()
+    for old in (tmp_path / "live").iterdir():
+        old.unlink()
+    running(tmp_path / "live", work, "Shaman*", "sid-b")
+    assert [(e["session"], e["kind"]) for e in watcher.check()] == [("Shaman*", "ended"), ("Shaman*", "started")]
