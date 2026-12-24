@@ -205,6 +205,11 @@ def test_a_started_session_does_not_inherit_the_identity_of_the_session_that_sta
     assert env == {"HOME": "/home/x", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1", "WAYLAND_DISPLAY": "wayland-0"}
 
 
+def test_a_started_session_does_not_get_the_bridge_s_own_settings():
+    own = {"CLAUDE_VOICE_TOKEN": "x", "CLAUDE_VOICE_DB": "/live.db", "INVOCATION_ID": "1"}
+    assert transcripts.clean_env({"HOME": "/home/x", **own}) == {"HOME": "/home/x"}
+
+
 def test_a_window_runs_claude_code_through_the_owners_login_shell():
     """So it gets the owner's PATH and settings from their shell files, as a terminal they open does."""
     terminal = ["gnome-terminal", "--working-directory=/src/app", "--"]

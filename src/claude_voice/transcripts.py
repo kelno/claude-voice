@@ -1160,7 +1160,13 @@ INHERITED = frozenset(
 
 
 def clean_env(env: Mapping[str, str]) -> dict[str, str]:
-    """The environment for a new session: everything but the starting session's identity."""
+    """The environment for a new session: everything but the starting session's identity and the
+    bridge's own settings, which are for the bridge alone: a command a session runs, such as a second
+    bridge it tests, would take them for its own. A background session gets its environment from
+    Claude Code's daemon, not from the command that asks for it, so what this drops is what the daemon
+    never gets when that command is the one that starts it (jobs.daemon_settings tells)."""
+    # RULE: a started session does not get the bridge's own settings
+    env = {k: v for k, v in env.items() if not k.startswith("CLAUDE_VOICE_") and k != "INVOCATION_ID"}
     # RULE: a started session does not inherit the identity of the session that started it
     return {k: v for k, v in env.items() if k not in INHERITED}
 

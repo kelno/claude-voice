@@ -373,6 +373,19 @@ def _replace_record(path: Path, record: dict[str, Any]) -> None:
 
 # Claude Code's background manager writes here when it starts and closes background sessions.
 DAEMON_LOG = Path.home() / ".claude" / "daemon.log"
+DAEMON_LOCK = Path.home() / ".claude" / "daemon.lock"
+
+
+def daemon_settings(lock: Path = DAEMON_LOCK, proc: Path = Path("/proc")) -> list[str]:
+    """The names of the bridge's settings in the environment of Claude Code's daemon, which every
+    background session gets from it: never a value. Empty when it runs without any, isn't running, or
+    can't be looked at, as on Windows."""
+    try:
+        pid = int(json.loads(lock.read_text(encoding="utf-8"))["pid"])
+        given = (proc / str(pid) / "environ").read_bytes().split(b"\0")
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return sorted(e.split(b"=", 1)[0].decode(errors="replace") for e in given if e.startswith(b"CLAUDE_VOICE_"))
 
 
 _RETIRE = re.compile(r"^\[(\S+?)\] \[bg\] bg retire (\S+?):(.*)$")

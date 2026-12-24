@@ -7753,6 +7753,23 @@ def _served_page_secret(path: Path) -> page_secret.PageSecret | None:
     return page_secret.PageSecret(path) if path.exists() else None
 
 
+DAEMON_HOLDS = (
+    "Claude Code's background daemon was started with the bridge's own settings in its environment ({names}), so every"
+    " background session it starts gets them, until the daemon is started again: at the next boot, or once"
+    " `claude daemon stop --any` has stopped it with every background session."
+)
+
+
+def drop_own_settings() -> None:
+    """Take the bridge's settings out of its own environment, once it is built from them. The SDK gives its
+    helpers and the side sessions a copy of it, which it can add to and not take from. The settings
+    file's place stays, since the bridge reads that file again as it runs."""
+    for name in [n for n in os.environ if n.startswith("CLAUDE_VOICE_") and n != "CLAUDE_VOICE_CONFIG"]:
+        # RULE: the programs the bridge runs do not get its settings
+        del os.environ[name]
+    os.environ.pop("INVOCATION_ID", None)  # systemd's mark of the bridge's own start
+
+
 def serve_forever(cfg: Config) -> None:
     """Run the bridge with a checked configuration until stopped."""
     transcripts.configure_courier(cfg.courier_name)
@@ -7767,7 +7784,9 @@ def serve_forever(cfg: Config) -> None:
         grant_for=session_modes.session_grant,
     )
     if cfg.transport == "stdio":
-        build_server(manager, proof=cfg.proof).run("stdio")
+        stdio = build_server(manager, proof=cfg.proof)
+        drop_own_settings()
+        stdio.run("stdio")
         return
 
     token = cfg.token or ""
@@ -7803,6 +7822,9 @@ def serve_forever(cfg: Config) -> None:
     app = build_app(server, cfg.public_hosts, ui_origins=cfg.ui_origins, ui_dir=cfg.ui_dir)
     configure_logging(cfg.db.parent / LOG_FILE)
     envfile.warn(log)
+    # RULE: a daemon holding the bridge's settings is said at the bridge's start
+    if held := jobs.daemon_settings():
+        log.warning(DAEMON_HOLDS.format(names=", ".join(held)))
     if cfg.local_port is not None:
         warn_forwarded_local_port(cfg.local_port)
     calls = calllog.CallLog(
@@ -7817,6 +7839,7 @@ def serve_forever(cfg: Config) -> None:
     except Exception:  # the log must never keep the bridge from starting
         log.exception("the call log could not start; calls are not logged")
     try:
+        drop_own_settings()
         hook_socket = None if sys.platform == "win32" else phone_hook.PROMPTS_SOCKET.expanduser()
         web_server(app, cfg.host, cfg.port, cfg.local_port, hook_socket=hook_socket).run()
     finally:
