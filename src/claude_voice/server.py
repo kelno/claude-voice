@@ -4717,9 +4717,13 @@ def build_server(
         In those cases, or should Claude Code start a copy itself, copied_from names the original, which you say
         to the owner.
         claude_code_note is Claude Code's own remark, and app_url is the link that opens it in the Claude app."""
+        # All of them, since one of any age can be resumed, and off the event loop: reading them takes
+        # over half a second for the 2,100 on the owner's PC.
+        # RULE: a conversation is resumed however many are newer
+        listed = {c.session_id: c for c in await asyncio.to_thread(conversations)}
         if label is not None and not owner_chose:
             # RULE: an agent cannot resume the owner's session under another name
-            was = name_before(claude_session_id)
+            was = name_before(claude_session_id, listed.get(claude_session_id))
             if renames.refused(was, renames.clean(label)) == "owners":
                 raise ToolError(OWNERS_LABEL_REFUSAL.format(name=was))
             refuse_name(was, renames.clean(label))
@@ -4729,7 +4733,7 @@ def build_server(
             label = None  # the copy runs under its own name
         elif label is None:
             # RULE: a resume without a label keeps the name it had
-            label = name_before(claude_session_id) or None
+            label = name_before(claude_session_id, listed.get(claude_session_id)) or None
         live = next((d for d in live_sessions() if d.get("sessionId") == claude_session_id), None)
         # RULE: a conversation still running is not started again
         if live is not None:
@@ -4744,7 +4748,7 @@ def build_server(
                 **({"copied_from": original} if original != claude_session_id else {}),
             }
         if folder is None or original != claude_session_id:
-            match = next((c for c in conversations(limit=1000) if c.session_id == claude_session_id), None)
+            match = listed.get(claude_session_id)
             if match is None:
                 raise ToolError(f"No Claude Code conversation with id {claude_session_id}")
             folder = match.cwd or ""
@@ -6012,15 +6016,15 @@ def build_server(
         log.info("renamed %s -> %s (%s); Claude Code: %s", old, new_name, sid, claude_code)
         return {"name": new_name, "was": old, "claude_session_id": sid, "claude_code": claude_code, "note": note}
 
-    def name_before(claude_session_id: str) -> str:
+    def name_before(claude_session_id: str, talk: SDKSessionInfo | None) -> str:
         """The name a conversation that isn't running had: the owner's, when any of the names it is known by
         holds the asterisk (the bridge's own, a rename in a window being the bridge's only, its job record's,
-        or Claude Code's title for it), otherwise the bridge's or Claude Code's."""
+        or Claude Code's title for it, in `talk`, its entry among Claude Code's conversations), otherwise the
+        bridge's or Claude Code's."""
         store = manager.store
         names = [store.renamed().get(claude_session_id, (None, None))[1]]
         found = every_session.known(store, claude_session_id, jobs_dir)
         names.append(found["name"] if found else None)
-        talk = next((c for c in conversations(limit=1000) if c.session_id == claude_session_id), None)
         names.append(talk.custom_title if talk else None)
         given = [str(n) for n in names if n]
         return next((n for n in given if renames.is_marked(n)), given[0] if given else "")

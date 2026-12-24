@@ -273,6 +273,34 @@ async def test_a_wake_is_refused_when_claude_code_s_listing_failed(tmp_path, wor
     assert "exited 1: daemon unavailable" in out.content[0].text and "wasn't resumed" in out.content[0].text
 
 
+async def test_a_conversation_is_resumed_however_many_are_newer(tmp_path, world):
+    """Only the newest 1,000 were looked through, so one list_claude_conversations found by name came
+    back as "No Claude Code conversation with id"."""
+    from test_server import FakeConversations, conversation
+
+    billing = str(world[0] / "billing")
+    newer = [conversation(f"{i:08d}-0000-4000-8000-000000000000", billing, f"Work {i}", i) for i in range(1000)]
+    m = SessionManager(Store(tmp_path / "b.db"), project_root=world[0], client_factory=FakeClaude())
+    starter = Starter(world[1])
+
+    async def known():
+        return {OLD}
+
+    server = build_server(
+        m,
+        conversations=FakeConversations([*newer, conversation(OLD, billing, "Invoice export", 9999)]),
+        live_dir=world[1],
+        start_background=starter,
+        wake_background=starter.wake,
+        start_seconds=1.0,
+        background_sessions=known,
+    )
+    async with Client(server) as c:
+        out = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not out.is_error, out.content
+    assert [sid for _, sid in starter.woken] == [OLD]
+
+
 async def test_a_conversation_still_running_is_not_started_again(tmp_path, world):
     # Seen 2026-11-13: an archived session still ran in the background; waking it made Claude Code
     # start a copy under the same name, and messages to that name then reached neither.

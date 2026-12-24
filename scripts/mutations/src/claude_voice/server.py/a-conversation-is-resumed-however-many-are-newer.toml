@@ -1,0 +1,5 @@
+[[rule]]
+name = "a conversation is resumed however many are newer"
+file = "src/claude_voice/server.py"
+find = 'asyncio\.to_thread\(conversations\)'
+replace = 'listed = {c.session_id: c for c in await asyncio.to_thread(conversations, limit=1000)}'
