@@ -730,6 +730,53 @@ async def test_a_session_running_once_the_wakes_are_over_is_not_reported_as_left
     assert not_woken(tmp_path) == [] and failures(sent) == []
 
 
+async def test_a_named_session_its_second_wake_brought_back_is_told_to_run_its_start_up_steps(tmp_path, monkeypatch):
+    # Its first wake, as a session named to wake at start, failed, and only those wakes were
+    # followed by the message, so it came back from the wake of the interrupted sessions and sat
+    # idle with its start-up steps not run.
+    sent, deliver = recorder()
+
+    class Flaky(Starter):
+        async def wake(self, cwd, session_id):
+            if not self.woken:
+                self.woken.append((cwd, session_id))
+                raise RuntimeError("first try failed")
+            return await super().wake(cwd, session_id)
+
+    starter = Flaky(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(tmp_path, monkeypatch, ended, starter, was_live=[COORDINATOR], deliver=deliver)
+    async with Client(srv) as c:
+        await until(lambda: told(sent))
+        await asyncio.sleep(0.2)  # room for a second, wrong message
+        await c.list_tools()
+    assert len(starter.woken) == 2
+    assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
+
+
+async def test_an_interrupted_session_its_wake_brought_back_is_not_told_to_run_start_up_steps(tmp_path, monkeypatch):
+    # Only a session named to wake at start has start-up steps the bridge knows of.
+    sent, deliver = recorder()
+
+    class Two(Starter):
+        async def wake(self, cwd, session_id):
+            if session_id != OTHER:
+                return await super().wake(cwd, session_id)
+            self.woken.append((cwd, session_id))
+            self.registered(cwd, "Other", OTHER)
+
+    starter = Two(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, work, _ = served(tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver)
+    knows_other(tmp_path, work)
+    async with Client(srv) as c:
+        await until(lambda: len(starter.woken) == 2 and told(sent))
+        await asyncio.sleep(0.2)
+        await c.list_tools()
+    assert sorted(sid for _, sid in starter.woken) == sorted([COORDINATOR, OTHER])
+    assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
+
+
 async def test_a_session_both_wakes_left_down_is_reported_once(tmp_path, monkeypatch):
     from claude_voice import server
 

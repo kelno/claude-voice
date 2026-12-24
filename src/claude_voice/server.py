@@ -2094,6 +2094,7 @@ def build_server(
         taken.update(dict.fromkeys(resumed, wake_at_start.NAMED))
         # RULE: a session woken at the bridge's start is told to run its start-up steps
         telling = [asyncio.create_task(told_at_start(sid)) for sid in resumed]
+        first_failed = {sid for sid, _, woken_as, _ in left_down.values() if woken_as == wake_at_start.NAMED}
         await wake_interrupted(
             manager.store,
             background_jobs,
@@ -2104,6 +2105,10 @@ def build_server(
             starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
             not_woken=functools.partial(not_woken_at_start, wake_at_start.INTERRUPTED),
         )
+        # One the bridge also saw running is woken with the interrupted sessions when its own wake
+        # failed. It has start-up steps like any session named to wake at start.
+        # RULE: a named session its second wake brought back is told to run its start-up steps
+        telling += [asyncio.create_task(told_at_start(sid)) for sid in sorted(first_failed & set(taken))]
         await asyncio.gather(*telling)
 
     # The sessions a wake of this start failed for, by id (by name when no session has it), each
