@@ -373,7 +373,7 @@ async def test_a_session_being_restarted_in_place_is_not_stopped(world, monkeypa
         out = (await c.call_tool("stop_active_session", {"name": "billing", "even_unread": True})).structured_content
         held.set()
         await until(lambda: ("wake", "sid-1") in done)
-    assert out == {"name": "billing", "status": "restarting"}
+    assert out["status"] == "restarting" and "starts it again itself" in out["note"]
     assert [step for step, _ in done].count("stop") == 1
 
 

@@ -23,7 +23,7 @@ from mcp.client import Client
 from test_confirm import call, outcome, reached, transcript
 
 from claude_voice import compacting as compactions
-from claude_voice import config, confirm, connectors, jobs, procs, server, transcripts
+from claude_voice import config, confirm, connectors, following, jobs, procs, server, transcripts
 from claude_voice.jobs import wake_background as the_real_wake  # the suite swaps jobs.wake_background
 from claude_voice.server import build_server, compact_when_idle
 from claude_voice.sessions import SessionManager
@@ -1071,6 +1071,94 @@ async def test_a_session_just_sent_a_message_is_not_restarted_in_place(tmp_path,
     assert steps(bridge) == ["told"]
 
 
+async def test_a_session_that_started_a_turn_since_is_not_restarted_in_place(tmp_path, monkeypatch):
+    """The connectors check saw it at rest and waited on claude.ai; the owner typed in it meanwhile, and
+    the restart's stop ended that turn."""
+    bridge = held_restart_bridge(tmp_path, monkeypatch)
+    async with reached(bridge["build"]()) as app:
+        await asyncio.wait_for(bridge["asked"].wait(), 10)
+        assert app
+        (bridge["live"] / "7.json").write_text(
+            json.dumps({**bridge["entry"], "status": "busy"}), encoding="utf-8", newline=""
+        )
+        bridge["go"].set()
+        await until(lambda: False, tries=10)  # room for a wrong restart
+    assert steps(bridge) == []
+
+
+def followed_desk(bridge):
+    """A relay's handle that the next send makes follow the session."""
+    bridge["store"].set_setting("relay_handles", {"Juniper": {"used": time.time(), "sessions": {}}})
+    bridge["store"].record_started("sid-7", "desk", bridge["cwd"])
+    return {"handle": "Juniper"}
+
+
+@pytest.mark.parametrize("named", [{}, {"session": "desk"}])
+async def test_a_followed_session_being_restarted_in_place_is_not_taken_for_ended(tmp_path, monkeypatch, named):
+    """The relay was told it had ended, with every reply read, and stopped following it."""
+    bridge = held_restart_bridge(tmp_path, monkeypatch)
+    handle = followed_desk(bridge)
+    bridge["waking"].clear()
+    async with reached(bridge["build"]()) as app:
+        await asyncio.wait_for(bridge["asked"].wait(), 10)
+        await call(app, "message_active_session", {"session": "desk", "message": "Report", **handle})
+        await asyncio.sleep(0.3)  # past the moment a message holds the restart back
+        bridge["go"].set()
+        await until(lambda: "stop" in steps(bridge) and not (bridge["live"] / "7.json").exists())
+        away = outcome(await call(app, "wait_for_session", {"wait_seconds": 0.2, **named, **handle}))
+        read = await call(app, "read_session_output", {"session": "desk"})
+        bridge["waking"].set()
+        await until(lambda: (bridge["live"] / "7.json").exists())
+        listed = outcome(await call(app, "list_active_sessions", handle))
+    assert away["status"] == ("restarting" if named else "still_working")
+    assert "desk (restarting): nothing new" in away["news"]
+    assert "is being restarted in place" in read["content"][0]["text"]
+    assert "desk (idle): nothing new" in listed["news"]
+
+
+async def test_a_wait_on_a_named_session_goes_on_through_its_restart_in_place(tmp_path, monkeypatch):
+    bridge = held_restart_bridge(tmp_path, monkeypatch)
+    handle = followed_desk(bridge)
+    bridge["waking"].clear()
+    async with reached(bridge["build"]()) as app:
+        await asyncio.wait_for(bridge["asked"].wait(), 10)
+        await call(app, "message_active_session", {"session": "desk", "message": "Report", **handle})
+        await asyncio.sleep(0.3)
+        waiting = asyncio.ensure_future(
+            call(app, "wait_for_session", {"session": "desk", "after": 0, "wait_seconds": 2, **handle})
+        )
+        await asyncio.sleep(0.1)
+        bridge["go"].set()
+        await until(lambda: "stop" in steps(bridge))
+        await asyncio.sleep(0.6)  # the wait looks while nothing is listed
+        bridge["waking"].set()
+        await until(lambda: "wake" in steps(bridge))
+        out = outcome(await waiting)
+    assert out["status"] == "still_working" and out["session_ended"] is False
+
+
+async def test_a_session_the_bridge_is_about_to_have_go_on_is_not_said_to_have_ended_silent(tmp_path, monkeypatch):
+    """Woken from its compaction, it sits idle until it is told to carry on, up to half a minute later."""
+    monkeypatch.setattr(following, "SILENT_SECONDS", 0.2)
+    monkeypatch.setattr(following, "SILENT_UNLANDED_SECONDS", 0.2)
+    monkeypatch.setattr(server, "RELISTED_SECONDS", 2.0)
+    monkeypatch.setattr(compactions, "JUST_MESSAGED_SECONDS", 0.1)
+    bridge = compact_bridge(tmp_path, monkeypatch, writing_grace=0.0)
+    handle = followed_desk(bridge)
+    linked = {**bridge["entry"], "bridgeSessionId": "session_x"}
+    listed = bridge["live"] / "7.json"
+    listed.write_text(json.dumps({**linked, "status": "busy"}), encoding="utf-8", newline="")
+    bridge["woken"].update(bridge["entry"], status="idle")
+    async with reached(bridge["build"]()) as app:
+        await call(app, "message_active_session", {"session": "desk", "message": "Compact, then report", **handle})
+        await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
+        listed.write_text(json.dumps({**linked, "status": "idle"}), encoding="utf-8", newline="")
+        await until(lambda: "wake" in steps(bridge))
+        out = outcome(await call(app, "wait_for_session", {"wait_seconds": 1, **handle}))
+        assert steps(bridge).count("told") == 1  # not yet told to carry on
+    assert out["status"] == "still_working" and "wrote nothing" not in out["next_step"]
+
+
 async def test_a_session_woken_from_its_compaction_can_be_restarted_in_place(tmp_path, monkeypatch):
     # Once listed in the background again, it is back, and the connectors check restarts it like any
     # other session when it came back without its claude.ai connectors (the review of 2026-12-08).
@@ -1447,13 +1535,13 @@ async def test_a_compaction_its_session_s_stop_outlasted_is_over_whatever_comes_
 
 async def restart_under_way(bridge, app):
     """A compaction scheduled for the session, held back by its turn, and the connectors check's
-    restart in place, past its look at the session at rest, begun: its stop made."""
+    restart in place begun, its stop made, once that turn has ended and before the compaction looks."""
     await asyncio.wait_for(bridge["asked"].wait(), 10)
-    (bridge["live"] / "7.json").write_text(
-        json.dumps({**bridge["entry"], "status": "busy"}), encoding="utf-8", newline=""
-    )
+    listed = bridge["live"] / "7.json"
+    listed.write_text(json.dumps({**bridge["entry"], "status": "busy"}), encoding="utf-8", newline="")
     asked = outcome(await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact"))
     assert asked["status"] == "scheduled"
+    listed.write_text(json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline="")
     bridge["go"].set()
     await until(lambda: "stop" in steps(bridge))
 
@@ -1469,6 +1557,7 @@ def held_restart_bridge(tmp_path, monkeypatch):
         return True
 
     bridge = mended_bridge(tmp_path, monkeypatch, claude_ai_answers)
+    monkeypatch.setattr(server, "COMPACT_POLL_SECONDS", 1.0)  # between two looks, the restart comes first
     return bridge | {"asked": asked, "go": go}
 
 

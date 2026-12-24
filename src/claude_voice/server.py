@@ -1456,6 +1456,21 @@ COMPACT_GIVE_UP_SECONDS = 1800.0  # how long it waits for that turn to end befor
 # works (Claude Code 2.1.325, tested 2026-11-14, ledger F94).
 RELISTED_SECONDS = 30.0
 # Said to the sender of a message for a session the bridge is restarting in place.
+
+
+class NotAsked(ToolError):
+    """A resume refused before Claude Code was asked for any wake, so trying again starts no copy."""
+
+
+RESTARTING = "restarting"  # a session's status while the bridge restarts it in place
+STOP_LATER = (
+    "The bridge is {doing} it and starts it again itself, usually within two minutes, so it isn't stopped. Call this "
+    "again then."
+)
+RESTARTING_AWAY = (
+    "'{name}' is being restarted in place, which means the bridge stopped it and starts it again itself, keeping"
+    " its conversation, usually in under a minute, so try again then."
+)
 RESTARTING_NOT_SENT = (
     "'{name}' is being restarted in place, which means the bridge stopped it and starts it again itself, keeping"
     " its conversation, usually in under a minute. The message wasn't sent, so send it again then."
@@ -2970,8 +2985,8 @@ def build_server(
         # Unlisted while it is compacted, it was said to have ended and dropped (the review of
         # 2026-12-05, ledger F340).
         # RULE: a followed session being compacted is not taken for ended
-        if under_way.now(sid, d):
-            return [f"{mark.get('name') or name} ({compactions.STATUS}): nothing new"]
+        if (away := coming_back(sid, d)) is not None:
+            return [f"{mark.get('name') or name} ({away}): nothing new"]
         if d is None:
             del mine()[sid]  # said once, then dropped, since it can't be read any more
             unread = any(
@@ -3026,7 +3041,7 @@ def build_server(
         """A quietly followed session's entry in the news line: only a new finished turn the
         relay hasn't read, with who started it; nothing otherwise."""
         # RULE: a quiet follow of a session being compacted is kept
-        if under_way.now(sid, d):  # it is back within minutes, as it was
+        if coming_back(sid, d) is not None:  # it is back within minutes, as it was
             return []
         if d is None:
             del mine()[sid]  # it ended: nothing more to follow
@@ -4427,13 +4442,12 @@ def build_server(
         # woken by the bridge anyway (the review of 2026-12-05, ledger F340).
         # RULE: a session being compacted is not stopped
         if being_compacted(name) is not None:
-            return {"name": name, "status": compactions.STATUS}
+            return {"name": name, "status": compactions.STATUS, "note": STOP_LATER.format(doing="compacting")}
         target = named_for_voice(live_sessions(), name)
-        known = target or every_session.known(store, by_number(name), jobs_dir, last_active) or {}
         # Stopped a second time, it was reported stopped, and the restart then woke it.
         # RULE: a session being restarted in place is not stopped
-        if str(known.get("sessionId") or known.get("claude_session_id")) in restarting:
-            return {"name": name, "status": "restarting"}
+        if being_restarted(name) is not None:
+            return {"name": name, "status": RESTARTING, "note": STOP_LATER.format(doing="restarting")}
         if target is None:
             return {"name": name, "status": "not_running"}
         sid = str(target.get("sessionId"))
@@ -4551,6 +4565,33 @@ def build_server(
         rows += [r for sid, r in compacted.items() if sid not in listed]
         found = named_for_voice(rows, session)
         return found if found is not None and str(found.get("sessionId")) in compacted else None
+
+    def being_restarted(session: str) -> dict[str, Any] | None:
+        """The session `session` names while the bridge restarts it in place, with its name and whether
+        Claude Code still lists it; None when it names another or none."""
+        if not restarting:
+            return None
+        listed = named_for_voice(live_sessions(), session)
+        known = listed or every_session.known(store, by_number(session), jobs_dir, last_active) or {}
+        if str(known.get("sessionId") or known.get("claude_session_id")) not in restarting:
+            return None
+        return {"name": known.get("name"), "listed": listed is not None}
+
+    def brought_back(session: str) -> dict[str, Any] | None:
+        """The session `session` names while it is away for a compaction or a restart in place: its name
+        and which, as the status a wait gives; None when it isn't."""
+        if (compaction := being_compacted(session)) is not None:
+            return {"name": compaction["name"], "status": compactions.STATUS}
+        restart = being_restarted(session)
+        return {"name": restart["name"], "status": RESTARTING} if restart and not restart["listed"] else None
+
+    def coming_back(sid: str, d: dict[str, Any] | None) -> str | None:
+        """Which of the two has a session away that the bridge itself starts again, given Claude Code's
+        listing of it (`d`): its status then; None when neither does."""
+        if under_way.now(sid, d):
+            return compactions.STATUS
+        # RULE: a followed session being restarted in place is not taken for ended
+        return RESTARTING if d is None and sid in restarting else None
 
     @tool(annotations=READ_ONLY)
     def list_active_sessions(
@@ -4898,6 +4939,10 @@ def build_server(
             raise connectors.NotNow(compactions.AWAY.format(name=under_way.sessions[sid].name))
         # Claude Code may list a session at rest a moment after a message reached it, and the stop
         # would end the turn the message starts, as before a compaction (ledger F343).
+        # The connectors check saw it at rest, then waited for claude.ai to answer.
+        # RULE: a session that started a turn since is not restarted in place
+        if listed_now is not None and session_state(listed_now) != "idle":
+            raise connectors.NotNow(f"{d.get('name')} has started a turn")
         # RULE: a session just sent a message is not restarted in place
         if messaging.busy(sid):
             raise connectors.NotNow(f"a message has just reached {d.get('name')}")
@@ -5086,6 +5131,8 @@ def build_server(
         # RULE: a call to a session being compacted while claude code doesn't list it says it is being compacted
         if compaction is not None:
             return compactions.AWAY.format(name=compaction["name"])
+        if (restart := being_restarted(session)) is not None:
+            return RESTARTING_AWAY.format(name=restart["name"])
         known = every_session.known(store, session, jobs_dir, last_active)
         if known is None:
             return (
@@ -6416,9 +6463,10 @@ def build_server(
         At most 30 turns come back, and read_session_output(after=next_after) reads the rest while turns_left is
         above 0.
         status is "idle" (its turn has ended), "needs_input" or "needs_choice" (it waits for its user, and
-        prompt or question says what for), "still_working" (the wait ran out, so call again), "compacting" (the
-        bridge is compacting it and starts it again itself within two minutes, so call again then), "session_ended" or
-        "moved" (the conversation now lives in moved_to), or, with no session named, "nothing_to_wait_for"
+        prompt or question says what for), "still_working" (the wait ran out, so call again), "compacting" or
+        "restarting" (the bridge does that to it and starts it again itself within two minutes, so call again
+        then), "session_ended" or "moved" (the conversation now lives in moved_to), or, with no session named,
+        "nothing_to_wait_for"
         (returned at once, when no session you follow is working or has a turn you haven't read).
         reply_final means its turn ended with something new, and reply is whole up to 12,000 characters
         (reply_cut past that)."""
@@ -6439,7 +6487,7 @@ def build_server(
             for sid, mark in followed_now.items():
                 d = live.get(sid)
                 # RULE: a wait on all followed sessions waits through a compaction
-                if under_way.now(sid, d):  # unlisted then, or listed as the compaction's own process
+                if coming_back(sid, d) is not None:  # unlisted then, or listed as the compaction's own process
                     waited.append(str(mark.get("name") or sid))
                     continue
                 where = "ended" if d is None else follow_state(sid, mark, d)[0]
@@ -6478,13 +6526,13 @@ def build_server(
         # Meanwhile the compaction's own process, or nothing, is listed under its id: watched, the
         # session read as ended or not running (the review of 2026-12-05, ledger F340).
         # RULE: a wait on a session being compacted waits until it runs again
-        while (compaction := being_compacted(session)) is not None:
+        while (away := brought_back(session)) is not None:
             if clock() >= deadline:
                 # As still_working, it gave no sign the session wasn't running (the second review of 2026-12-05).
                 # RULE: a wait that runs out while its session is compacted says it is compacting
                 return {
-                    "status": compactions.STATUS,
-                    "session": compaction["name"],
+                    "status": away["status"],
+                    "session": away["name"],
                     "reply": "",
                     "reply_final": False,
                     "session_ended": False,
@@ -6545,7 +6593,9 @@ def build_server(
         # The compaction's stop ends the process the wait follows, which read as the session's end
         # (the second review of 2026-12-05): the wait goes on where it was, through the compaction.
         # RULE: a wait under way when its session's compaction begins waits through it
-        if now is None and under_way.now(sid, listing):
+        # Listed under a new process, it was restarted in place, or woken, between two looks.
+        # RULE: a wait on a named session goes on through its restart in place
+        if now is None and (listing is not None or coming_back(sid, listing) is not None):
             return await wait_on(sid, max(deadline - clock(), 0), start, max_chars)
         if now is None:
             status = "session_ended"
