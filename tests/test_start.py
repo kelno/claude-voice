@@ -168,14 +168,16 @@ async def test_a_former_background_session_is_woken_in_place_with_its_saved_opti
     assert out["claude_code_note"].startswith("note: woke session")
 
 
-def ran_in_a_window(projects, folder, entrypoint, *models):
+def ran_in_a_window(projects, folder, entrypoint, *models, efforts=()):
     """A conversation Claude Code has no job record of, begun in a terminal or the desktop app, with a
-    reply by each model."""
+    reply by each model, each at the effort of the same rank when one is given."""
     from claude_agent_sdk import project_key_for_directory
 
     path = projects / project_key_for_directory(str(folder)) / f"{OLD}.jsonl"
     path.parent.mkdir(parents=True)
     replies = [{"type": "assistant", "entrypoint": entrypoint, "message": {"model": m}} for m in models]
+    for reply, effort in zip(replies, efforts, strict=False):
+        reply["effort"] = effort
     entries = [{"type": "user", "entrypoint": entrypoint}, *replies]
     path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8", newline="")
 
@@ -214,6 +216,31 @@ async def test_a_window_conversation_that_names_no_model_is_resumed_on_claude_co
         await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert "model" not in starter.options[0]
     assert "no reply found in its conversation" in caplog.text
+
+
+@pytest.mark.parametrize("entrypoint", ["cli", "claude-desktop"])
+async def test_a_conversation_resumed_from_a_window_keeps_the_effort_it_last_ran_at(tmp_path, world, entrypoint):
+    # Given no effort, Claude Code resumes it at its default (tried 2026-12-23 with Claude Code
+    # 2.1.347: a conversation run at low came back at medium).
+    models = ("claude-opus-5-6", "claude-opus-5-6")
+    ran_in_a_window(tmp_path / "projects", world[0] / "billing", entrypoint, *models, efforts=("high", "low"))
+    starter = Starter(world[1])
+    async with Client(resuming(tmp_path, world, starter, projects_dir=tmp_path / "projects")) as c:
+        await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert starter.options[0]["effort"] == "low"
+
+
+@pytest.mark.parametrize("written", [None, "extreme", 3])
+async def test_an_effort_claude_code_doesn_t_know_is_left_out_of_a_resume(tmp_path, world, caplog, written):
+    # Claude Code refuses to start on an effort it doesn't know, so the session wouldn't come back.
+    caplog.set_level("INFO", logger="claude_voice")
+    efforts = () if written is None else (written,)
+    ran_in_a_window(tmp_path / "projects", world[0] / "billing", "cli", "claude-opus-5-6", efforts=efforts)
+    starter = Starter(world[1])
+    async with Client(resuming(tmp_path, world, starter, projects_dir=tmp_path / "projects")) as c:
+        out = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert not out.is_error and starter.options[0]["model"] == "opus" and not starter.options[0].get("effort")
+    assert "that names its effort, so Claude Code picks one" in caplog.text
 
 
 async def test_a_conversation_still_running_is_not_started_again(tmp_path, world):

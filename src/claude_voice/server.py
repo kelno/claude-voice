@@ -4627,6 +4627,7 @@ def build_server(
         It runs on the current model of the family its last reply came from, so one that last answered on an
         older Opus is now on today's Opus, and one that last answered on Fable is still on Fable, unless that was
         before the settings' fable_cutoff, which puts it on Opus.
+        One begun in a window or the desktop app also keeps the effort its last reply was written at.
         One still running is left as it is (already_running), so message it.
         status starting means Claude Code is still bringing it up, and its note says what to do.
         One begun in the Claude desktop app is resumed as a copy under a new id, since the app won't take typing
@@ -4697,12 +4698,13 @@ def build_server(
 
     async def carried_over(claude_session_id: str, path: Path) -> dict[str, Any]:
         """What a conversation Claude Code has no job record of, begun in a window or the desktop
-        app, is resumed with: its permission mode, its folders and the model family it last ran on,
-        since given no model, Claude Code would run it on its default (ledger F380)."""
+        app, is resumed with: its permission mode, its folders, and the model family and the effort it
+        last ran on, since given neither, Claude Code would run it on its defaults (ledger F380, F579)."""
         grant = manager.grant_for(claude_session_id, str(path), manager.new_mode)
         return {
             "resume": claude_session_id,
             "model": await asyncio.to_thread(jobs.resumes_on, claude_session_id, str(path), projects_dir),
+            "effort": await asyncio.to_thread(jobs.resumes_at, claude_session_id, str(path), projects_dir),
             "permission_mode": grant.mode,
             "add_dirs": grant.dirs,
         }

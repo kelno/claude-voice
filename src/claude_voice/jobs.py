@@ -183,6 +183,24 @@ def last_ran_on(transcript: Path) -> str | None:
     session's own turns from a /compact run's only in a terminal or background session. In the desktop
     app both are marked sdk, and some versions write none. A compaction's summary is no reply, but its
     run answers a message queued meanwhile, so compact_stopped keeps it on the session's family."""
+    reply = _last_reply(transcript)
+    if reply is None:
+        return None
+    # temporary, off unless config.toml sets it
+    return fable_cutoff.applied(reply["message"]["model"], reply.get("timestamp"))
+
+
+def last_ran_at(transcript: Path) -> str | None:
+    """The effort the last reply in a conversation was written at, which Claude Code notes on each
+    reply; None when its end holds no reply, or that reply names no effort Claude Code would take."""
+    effort = (_last_reply(transcript) or {}).get("effort")
+    # Claude Code refuses to start on an effort it doesn't know, and the session wouldn't come back.
+    # RULE: an effort Claude Code doesn't know is left out of a resume
+    return effort if effort in transcripts.EFFORTS else None
+
+
+def _last_reply(transcript: Path) -> dict[str, Any] | None:
+    """The last of a session's own replies within its conversation's end, or None."""
     try:
         with transcript.open("rb") as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - RAN_ON_TAIL))
@@ -190,11 +208,11 @@ def last_ran_on(transcript: Path) -> str | None:
     except OSError:
         return None
     lines = (raw for raw in reversed(tail.splitlines()) if b'"assistant"' in raw)
-    return next(filter(None, map(_replied_by, lines)), None)
+    return next(filter(None, map(_own_reply, lines)), None)
 
 
-def _replied_by(raw: bytes) -> str | None:
-    """The model that wrote the session's own reply on one transcript line, or None."""
+def _own_reply(raw: bytes) -> dict[str, Any] | None:
+    """One transcript line's entry when it is the session's own reply, which names its model, or None."""
     try:
         entry = json.loads(raw)
     except ValueError:
@@ -207,9 +225,7 @@ def _replied_by(raw: bytes) -> str | None:
     # RULE: only a session's own turns say what it runs on
     if entry.get("isSidechain") or model == "<synthetic>":
         return None
-    if not isinstance(model, str) or not model:
-        return None
-    return fable_cutoff.applied(model, entry.get("timestamp"))  # temporary, off unless config.toml sets it
+    return entry if isinstance(model, str) and model else None
 
 
 def resumes_on(session_id: str, cwd: str, projects_dir: Path) -> str | None:
@@ -217,18 +233,38 @@ def resumes_on(session_id: str, cwd: str, projects_dir: Path) -> str | None:
     first resume or a compaction: the alias of the family it last ran on. None, so Claude Code picks
     its default, when that can't be read, which the log says: a change in what Claude Code writes
     would otherwise go unseen."""
+    ran = _read_for_resume(session_id, cwd, projects_dir, "model", lambda transcript: last_ran_on(transcript))
+    # RULE: a conversation resumed from a window keeps the family it last ran on
+    return by_family(ran) if ran else None
+
+
+def resumes_at(session_id: str, cwd: str, projects_dir: Path) -> str | None:
+    """The effort to name when Claude Code is given a conversation without its job record's flags, which
+    it would otherwise run at its default: the one its last reply was written at. A former background
+    session needs none, since Claude Code keeps its saved effort current. None, which the log says,
+    when it can't be read."""
+    # RULE: a conversation resumed from a window keeps the effort it last ran at
+    return _read_for_resume(session_id, cwd, projects_dir, "effort", lambda transcript: last_ran_at(transcript))
+
+
+def _read_for_resume(
+    session_id: str, cwd: str, projects_dir: Path, what: str, read: Callable[[Path], str | None]
+) -> str | None:
+    """What `read` finds in a session's conversation, or None, with the log saying which it was."""
     try:
-        ran = last_ran_on(conversation_of(session_id, cwd, projects_dir))
+        found = read(conversation_of(session_id, cwd, projects_dir))
     except Exception as exc:
         # Reading a conversation another program wrote can fail in more ways than OSError.
         # RULE: a resume goes ahead when its model can't be read
-        log.warning("resume %s: its model couldn't be read, so Claude Code picks one: %s", session_id, exc)
+        log.warning("resume %s: its %s couldn't be read, so Claude Code picks one: %s", session_id, what, exc)
         return None
-    if ran is None:
-        log.info("resume %s: no reply found in its conversation, so Claude Code picks its model", session_id)
-        return None
-    # RULE: a conversation resumed from a window keeps the family it last ran on
-    return by_family(ran)
+    if found is None:
+        log.info(
+            "resume %s: no reply found in its conversation that names its %s, so Claude Code picks one",
+            session_id,
+            what,
+        )
+    return found
 
 
 def conversation_of(session_id: str, cwd: str, projects_dir: Path) -> Path:

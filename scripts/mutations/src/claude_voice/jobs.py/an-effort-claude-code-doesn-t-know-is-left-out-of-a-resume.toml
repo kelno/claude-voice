@@ -1,0 +1,5 @@
+[[rule]]
+name = "an effort Claude Code doesn't know is left out of a resume"
+file = "src/claude_voice/jobs.py"
+find = 'return effort if effort in transcripts\.EFFORTS else None$'
+replace = 'return effort'
