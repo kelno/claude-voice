@@ -771,6 +771,18 @@ async def test_a_wait_by_name_and_the_news_agree_on_a_turn_that_ended_silent(tmp
     assert out["status"] == "idle" and out["next_step"].startswith("billing-ab's turn ended and it wrote nothing")
 
 
+async def test_a_wait_by_name_without_after_waits_for_the_reply_a_follow_expects(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(following, "SILENT_SECONDS", 1.5)
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), budget=5) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+            out = await call(c, "wait_for_session", session="billing-ab")
+    assert out["status"] == "idle" and out["next_step"].startswith("billing-ab's turn ended and it wrote nothing")
+
+
 async def test_a_silent_end_gives_no_earlier_message_as_its_reply(tmp_path, world, monkeypatch):
     monkeypatch.setattr(following, "SILENT_SECONDS", 0.05)
     root, live = world

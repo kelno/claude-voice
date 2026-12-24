@@ -1455,7 +1455,6 @@ COMPACT_GIVE_UP_SECONDS = 1800.0  # how long it waits for that turn to end befor
 # archives its claude.ai session; the wake un-archives it and reattaches, within seconds when it
 # works (Claude Code 2.1.325, tested 2026-11-14, ledger F94).
 RELISTED_SECONDS = 30.0
-# Said to the sender of a message for a session the bridge is restarting in place.
 
 
 class NotAsked(ToolError):
@@ -1471,6 +1470,7 @@ RESTARTING_AWAY = (
     "'{name}' is being restarted in place, which means the bridge stopped it and starts it again itself, keeping"
     " its conversation, usually in under a minute, so try again then."
 )
+# Said to the sender of a message for a session the bridge is restarting in place.
 RESTARTING_NOT_SENT = (
     "'{name}' is being restarted in place, which means the bridge stopped it and starts it again itself, keeping"
     " its conversation, usually in under a minute. The message wasn't sent, so send it again then."
@@ -6597,11 +6597,17 @@ def build_server(
             ended_silent = quiet_since is not None and clock() - quiet_since >= silent_grace
             # Judged as the news line judges it, or the result said it had ended and its next step to wait on.
             # RULE: a wait by name and the news agree on a turn that ended silent
+            awaited = False
             if idle and mark is not None and following.stance(mark) == "followed":
                 where = follow_state(str(now.get("sessionId")), mark, now)[0]
+                # Without `after` too, where being at rest was enough: the wait gave idle, over and over.
+                # RULE: a wait by name without after waits for the reply a follow expects
+                awaited = where == "working"
                 ended_silent = where == "silent" or (ended_silent and where != "working")
             taken = not idle or bool(past(now, "user"))
-            done = blocked is not None or (idle and (after is None or bool(past(now, "assistant")) or ended_silent))
+            done = blocked is not None or (
+                idle and ((after is None and not awaited) or bool(past(now, "assistant")) or ended_silent)
+            )
             if done or asyncio.get_running_loop().time() >= deadline:
                 break
             await asyncio.sleep(poll_seconds)

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wait by name without after waits for the reply a follow expects"
+file = "src/claude_voice/server.py"
+find = 'awaited = where == "working"'
+replace = 'awaited = False'
