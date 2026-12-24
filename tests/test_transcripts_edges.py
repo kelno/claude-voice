@@ -1,5 +1,6 @@
 """The edges of reading and reaching sessions: broken lines, missing files, failed starts and stops."""
 
+import dataclasses
 import json
 import logging
 import signal
@@ -221,6 +222,21 @@ async def test_a_side_question_whose_helper_breaks_twice_raises_after_a_fresh_tr
     with pytest.raises(ConnectionError):
         await reader("Owner: hi", "What now?")
     assert Broken.made == 2 and reader._client is None
+
+
+@pytest.mark.parametrize(("said", "failed"), [("You've hit your limit", True), (None, False)])
+async def test_a_small_model_s_error_is_not_told_as_its_answer(monkeypatch, said, failed):
+    """At the usage limit, peek_session and digest_session answered with the limit's own message."""
+
+    class Failing(OneShot):
+        async def receive_response(self):
+            yield dataclasses.replace(done(said), is_error=failed)
+
+    monkeypatch.setattr(transcripts, "ClaudeSDKClient", Failing)
+    with pytest.raises(RuntimeError, match="hit your limit" if said else "gave no answer"):
+        await the_real_summarize("Owner: hi", None)
+    with pytest.raises(RuntimeError, match="hit your limit" if said else "gave no answer"):
+        await SideReader(client_factory=Failing)("Owner: hi", "What now?")
 
 
 def test_the_shared_reader_is_made_once_and_then_kept(monkeypatch):
