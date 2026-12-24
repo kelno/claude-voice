@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction's summary is not taken for the owner's words"
+file = "src/claude_voice/transcripts.py"
+find = 'if entry\.get\("isCompactSummary"\) else'
+replace = 'origin="compaction" if False else (entry.get("origin") or {}).get("kind"),'

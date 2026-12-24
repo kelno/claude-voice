@@ -61,6 +61,13 @@ def stance(mark: dict[str, Any]) -> Stance:
     return "quiet" if mark.get("quiet") is not None else "read"
 
 
+def sent_by_someone(turn: dict[str, Any]) -> bool:
+    """Whether a turn is a message to the session, not one Claude Code writes itself in the middle of
+    its work: a background task's completion note, or the summary of a compaction."""
+    # RULE: a compaction's summary is not a later message
+    return turn["role"] == "user" and turn.get("origin") not in ("task-notification", "compaction")
+
+
 def own_message(turns: list[dict[str, Any]], mark: dict[str, Any]) -> int | None:
     """Where the relay's own message landed after the turn it was sent at, or None: not yet, or
     not as a turn (a message to a busy session can come in a form that isn't one)."""
@@ -89,10 +96,7 @@ def follow_state(turns: list[dict[str, Any]], mark: dict[str, Any], state: str, 
     # Its turn has ended once it rests, or asks its user something (not mid-turn on a
     # prompt), or once a later message came in after its reply.
     # RULE: a background task's completion note is not a later message
-    ended = state in TURN_ENDED or any(
-        t["role"] == "user" and t.get("origin") != "task-notification" and answer and i > answer[0]
-        for i, t in enumerate(turns)
-    )
+    ended = state in TURN_ENDED or any(sent_by_someone(t) and answer and i > answer[0] for i, t in enumerate(turns))
     mark["replied"] = mark["replied"] or (bool(answer) and ended)
     last = turns[answer[-1]]["text"] if answer else None
     if mark["replied"]:
@@ -118,7 +122,7 @@ def read_from(turns: list[dict[str, Any]], mark: dict[str, Any]) -> int:
     sent, seen = mark["sent"], mark["seen"]
     if sent is None or sent <= seen:
         return seen
-    cut = any(t["role"] == "user" and seen < i <= sent for i, t in enumerate(turns))
+    cut = any(t["role"] == "user" and t.get("origin") != "compaction" and seen < i <= sent for i, t in enumerate(turns))
     # RULE: a reply written between the relay's last read and its next send is read too
     between = not cut and any(t["role"] == "assistant" and seen < i <= sent for i, t in enumerate(turns))
     return seen if between else sent
@@ -135,4 +139,5 @@ def quiet_new_turn(turns: list[dict[str, Any]], mark: dict[str, Any], state: str
     unread = [i for i, t in enumerate(turns) if t["role"] == "assistant" and i > mark["seen"]]
     if not unread or state not in TURN_ENDED:
         return None
-    return next((t for t in reversed(turns[: unread[0]]) if t["role"] == "user"), {})
+    started = (t for t in reversed(turns[: unread[0]]) if t["role"] == "user" and t.get("origin") != "compaction")
+    return next(started, {})

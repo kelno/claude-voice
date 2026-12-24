@@ -1222,6 +1222,26 @@ async def test_a_background_task_s_completion_note_is_not_a_later_message(served
     assert done["reply"] == "Done."
 
 
+async def test_a_compaction_s_summary_is_not_a_later_message(served):
+    """Compacted in the middle of its turn, a session goes on with the same turn: the summary Claude Code
+    writes ended the follow there, with every reply said to be read."""
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        sent = await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+        desk.set("busy")
+        desk.transcript.append(turn("assistant", "Exporting the first table."))
+        desk.transcript.append(turn("user", "This session is being continued.", "compaction"))
+        await call(c, "read_session_output", session="billing-ab", after=sent["next_after"])
+        working = await call(c, "list_active_sessions")
+        desk.transcript.append(turn("assistant", "Export done."))
+        desk.set("idle")
+        done = await call(c, "wait_for_session")
+    assert working["news"] == "[Juniper] billing-ab (busy): nothing new"
+    assert working["next_step"].startswith("billing-ab has been on your message")
+    assert done["reply"] == "Export done."
+
+
 async def test_a_wait_on_a_named_session_counts_a_background_task_still_running_as_working(served):
     # A desktop session reads idle while a task it started runs on. The news line says more is to
     # come, so a wait naming the session must not call its reply final in the same result.

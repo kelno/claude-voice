@@ -156,3 +156,13 @@ async def test_a_digest_names_who_wrote_each_message(setup):
         "Relay: [relayed message] Which folder?",
         "Claude: Billing.",
     ]
+
+
+async def test_a_compaction_s_summary_is_not_taken_for_the_owner_s_words(setup):
+    said = {"role": "user", "content": "This session is being continued from a previous one."}
+    summary = transcripts._lean(json.dumps({"type": "user", "isCompactSummary": True, "message": said}).encode())
+    summarize = Summarizer()
+    async with Client(bridge(setup, [summary], summarize)) as c:
+        await c.call_tool("digest_session", {"session": "billing-ab"})
+    text, _ = summarize.calls[0]
+    assert text.startswith("Claude Code's summary of what came before: This session is being continued")

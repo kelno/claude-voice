@@ -1,0 +1,5 @@
+[[rule]]
+name = "a compaction's summary is not a later message"
+file = "src/claude_voice/following.py"
+find = '\("task-notification", "compaction"\)'
+replace = 'return turn["role"] == "user" and turn.get("origin") not in ("task-notification",)'

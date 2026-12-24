@@ -388,7 +388,12 @@ WRITTEN_WITHIN = 300.0
 # Who started a turn, by the origin Claude Code records on the message that started it.
 STARTED_BY = {"human": "the owner typing", "peer": "another session", "task-notification": "a background task"}
 # Who wrote a message in a session, as a digest names them: the owner unless Claude Code says otherwise.
-SPEAKERS = {"peer": "Another session", "channel": "A channel", "task-notification": "Background task"}
+SPEAKERS = {
+    "peer": "Another session",
+    "channel": "A channel",
+    "task-notification": "Background task",
+    "compaction": "Claude Code's summary of what came before",
+}
 
 
 def by_relay(turn: dict[str, Any]) -> bool:

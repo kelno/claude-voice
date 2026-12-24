@@ -62,7 +62,8 @@ def recent_turns(messages: Iterable[Any], limit: int | None = 10, origins: bool 
     address, or "unknown" when one of the session's own processes posted it into its inbox, as the
     bridge's channel does), "channel" for a channel's event (`source` names the channel;
     RELAY_CHANNEL is the bridge's own), "task-notification" for a background task's completion
-    note, None if unrecorded.
+    note, "compaction" for the summary Claude Code writes of a compacted conversation, None if
+    unrecorded.
     """
     turns: list[dict[str, Any]] = []
     pending_tools: list[str] = []
@@ -546,7 +547,9 @@ def _lean(raw: bytes) -> Any:
         message={"role": message.get("role"), "content": content},
         stop=message.get("stop_reason"),  # Claude's: "tool_use" mid-turn, "end_turn" at its end
         error=entry.get("error"),
-        origin=(entry.get("origin") or {}).get("kind"),
+        # Claude Code records no origin on a compaction's summary, which it writes as a user turn itself.
+        # RULE: a compaction's summary is not taken for the owner's words
+        origin="compaction" if entry.get("isCompactSummary") else (entry.get("origin") or {}).get("kind"),
         # The channel's, for a channel event; for a message from another session, who sent it.
         source=(entry.get("origin") or {}).get("server") or (entry.get("origin") or {}).get("from"),
         task=_started_in_background(entry),
