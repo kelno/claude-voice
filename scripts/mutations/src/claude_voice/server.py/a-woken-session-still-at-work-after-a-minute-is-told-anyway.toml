@@ -1,0 +1,5 @@
+[[rule]]
+name = "a woken session still at work after a minute is told anyway"
+file = "src/claude_voice/server.py"
+find = '\(session_state\(now\) == "idle" or late\)'
+replace = 'if now is not None and sid not in restarting and session_state(now) == "idle":'

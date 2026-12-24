@@ -1102,6 +1102,21 @@ async def test_a_woken_session_is_told_again_when_a_send_fails(tmp_path, monkeyp
     assert len(box.handed) == server.CARRY_ON_TRIES and steps(bridge)[:3] == ["stop", "compact", "wake"]
 
 
+async def test_a_woken_session_still_at_work_after_a_minute_is_told_anyway(bridge, monkeypatch):
+    """Another message reached it first, and its turn outlasted the look for it at rest: it was never
+    told to carry on with its own work, and was recorded as not seen running."""
+    monkeypatch.setattr(server, "RESUMED_SECONDS", 0.3)
+    (bridge["live"] / "7.json").write_text(
+        json.dumps({**bridge["entry"], "status": "idle"}), encoding="utf-8", newline=""
+    )
+    bridge["woken"].update(bridge["entry"], status="busy")
+    async with reached(bridge["server"]) as app:
+        await call(app, "compact_after_turn", {}, tool_use_id="toolu_compact")
+        await until(lambda: "told" in steps(bridge))
+    assert steps(bridge)[-2:] == ["wake", "told"]
+    assert fed(bridge, "compaction_not_told") == []
+
+
 async def test_a_session_its_compaction_couldn_t_tell_to_carry_on_is_recorded_for_the_owner(bridge, monkeypatch):
     # Untold, it sits idle for good (ledger F119), as after a wake Claude Code never lists.
     monkeypatch.setattr(server, "RESUMED_SECONDS", 0.3)

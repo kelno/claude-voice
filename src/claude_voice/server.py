@@ -5411,18 +5411,21 @@ def build_server(
 
     async def told_once_idle(sid: str, text: str, what: str) -> str | None:
         """Send `text` into session `sid` once Claude Code lists it idle after a wake, since it wakes a
-        session with no turn to take, and the session sits idle until told. A failed send is tried
+        session with no turn to take, and the session sits idle until told. One still at work after
+        RESUMED_SECONDS, on a message that reached it first, is told anyway. A failed send is tried
         again, CARRY_ON_TRIES times in all. None once sent; otherwise why not, when it wasn't seen
         running within RESUMED_SECONDS or the last send failed. `what` names it in the log."""
         why, tries = "it wasn't seen running after the wake", 0
         deadline = time.monotonic() + RESUMED_SECONDS
-        while time.monotonic() < deadline and tries < CARRY_ON_TRIES:
+        while tries < CARRY_ON_TRIES:
             # A restart in place, as the connectors check makes, takes it off the list for a while.
             # RULE: a woken session is told once a restart in place brings it back
             if sid in restarting:
                 deadline = time.monotonic() + RESUMED_SECONDS  # it is coming back
+            late = time.monotonic() >= deadline
             now = next((x for x in live_sessions() if str(x.get("sessionId")) == sid), None)
-            if now is not None and session_state(now) == "idle" and sid not in restarting:
+            # RULE: a woken session still at work after a minute is told anyway
+            if now is not None and sid not in restarting and (session_state(now) == "idle" or late):
                 sent = await send_into(now, text)
                 if sent.get("delivered"):
                     return None
@@ -5432,6 +5435,8 @@ def build_server(
                 if tries < CARRY_ON_TRIES:
                     await asyncio.sleep(CARRY_ON_RETRY_SECONDS)
                 deadline = time.monotonic() + RESUMED_SECONDS
+            elif late:
+                break
             await asyncio.sleep(0.2)
         return why
 
