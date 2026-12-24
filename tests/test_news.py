@@ -31,7 +31,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 from test_server import TOKEN, free_port
 
-from claude_voice import config
+from claude_voice import config, following
 from claude_voice.oauth import OAuthProvider
 from claude_voice.server import build_app, build_server
 from claude_voice.sessions import SessionManager
@@ -666,6 +666,43 @@ async def test_a_session_that_asks_its_user_before_it_wrote_anything_is_paused_o
     assert first["next_step"].startswith("billing-ab is paused on a question only the owner can answer: Which month?")
     assert second["status"] == "nothing_to_wait_for"
     assert answered["reply"] == "May is closed."
+
+
+@pytest.mark.parametrize("lands", [True, False])
+async def test_a_turn_that_ended_with_nothing_written_is_no_longer_waited_for(tmp_path, world, monkeypatch, lands):
+    """Interrupted, or stopped midway, a turn leaves no reply: the relay was told to wait again for ever,
+    and a wait on every followed session never returned."""
+    monkeypatch.setattr(following, "SILENT_SECONDS", 0.05)
+    monkeypatch.setattr(following, "SILENT_UNLANDED_SECONDS", 0.05)
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), lands=lands, budget=2) as url:
+        http, client = conversation(url)
+        async with http, client as c:
+            await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+            desk.set("busy")
+            await call(c, "list_active_sessions")
+            desk.set("idle")
+            out = await call(c, "wait_for_session")
+            later = await call(c, "list_active_sessions")
+            desk.transcript.append(turn("user", "Go on.", "human"))
+            desk.transcript.append(turn("assistant", "Export done."))
+            woken = await call(c, "wait_for_session")
+    assert out["status"] == "idle" and out["session"] == "billing-ab" and out["reply"] == ""
+    assert out["news"] == "[Juniper] billing-ab (idle): its turn ended without a reply"
+    assert out["next_step"].startswith("billing-ab ended its turn without writing a reply")
+    assert "every reply" not in out["next_step"]
+    assert "news" not in later and "next_step" not in later
+    assert woken["reply"] == "Export done."
+
+
+async def test_a_session_at_rest_a_moment_before_its_reply_is_still_waited_for(served):
+    url, _desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Run the export.")
+        out = await call(c, "wait_for_session")
+    assert out["status"] == "still_working"
 
 
 async def test_the_result_where_following_ends_says_there_is_nothing_left_to_follow(served):

@@ -492,6 +492,11 @@ NEXT_BACKGROUND = (
     "so call wait_for_session again now, or once you have answered the owner if they just spoke. When the app "
     "then asks you to say it's taking a while, don't, because the owner knows, and stay silent until the reply."
 )
+# An interrupted turn, or one its session was stopped in, writes no reply: the relay waited for ever.
+NEXT_SILENT = (
+    "{name} ended its turn without writing a reply, most often because someone interrupted it, so none is coming "
+    "by itself. Tell the owner once, and send your message again only if they still want an answer."
+)
 NEXT_DONE = "Nothing is left to follow, because every reply is read{left}. There's no need to tell the owner."
 # A follow ends once the reply to the relay is read, but the session may already be on a later turn
 # (one the owner typed, say): saying nothing is left made the relay stop reading (ledger F123).
@@ -2645,6 +2650,7 @@ def build_server(
         if sent is not None:  # -1 too: a message to a session with no turns yet
             mark.update(sent=sent, probe=probe, replied=False, since=manager.clock(), told=False)
             mark.pop("then", None)
+            mark.pop("silent_since", None)
 
     def followed(session: str, quiet: bool = False) -> str | None:
         """The id of a session the relay follows, by name or id, or None; with `quiet`, one it
@@ -2769,10 +2775,15 @@ def build_server(
         was a wait on every followed session, which ends a follow too when there was none;
         `unshown`: this call's result left out or cut messages the relay hadn't read, so it doesn't
         say every reply is read."""
-        sentences, paused, unread = [], [], False
+        sentences, paused, unread, silent = [], [], False, False
         marks = mine()
         for sid, mark in marks.items():
             if following.stance(mark) != "followed":
+                if mark.get("state") == "silent":
+                    silent, mark["state"] = True, None
+                    # A session that asked may have its answer already, as a direct message.
+                    unless = "Unless it answered you by direct message, " if from_claude_code() else ""
+                    sentences.append(unless + NEXT_SILENT.format(name=mark.get("name")))
                 continue
             name, state = mark.get("name"), mark.get("state")
             if state == "waiting":
@@ -2804,6 +2815,7 @@ def build_server(
                 for sid in active_before
                 if sid in marks and sid in live and session_state(live[sid]) in ("busy", following.BACKGROUND)
             ]
+            unshown = unshown or silent
             read = [] if unshown else [NEXT_READ.format(left=left)]
             # RULE: a follow that ends on a session still working says more may come
             if later:
@@ -2944,6 +2956,11 @@ def build_server(
             # RULE: a session stays in a quiet follow after its reply is read
             mark["quiet"] = manager.clock()
             return []
+        elif where == "silent":
+            # Quiet from here, so a later turn is still news; next_step says it once (it clears the state).
+            mark.update(sent=None, replied=False, state="silent", quiet=manager.clock())
+            mark.pop("silent_since", None)
+            return [f"{name} ({state}): its turn ended without a reply"]
         elif where == "waiting":
             mark["state"] = "waiting"
         else:
@@ -3076,7 +3093,7 @@ def build_server(
     def follow_state(sid: str, mark: dict[str, Any], d: dict[str, Any]) -> tuple[str, str | None]:
         """Where a followed, running session stands, and its latest message: following.follow_state."""
         turns = all_turns(sid, str(d.get("cwd") or mark.get("cwd")))
-        return following.follow_state(turns, mark, session_state(d))
+        return following.follow_state(turns, mark, session_state(d), manager.clock())
 
     def session_state(d: dict[str, Any] | None) -> str:
         state = following.session_state(d, background_running)
@@ -6292,14 +6309,14 @@ def build_server(
 
     async def wait_on_followed(wait_seconds: float | None, max_chars: int) -> dict[str, Any]:
         """Wait on every session the relay follows until one has news: a finished turn it hasn't
-        read, a pause on a permission prompt it wasn't told of, or an end; then that one's reply,
-        the oldest followed first. Following nothing, it returns at once."""
+        read, a pause on the owner it wasn't told of, a turn ended without a reply, or an end; then
+        that one's reply, the oldest followed first. Following nothing, it returns at once."""
         clock = asyncio.get_running_loop().time
         deadline = clock() + within_budget(wait_seconds)
         while True:
             live = {str(d.get("sessionId")): d for d in live_sessions() if not is_courier(d)}
             followed_now = {sid: m for sid, m in mine().items() if following.stance(m) == "followed"}
-            ready, waited = [], []
+            ready, silent, waited = [], [], []
             for sid, mark in followed_now.items():
                 d = live.get(sid)
                 # RULE: a wait on all followed sessions waits through a compaction
@@ -6310,6 +6327,8 @@ def build_server(
                 # RULE: a wait on all followed sessions returns at the first with news
                 if where in ("ended", "unread") or (where == "waiting" and not mark.get("told")):
                     ready.append(sid)
+                elif where == "silent":
+                    silent.append(sid)
                 elif where == "working":
                     waited.append(str(mark.get("name") or sid))
             if ready:
@@ -6318,6 +6337,8 @@ def build_server(
                 if sid not in live:
                     return {"status": "session_ended", "session": mark.get("name") or sid, "session_ended": True}
                 return await wait_on(sid, 0, read_from(sid, mark, live[sid]), max_chars)
+            if silent:
+                return await wait_on(silent[0], 0, None, max_chars)  # there is no reply to wait for
             for sid, mark in mine().items():
                 quiet = following.stance(mark) == "quiet" and sid in live
                 # RULE: a new turn in a quiet follow wakes a wait

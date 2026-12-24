@@ -1,0 +1,5 @@
+[[rule]]
+name = "a turn that ended with nothing written is no longer waited for"
+file = "src/claude_voice/following.py"
+find = 'if rested >= \(SILENT_UNLANDED_SECONDS if landed is None else SILENT_SECONDS\):'
+replace = 'if False:'
