@@ -372,6 +372,21 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Expect pushback: a test that wants one of them sets it itself, as `tests/test_guard_mode.py` does, and nothing in the suite read them from the caller. A second test checks the list against git's own.
 - Test first: `test_a_test_that_drives_git_never_reaches_the_repository_git_s_own_variables_name` was written first and seen failing: with `GIT_DIR` set as a rebase sets it, the commit landed on the worktree.
 
+### 29. Small bugs in upstream's own code — fork "Prune a call log that is over its size well under it", "Start the bridge on 29 February", "Keep the first letter of a changed file's name", "Drop the peek helper when its question is cancelled", "Say when the small model gave no answer to a peek or a digest", "Split a transcript's lines at newlines only", "Take public host names written with spaces after the commas", "Read a conversation for a peek or a digest off the event loop"
+
+- What, one fix each:
+  - A call log over 4 MB is pruned by its lines only, so once long lines take it there, every call rewrites the whole file. It is now cut to three quarters of its size.
+  - `CallLog.start_up` raises on 29 February, so the bridge doesn't start that day.
+  - `gitstatus` trims `git status`'s output at both ends, so the first changed file, when it isn't staged, loses the first letter of its name.
+  - A cancelled `side_question` leaves its answer in the helper, and every later question gets the answer to the one before it, whatever session it was about.
+  - When the small model's run fails, at the usage limit say, its error's words come back as the answer or the digest.
+  - `str.splitlines` ends a line at U+2028 too, which Claude Code writes as it is, so a transcript entry holding one is lost and its session can read as waiting for a permission.
+  - A space after a comma in `CLAUDE_VOICE_PUBLIC_HOSTS` stays in the host's name, which then matches nothing.
+  - The first look at a 250 MB transcript holds the event loop for 1.4 s.
+- Why upstream would want it: every one of them is in upstream's code as it stands, and the cancelled question tells the owner something false about another session.
+- Expect pushback: one pull request per topic, so these go apart.
+- Test first: each has a test written first and seen failing, named after its rule.
+
 ## Not for upstream
 
 - The owner's setup around the fork (Windows service scripts, the server proxy, its values and working notes), kept in a private repository: specific to that setup.
