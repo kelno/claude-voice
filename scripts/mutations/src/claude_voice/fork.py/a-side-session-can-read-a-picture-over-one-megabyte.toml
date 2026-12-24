@@ -1,0 +1,5 @@
+[[rule]]
+name = "a side session can read a picture over one megabyte"
+file = "src/claude_voice/fork.py"
+find = 'max_buffer_size=LINE_BYTES,'
+replace = 'max_buffer_size=None,'

@@ -2,8 +2,10 @@
 
 import json
 import os
+import sys
 
 import pytest
+from claude_agent_sdk import ClaudeSDKClient
 from fakes import FakeClaude, Pause, init, result, say, use_tool
 from mcp.client import Client
 
@@ -46,6 +48,39 @@ async def test_the_side_session_never_runs_a_tool_that_can_change_anything():
         assert out["hookSpecificOutput"]["permissionDecision"] == "deny", tool
     for tool in ("Read", "Grep", "Glob"):
         assert await decide(tool) == {}, tool
+
+
+CLAUDE_READING_A_PICTURE = """#!{python}
+import json, sys
+
+def out(line):
+    print(json.dumps(line), flush=True)
+
+if "--version" in sys.argv or "-v" in sys.argv:
+    print("2.1.347 (Claude Code)")
+    sys.exit()
+for line in sys.stdin:
+    said = json.loads(line)
+    if said.get("type") == "control_request":
+        answer = {{"subtype": "success", "request_id": said["request_id"], "response": {{}}}}
+        out({{"type": "control_response", "response": answer}})
+    elif said.get("type") == "user":
+        picture = {{"type": "base64", "media_type": "image/png", "data": "A" * 1_200_000}}
+        got = {{"type": "tool_result", "tool_use_id": "t", "content": [{{"type": "image", "source": picture}}]}}
+        out({{"type": "user", "message": {{"role": "user", "content": [got]}}, "session_id": "s"}})
+        end = {{"duration_ms": 1, "duration_api_ms": 1, "is_error": False, "num_turns": 2, "session_id": "s"}}
+        out({{"type": "result", "subtype": "success", **end, "result": "It shows the board."}})
+"""
+
+
+async def test_a_side_session_can_read_a_picture_over_one_megabyte(tmp_path, monkeypatch):
+    """The SDK ended the side session on a line over 1 MiB, so a question about a large screenshot failed."""
+    claude = tmp_path / "claude"
+    claude.write_text(CLAUDE_READING_A_PICTURE.format(python=sys.executable), encoding="utf-8", newline="")
+    claude.chmod(0o755)
+    monkeypatch.setattr(fork.procs, "claude_or_fail", lambda: str(claude))
+    out = await fork.ask(ClaudeSDKClient, "desk-1", str(tmp_path), "What does the screenshot show?", 20)
+    assert out["status"] == "answered" and out["answer"] == "It shows the board."
 
 
 async def test_a_question_goes_to_a_fork_of_the_session_and_its_answer_comes_back(world):

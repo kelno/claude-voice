@@ -35,6 +35,9 @@ from . import procs
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "NotebookRead", "ToolSearch"})
 # Empty turns a resumed session may close before reaching the question (see ask).
 LEFTOVER_TURNS = 3
+# The longest line the SDK takes from the side session, which ends on a longer one. A file it reads
+# comes back whole in one line, a picture too, and the SDK's own limit is 1 MiB.
+LINE_BYTES = 32 * 1024 * 1024
 
 # The words a side session's own transcript is told apart by (history.is_side_session).
 SIDE_SESSION_MARK = "you are the side session, a fork of this conversation made"
@@ -87,6 +90,8 @@ def fork_options(session_id: str, cwd: str) -> ClaudeAgentOptions:
         can_use_tool=_only_reading,
         settings=json.dumps({"disableClaudeAiConnectors": True}),
         cli_path=procs.claude_or_fail(),
+        # RULE: a side session can read a picture over one megabyte
+        max_buffer_size=LINE_BYTES,
     )
 
 
