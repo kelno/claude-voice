@@ -159,3 +159,11 @@ async def test_an_empty_answer_is_an_error_not_an_answer():
     assert "no answer" in out["detail"]
     failed = await fork.ask(TurnByTurn([result("Prompt is too long", "f", is_error=True)]), "desk-1", "/x", "?", 5)
     assert failed["status"] == "error" and "Prompt is too long" in failed["detail"]
+
+
+async def test_a_failed_side_session_gives_no_answer():
+    """At the usage limit, the limit's own words came back as the answer beside the error."""
+    limit = "You've hit your limit"
+    claude = FakeClaude([init("fork-1"), say(limit), result(limit, "fork-1", is_error=True)])
+    out = await fork.ask(claude, "desk-1", "/x", "?", 5)
+    assert out["status"] == "error" and out["answer"] == "" and limit in out["detail"]

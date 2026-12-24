@@ -152,7 +152,9 @@ async def ask(
     answer = final or (texts[-1] if texts else "")
     out: dict[str, Any] = {"status": status, "answer": answer, "tools_used": dict(tools)}
     if failure is not None:
-        out.update(status="error", detail=f"Claude Code reported an error: {failure}")
+        # Its last words are the error's, which would read as the answer.
+        # RULE: a failed side session gives no answer
+        out.update(status="error", answer="", detail=f"Claude Code reported an error: {failure}")
     elif status == "answered" and not answer:
         out.update(status="error", detail="the fork finished with no answer")
     return out

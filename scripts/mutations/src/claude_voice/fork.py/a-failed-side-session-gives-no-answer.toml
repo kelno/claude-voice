@@ -1,0 +1,5 @@
+[[rule]]
+name = "a failed side session gives no answer"
+file = "src/claude_voice/fork.py"
+find = 'answer="", '
+replace = 'out.update(status="error", detail=f"Claude Code reported an error: {failure}")'
