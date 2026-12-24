@@ -1,0 +1,5 @@
+[[rule]]
+name = "the call times of a log cut to size begin at its oldest line"
+file = "src/claude_voice/call_times.py"
+find = 'return oldest if oldest is not None and .*'
+replace = 'return made'

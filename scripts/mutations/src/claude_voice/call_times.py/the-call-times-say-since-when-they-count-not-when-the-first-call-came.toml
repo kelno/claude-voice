@@ -1,0 +1,5 @@
+[[rule]]
+name = "the call times say since when they count, not when the first call came"
+file = "src/claude_voice/call_times.py"
+find = 'since = max\(to - PERIOD, .*'
+replace = 'since = min((datetime.fromisoformat(r["at"]) for r in rows if "at" in r), default=to)'

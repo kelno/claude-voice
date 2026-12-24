@@ -1,0 +1,5 @@
+[[rule]]
+name = "the call times list the slowest tool first"
+file = "src/claude_voice/call_times.py"
+find = 'tools\.sort\(.*'
+replace = 'pass'

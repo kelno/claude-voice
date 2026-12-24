@@ -48,6 +48,7 @@ from . import (
     app_sync,
     blocked_calls,
     boxes,
+    call_times,
     calllog,
     claims,
     claims_door,
@@ -7189,7 +7190,12 @@ def build_server(
     def health() -> dict[str, Any]:
         """The bridge's own state: version, memory, calls and errors per tool, folders.
         Also since when it runs, its last restart and why, the latency per tool since start, the latest
-        errors, the courier, the inbox and the watcher, Claude Code's sign-in, and the root and granted folders."""
+        errors, the courier, the inbox and the watcher, Claude Code's sign-in, and the root and granted folders.
+        call_times says how many calls each tool had over the last 7 days and their average time, slowest first,
+        between its `from` (later when counting began later) and `to`. The time is what this server spends on a
+        call that has ended, failed, refused, timed-out and cancelled ones included, not the whole wait, which
+        also has the call's way here and back. wait_for_session isn't in it, and ask_active_session and
+        ask_forked_session are slow there because they wait for an answer."""
         snap = METRICS.snapshot()
         courier = transcripts.shared_courier()
         offered = [{**p.status(), **plugin_status.version_entry(p)} for p in active_plugins]  # as last read
@@ -7209,6 +7215,7 @@ def build_server(
             },
             "tools": snap["tools"],
             "errors": snap["errors"],
+            "call_times": call_times.of(CALLS[0] if CALLS else None, time.time()),
             "courier": {"warm": courier.warm, "last_delivery_ms": courier.last_delivery_ms},
             "sign_in": signed_in.state(),
             "inbox": inbox.status() if inbox is not None else None,

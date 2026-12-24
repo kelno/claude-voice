@@ -1,0 +1,5 @@
+[[rule]]
+name = "only the calls of the last seven days count in the call times"
+file = "src/claude_voice/call_times.py"
+find = 'recent = ended >= to - PERIOD'
+replace = 'recent = True'
