@@ -1,0 +1,5 @@
+[[rule]]
+name = "what Claude Code writes to its config meanwhile is kept when a folder is trusted"
+file = "src/claude_voice/folder_access.py"
+find = 'if config\.read_bytes\(\) != before:$'
+replace = 'if False:'

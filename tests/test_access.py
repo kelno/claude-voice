@@ -326,3 +326,21 @@ def test_a_new_folder_s_trust_that_cannot_be_written_says_why(tmp_path):
     # Claude Code then asks in the window; the bridge raises, so its caller can log it.
     with pytest.raises(OSError):
         folder_access.trust_new_folder(tmp_path / "new", tmp_path / "missing.json")
+
+
+def test_what_claude_code_writes_to_its_config_meanwhile_is_kept_when_a_folder_is_trusted(tmp_path, monkeypatch):
+    """Claude Code rewrites the file while it runs: what it wrote between the bridge's read and its
+    replace, such as another folder's trust, was lost."""
+    config = tmp_path / ".claude.json"
+    config.write_text('{"projects": {}}', encoding="utf-8", newline="")
+    write, written = json.dumps, iter(['{"projects": {"/other": {}}, "numStartups": 9}'])
+
+    def claude_code_writes_first(*args, **kwargs):
+        config.write_text(next(written, config.read_text(encoding="utf-8")), encoding="utf-8", newline="")
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(folder_access.json, "dumps", claude_code_writes_first)
+    key = folder_access.trust_new_folder(tmp_path / "new", config)
+    kept = json.loads(config.read_text(encoding="utf-8"))
+    assert kept["numStartups"] == 9 and set(kept["projects"]) == {"/other", key}
+    assert [p.name for p in tmp_path.iterdir()] == [".claude.json"]

@@ -15,7 +15,7 @@ import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:  # only for its type: access sits with the store, among the foundations
     from .store import Store
@@ -222,14 +222,37 @@ def _mark_trusted(key: str, config: Path) -> str:
     # The fork's one writer of Claude Code's trust, for a folder opened by path and one the bridge just
     # made; upstream's transcripts.trust_folder stays unused, as it ignores CLAUDE_CONFIG_DIR and drops
     # a failure silently (UPSTREAM.md).
-    data = json.loads(config.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"{config} is not a JSON object")
-    data.setdefault("projects", {}).setdefault(key, {})["hasTrustDialogAccepted"] = True
+    for _ in range(REWRITE_TRIES):
+        before = config.read_bytes()
+        data = json.loads(before.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{config} is not a JSON object")
+        data.setdefault("projects", {}).setdefault(key, {})["hasTrustDialogAccepted"] = True
+        if _replaced(config, before, data):
+            return key
+    raise OSError(f"Claude Code kept rewriting {config}")
+
+
+# How many times a folder's trust is written into Claude Code's config file, when Claude Code
+# rewrites the file at the same moment.
+REWRITE_TRIES = 10
+
+
+def _replaced(config: Path, before: bytes, data: dict[str, Any]) -> bool:
+    """Replace Claude Code's config file with `data` in one step, if it is still as read (`before`):
+    Claude Code rewrites it while it runs, and its version is kept, with False returned. Raises
+    OSError when the file can't be read or written, leaving nothing behind."""
+    text = json.dumps(data, indent=2, ensure_ascii=False)
     staged = config.with_name(f"{config.name}.claude-voice-{os.getpid()}")
-    staged.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8", newline="")
-    os.replace(staged, config)
-    return key
+    try:
+        staged.write_text(text, encoding="utf-8", newline="")
+        # RULE: what Claude Code writes to its config meanwhile is kept when a folder is trusted
+        if config.read_bytes() != before:
+            return False
+        os.replace(staged, config)
+    finally:
+        staged.unlink(missing_ok=True)
+    return True
 
 
 def forget_gone_helpers(prefix: str, config: Path | None = None) -> int:
@@ -256,14 +279,7 @@ def forget_gone_helpers(prefix: str, config: Path | None = None) -> int:
         return 0
     for key in gone:
         del projects[key]
-    staged = config.with_name(f"{config.name}.claude-voice-{os.getpid()}")
     try:
-        staged.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8", newline="")
-        if config.read_bytes() != before:  # Claude Code wrote it meanwhile: keep its version
-            staged.unlink()
-            return 0
-        os.replace(staged, config)
+        return len(gone) if _replaced(config, before, data) else 0
     except OSError:
-        staged.unlink(missing_ok=True)
         return 0
-    return len(gone)
