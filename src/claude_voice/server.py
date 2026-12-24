@@ -6789,7 +6789,8 @@ def build_server(
         conversation, a few turns of words and tool names, never tool results or files. For the
         whole conversation use digest_session, which is slower."""
         target = find_live(session)
-        kept, skipped = conversation_end(target, side_chars)
+        # RULE: a peek or a digest reads the conversation off the event loop
+        kept, skipped = await asyncio.to_thread(conversation_end, target, side_chars)
         answer = await side_answer("\n".join(kept), question, language)
         return {"answer": transcripts.whole_sentences(answer, 300), "considered_turns": len(kept), "cut": bool(skipped)}
 
@@ -6883,7 +6884,7 @@ def build_server(
         answers in a few speakable sentences, so none of the conversation fills your context. cut
         and skipped_chars say when the start of the conversation was left out, and then you say so."""
         target = find_live(session)
-        kept, skipped = conversation_end(target, digest_chars)
+        kept, skipped = await asyncio.to_thread(conversation_end, target, digest_chars)
         digest = await summarize("\n".join(kept), question, language)
         return {
             "session": target["name"],
