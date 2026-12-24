@@ -466,7 +466,7 @@ def call_handle() -> str | None:
 # so the result says the situation and what follows from it, at the moment of choice. Each
 # names the situation, so the line varies with it rather than repeating one order.
 NEXT_WAITING = (
-    "{name} is paused on a permission prompt only the owner can answer{prompt}. Tell the owner once "
+    "{name} is paused on {what} only the owner can answer{prompt}. Tell the owner once "
     "what it asks, and don't wait on that session until they have answered, because once it works again, a "
     "result says so."
 )
@@ -2780,8 +2780,12 @@ def build_server(
                 if not mark.get("told"):
                     # RULE: a session paused on the owner is told once, not waited on
                     mark["told"] = True
-                    prompt = await prompt_off_loop(live[sid]) if sid in live else None
-                    sentences.append(NEXT_WAITING.format(name=name, prompt=f": {prompt}" if prompt else ""))
+                    asks = (await waiting(live[sid]) if sid in live else None) or {}
+                    question = asks.get("question")
+                    prompt = question["text"] if question else asks.get("prompt")
+                    at_prompt = sid in live and session_state(live[sid]) == following.PERMISSION_PROMPT
+                    what = "a permission prompt" if at_prompt else "a question"
+                    sentences.append(NEXT_WAITING.format(name=name, what=what, prompt=f": {prompt}" if prompt else ""))
             elif state == "unread":
                 unread = True
                 sentences.append(NEXT_UNREAD.format(name=name))

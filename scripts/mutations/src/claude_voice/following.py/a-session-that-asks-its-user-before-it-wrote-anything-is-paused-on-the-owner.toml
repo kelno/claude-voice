@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session that asks its user before it wrote anything is paused on the owner"
+file = "src/claude_voice/following.py"
+find = 'if state in \(PERMISSION_PROMPT, ASKING\):'
+replace = 'if state == PERMISSION_PROMPT:'

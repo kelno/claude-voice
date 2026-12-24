@@ -69,9 +69,10 @@ def own_message(turns: list[dict[str, Any]], mark: dict[str, Any]) -> int | None
 
 def follow_state(turns: list[dict[str, Any]], mark: dict[str, Any], state: str) -> tuple[Where, str | None]:
     """Where a followed, running session stands, from its turns and its state: "unread" (its turn
-    ended, not read yet), "read" (read: following it is over), "waiting" (paused on a permission
-    prompt, mid-turn) or "working"; and its latest message since the relay's, if any. Notes in the
-    mark once the reply is seen to have ended."""
+    ended, not read yet), "read" (read: following it is over), "waiting" (paused mid-turn on a
+    permission prompt, or on a question it asked its user before writing anything) or "working"; and
+    its latest message since the relay's, if any. Notes in the mark once the reply is seen to have
+    ended."""
     # A message to a busy session reaches it at its next tool call, as no turn of its own, or, when
     # the turn ends first, starts the next one: what comes before it then is the end of that turn,
     # not a reply to it.
@@ -90,7 +91,8 @@ def follow_state(turns: list[dict[str, Any]], mark: dict[str, Any], state: str) 
     last = turns[answer[-1]]["text"] if answer else None
     if mark["replied"]:
         return ("unread" if any(i > mark["seen"] for i in answer) else "read"), last
-    if state == PERMISSION_PROMPT:
+    # RULE: a session that asks its user before it wrote anything is paused on the owner
+    if state in (PERMISSION_PROMPT, ASKING):
         return "waiting", last
     return "working", last
 

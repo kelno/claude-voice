@@ -638,6 +638,36 @@ async def test_a_session_paused_on_the_owner_is_told_once_not_waited_on(served):
     assert second["news"] == "[Juniper] billing-ab: waiting on a permission prompt"  # still named until answered
 
 
+async def test_a_session_that_asks_its_user_before_it_wrote_anything_is_paused_on_the_owner(served, tmp_path):
+    """It counted as still working, so a wait on every followed session never returned, and one on it
+    by name returned at once and said to wait again."""
+    url, desk = served
+    path = tmp_path / "projects" / project_key_for_directory(desk.cwd) / f"{desk.sid}.jsonl"
+    path.parent.mkdir(parents=True)
+    asks = {"questions": [{"question": "Which month?", "options": [{"label": "May"}]}]}
+    ask = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": asks}
+    path.write_text(
+        json.dumps({"type": "assistant", "message": {"content": [ask]}}) + "\n", encoding="utf-8", newline=""
+    )
+    http, client = conversation(url)
+    async with http, client as c:
+        await call(c, "message_active_session", session="billing-ab", message="Close the month.")
+        desk.set("waiting", waiting_for="input needed")
+        first = await call(c, "wait_for_session")
+        second = await call(c, "wait_for_session")
+        desk.set("busy")
+        await call(c, "list_active_sessions")
+        desk.transcript.append(turn("assistant", "May is closed."))
+        with path.open("a", encoding="utf-8", newline="") as on_disk:
+            on_disk.write("{}\n")  # turns are read again once the file has grown
+        desk.set("idle")
+        answered = await call(c, "wait_for_session")
+    assert first["status"] == "needs_choice" and first["question"]["text"] == "Which month?"
+    assert first["next_step"].startswith("billing-ab is paused on a question only the owner can answer: Which month?")
+    assert second["status"] == "nothing_to_wait_for"
+    assert answered["reply"] == "May is closed."
+
+
 async def test_the_result_where_following_ends_says_there_is_nothing_left_to_follow(served):
     url, desk = served
     http, client = conversation(url)
