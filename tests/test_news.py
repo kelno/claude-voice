@@ -2022,3 +2022,15 @@ async def stop_from_elsewhere(url, args):
         res = await c.call_tool("stop_active_session", args)
     assert not res.is_error, res.content
     return res.structured_content
+
+
+async def test_a_session_messaged_by_its_number_is_followed(served):
+    """The lists give each session a short number any tool takes, but a send by it followed nothing: the
+    relay got no handle and never heard of the reply."""
+    url, _desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        number = str((await call(c, "list_active_sessions"))["sessions"][0]["number"])
+        await call(c, "message_active_session", session=number, message="How far is the export?")
+        assert "billing-ab" in (await call(c, "list_active_sessions"))["news"]
+        assert (await call(c, "follow_session", session=number, follow=False))["status"] == "not_followed"

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session messaged by its number is followed"
+file = "src/claude_voice/server.py"
+find = 'by_number\(str\(said\)\)'
+replace = 'target = named(list(live.values()), str(said))'

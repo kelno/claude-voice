@@ -2655,7 +2655,7 @@ def build_server(
             for k, m in mine().items()
             if following.stance(m) == "followed" or (quiet and following.stance(m) == "quiet")
         ]
-        found = renames.find(rows, session, last_active)
+        found = renames.find(rows, by_number(session), last_active)
         return str(found["sessionId"]) if found else None
 
     def owner_typed_since_read(d: dict[str, Any]) -> int | None:
@@ -2821,7 +2821,8 @@ def build_server(
         said = args.get("session") or (structured.get("session") if tool == "wait_for_session" else None)
         if tool in READ_MARKING_TOOLS and said:
             with contextlib.suppress(org.Ambiguous):  # the call itself was refused
-                target = named(list(live.values()), str(said))
+                # RULE: a session messaged by its number is followed
+                target = named(list(live.values()), by_number(str(said)))
         elif tool in STARTING_TOOLS and structured.get("claude_session_id"):
             target = live.get(str(structured["claude_session_id"]))
         reached = structured.get("next_after")
@@ -4903,6 +4904,7 @@ def build_server(
     async def find_live_or_wake(session: str) -> tuple[dict[str, Any], str | None]:
         """The running session `session` names; one that was stopped, or that Claude Code closed on its
         own, is resumed first, and the second value says so."""
+        session = by_number(session)
         try:
             found = find_live(session)
         except ToolError:
