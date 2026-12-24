@@ -6318,7 +6318,9 @@ def build_server(
         budget = repos.budgets.seconds(transcripts.current_client.get())
         # Upstream says what box holds the session up; here only once answering by voice is on.
         behind = answers.queued_behind(target, prompt_book, projects_dir) if answering_on else {}
-        delivery = asyncio.ensure_future(send_into(target, relayed(message, await relay_note(waits=False))))
+        delivery = asyncio.ensure_future(
+            send_into(target, relayed(message, await relay_note(waits=False, resumed=bool(resumed))))
+        )
         try:
             out = await asyncio.wait_for(asyncio.shield(delivery), budget)
         except TimeoutError:
@@ -6339,11 +6341,15 @@ def build_server(
             **behind,
         }
 
-    async def relay_note(waits: bool) -> str:
+    async def relay_note(waits: bool, resumed: bool = False) -> str:
         """The note under a relayed message, by who sends it: the claude.ai relay, which has no inbox,
         or a Claude Code session on this PC, named or not yet, answered by direct message unless it
-        waits for the reply."""
-        sender = await calling_session_name()
+        waits for the reply. With `resumed`, a session was resumed since the call came in, which takes
+        long enough for the caller's line to have landed."""
+        # Not found over a second's look a moment ago, it most likely isn't written yet (ADR-CV-109).
+        # RULE: a caller not found once is not looked for again for the note
+        look = resumed or not (relay_call.get() or {}).get("unplaced")
+        sender = await calling_session_name() if look else None
         # RULE: a message from a claude code session says to answer it by direct message
         if sender is not None:
             return session_note(sender[0], waits, sender[1])
@@ -6729,7 +6735,7 @@ def build_server(
         before = len(numbered_turns(target))
         typed = owner_typed(target)
         was_busy = target.get("status") in BUSY
-        out = await send_into(target, relayed(message, await relay_note(waits=True)))
+        out = await send_into(target, relayed(message, await relay_note(waits=True, resumed=bool(resumed))))
         if not out.get("delivered"):
             raise await undelivered(out)
         if out.get("restarted"):

@@ -11,8 +11,10 @@ import time
 
 from claude_agent_sdk import project_key_for_directory
 from test_news import Desk, bridge, call, conversation, world  # noqa: F401
+from test_relayed import from_a_claude_code_session
 
 from claude_voice import read_ahead, transcripts
+from claude_voice import server as server_module
 from claude_voice.store import Store
 
 HEADERS = {"Accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18"}
@@ -134,3 +136,17 @@ def test_two_readings_of_one_conversation_at_once_read_it_once(tmp_path, monkeyp
         t.join()
     assert got == [50, 50] and len(parsed) == 50
     assert transcripts.is_read("sid", "/x", tmp_path) and transcripts.is_read("no-such", "/x", tmp_path)
+
+
+async def test_a_caller_not_found_once_is_not_looked_for_again_for_the_note(tmp_path, world, monkeypatch):  # noqa: F811
+    """Claude Code often writes a call into its transcript only with its result, so the second look, a
+    second long like the first, found nothing either."""
+    looks = []
+    find = transcripts.session_of_tool_use
+    monkeypatch.setattr(server_module.transcripts, "session_of_tool_use", lambda *a: (looks.append(a[0]), find(*a))[1])
+    unplaced = {"claudecode/toolUseId": "toolu_in_no_transcript_yet"}
+    sent = ("message_active_session", {"session": "billing-ab", "message": "Go."})
+    before = time.monotonic()
+    [note] = await from_a_claude_code_session(tmp_path, world, (*sent, unplaced))
+    assert "the session the message says it's from" in note
+    assert looks.count("toolu_in_no_transcript_yet") <= 12 and time.monotonic() - before < 60
