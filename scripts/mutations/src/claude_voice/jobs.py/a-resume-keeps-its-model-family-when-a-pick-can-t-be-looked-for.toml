@@ -1,0 +1,5 @@
+[[rule]]
+name = "a resume keeps its model family when a pick can't be looked for"
+file = "src/claude_voice/jobs.py"
+find = 'log\.warning\("%s: whether %s was picked .*'
+replace = 'raise'

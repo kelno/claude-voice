@@ -1,0 +1,5 @@
+[[rule]]
+name = "a version claude code's safeguards moved a session to is not a pick"
+file = "src/claude_voice/model_picks.py"
+find = 'if latest_run and moved_by_itself:'
+replace = 'if False:'

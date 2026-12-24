@@ -1,0 +1,5 @@
+[[rule]]
+name = "the last typed /model that names a model settles the pick"
+file = "src/claude_voice/model_picks.py"
+find = 'return named\[1\] == model'
+replace = 'pass'

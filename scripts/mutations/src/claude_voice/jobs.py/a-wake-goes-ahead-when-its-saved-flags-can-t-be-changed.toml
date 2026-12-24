@@ -1,6 +1,5 @@
 [[rule]]
 name = "a wake goes ahead when its saved flags can't be changed"
 file = "src/claude_voice/jobs.py"
-find = 'except Exception as exc:$'
-replace = 'except ImportError as exc:'
-occurrence = 2
+find = '''log\.warning\("wake %s: its saved flags couldn't .*'''
+replace = 'raise'

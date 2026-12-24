@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import fable_cutoff, procs, transcripts
+from . import fable_cutoff, model_picks, procs, transcripts
 from .transcript_files import transcript_path
 from .transcripts import clean_env
 
@@ -117,12 +117,13 @@ def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR, transcript: Path | Non
     shaman back on Opus after the owner had moved it to Fable (2026-12-09, ledger F376, Q207): the model
     comes from the last reply in `transcript`, so a switch is kept once a turn has run on it. It is
     saved as its family's alias, so the session comes back on the family's current model, also when
-    it was started with an older one's full id. A session with no model saved gets that alias too,
+    it was started with an older one's full id; only an older version picked by hand is saved as it
+    is (model_picks). A session with no model saved gets that alias too,
     and follows its family rather than Claude Code's default. The effort needs nothing: Claude Code
     keeps the saved one current.
     """
     # Read before the record, so as little time as can be passes between its read and its write.
-    ran = last_ran_on(transcript) if transcript is not None else None
+    model = comes_back_on(transcript) if transcript is not None else None
     found = _job_record(session_id, jobs_dir)
     flags = found[1].get("respawnFlags") if found else None
     if found is None or not isinstance(flags, list):
@@ -130,7 +131,7 @@ def on_bridge(session_id: str, jobs_dir: Path = JOBS_DIR, transcript: Path | Non
     path, record = found
     added = _give_back_reach(record, flags) + _drop_channel(flags)
     # RULE: a woken session keeps the model it last ran on
-    if _keep_model(session_id, flags, ran):
+    if _keep_model(session_id, flags, model):
         added.append("--model")
     if added:
         _replace_record(path, record)
@@ -198,6 +199,22 @@ def last_ran_on(transcript: Path) -> str | None:
     return fable_cutoff.applied(reply["message"]["model"], reply.get("timestamp"))
 
 
+def comes_back_on(transcript: Path) -> str | None:
+    """What a session is resumed on: the alias of the family its last reply came from, or that
+    reply's very version when the owner picked it by hand; None when the conversation names none."""
+    ran = last_ran_on(transcript)
+    if ran is None:
+        return None
+    try:
+        picked = model_picks.picked_by_hand(transcript, ran)
+    except Exception as exc:
+        # RULE: a resume keeps its model family when a pick can't be looked for
+        log.warning("%s: whether %s was picked by hand couldn't be read: %s", transcript.stem, ran, exc)
+        picked = False
+    # RULE: an older version picked by hand is kept across a resume
+    return ran if picked else by_family(ran)
+
+
 def last_ran_at(transcript: Path) -> str | None:
     """The effort the last reply in a conversation was written at, which Claude Code notes on each
     reply; None when its end holds no reply, or that reply names no effort Claude Code would take."""
@@ -216,34 +233,16 @@ def _last_reply(transcript: Path) -> dict[str, Any] | None:
     except OSError:
         return None
     lines = (raw for raw in reversed(tail.splitlines()) if b'"assistant"' in raw)
-    return next(filter(None, map(_own_reply, lines)), None)
-
-
-def _own_reply(raw: bytes) -> dict[str, Any] | None:
-    """One transcript line's entry when it is the session's own reply, which names its model, or None."""
-    try:
-        entry = json.loads(raw)
-    except ValueError:
-        return None
-    if not isinstance(entry, dict) or entry.get("type") != "assistant":
-        return None
-    message = entry.get("message")
-    model = message.get("model") if isinstance(message, dict) else None
-    # A helper agent's reply is a sidechain, and a text Claude Code wrote itself is by "<synthetic>".
-    # RULE: only a session's own turns say what it runs on
-    if entry.get("isSidechain") or model == "<synthetic>":
-        return None
-    return entry if isinstance(model, str) and model else None
+    return next(filter(None, map(model_picks.own_reply, lines)), None)
 
 
 def resumes_on(session_id: str, cwd: str, projects_dir: Path) -> str | None:
     """The model to name when Claude Code is given a conversation without its job record's flags, for a
-    first resume or a compaction: the alias of the family it last ran on. None, so Claude Code picks
+    first resume or a compaction, as comes_back_on says. None, so Claude Code picks
     its default, when that can't be read, which the log says: a change in what Claude Code writes
     would otherwise go unseen."""
-    ran = _read_for_resume(session_id, cwd, projects_dir, "model", lambda transcript: last_ran_on(transcript))
     # RULE: a conversation resumed from a window keeps the family it last ran on
-    return by_family(ran) if ran else None
+    return _read_for_resume(session_id, cwd, projects_dir, "model", lambda transcript: comes_back_on(transcript))
 
 
 def resumes_at(session_id: str, cwd: str, projects_dir: Path) -> str | None:
@@ -298,12 +297,11 @@ def by_family(model: str) -> str:
 
 
 def _keep_model(session_id: str, flags: list[Any], model: str | None) -> bool:
-    """Set saved flags' --model to the family of the model the session last ran on; whether they
-    changed. What a woken session keeps is the family, such as Fable, never the version: one started
-    with the full id claude-opus-5-5 would otherwise stay on it after Opus moved on. So an older
-    version picked on purpose isn't kept either: the transcript can't tell it from one that was
-    current then. A model whose family has no alias is saved as its id, and an alias that picks
-    among families (opusplan, default) is replaced by the family that ran.
+    """Set saved flags' --model to the one the session comes back on (comes_back_on), or, when its
+    conversation names none, to the family of the saved one; whether they changed. A version saved by
+    its full id is not kept otherwise: one started with claude-opus-5-5 would stay on it after Opus
+    moved on. A model whose family has no alias is saved as its id, and an alias that picks among
+    families (opusplan, default) is replaced by the family that ran.
 
     A model Claude Code fell back to when its safeguards stopped a turn is read like any other: a
     fallback to another family is kept, and one to an older version of the same family is not, so the
@@ -314,17 +312,17 @@ def _keep_model(session_id: str, flags: list[Any], model: str | None) -> bool:
     saved = _flag_value(flags, "--model")
     if model is None:
         log.info("wake %s: no reply found in its conversation, so it goes by its saved model %s", session_id, saved)
-    ran = model or saved
-    if ran is None:
+    if model is None and saved is None:
         return False
-    wanted = by_family(ran)
+    wanted = model or by_family(str(saved))
+    name, bracket, suffix = (saved or "").partition("[")
     # RULE: a saved context suffix is kept within its family
-    if saved and by_family(saved.partition("[")[0]) == wanted:
-        wanted = by_family(saved)
+    if "[" not in wanted and by_family(name) == by_family(wanted):
+        wanted += bracket + suffix
     if wanted == saved:
         return False
     _set_flag(flags, "--model", wanted)
-    log.info("wake %s: --model %s -> %s, the family of the model it last ran on", session_id, saved, wanted)
+    log.info("wake %s: --model %s -> %s, as its conversation says it last ran", session_id, saved, wanted)
     return True
 
 
@@ -624,12 +622,14 @@ async def wake_background(
 ) -> str:
     """Continue a former background session in place (wake_command): a session a shutdown
     interrupted, one stopped for a compaction or a restart, or a conversation the relay attaches
-    to. It comes back with the Remote Control link it had, on the current model of the family it last
-    ran on, and without the relay channel it may have been started with (on_bridge). Returns what
-    Claude Code printed, such as a "note:" line."""
+    to. It comes back with the Remote Control link it had, on the model comes_back_on says, and without
+    the relay channel it may have been started with (on_bridge). Returns what Claude Code printed, such
+    as a "note:" line."""
     try:
+        transcript = conversation_of(session_id, cwd, projects_dir)
+        # In a thread: the whole conversation may be read for a picked model, over a second at 500 MB.
         # RULE: a session the bridge wakes gets back its Remote Control link
-        if added := on_bridge(session_id, jobs_dir, conversation_of(session_id, cwd, projects_dir)):
+        if added := await asyncio.to_thread(on_bridge, session_id, jobs_dir, transcript):
             log.info("wake %s: set %s in its saved flags", session_id, " and ".join(added))
     except Exception as exc:
         # The wake matters more than the flags: a restart in place has already stopped the session.

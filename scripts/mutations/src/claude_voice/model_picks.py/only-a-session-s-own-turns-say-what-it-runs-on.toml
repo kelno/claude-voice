@@ -1,5 +1,5 @@
 [[rule]]
 name = "only a session's own turns say what it runs on"
-file = "src/claude_voice/jobs.py"
+file = "src/claude_voice/model_picks.py"
 find = 'if entry\.get\("isSidechain"\) or model == "<synthetic>":$'
 replace = 'if False:'

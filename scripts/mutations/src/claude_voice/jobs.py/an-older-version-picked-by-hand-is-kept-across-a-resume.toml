@@ -1,0 +1,5 @@
+[[rule]]
+name = "an older version picked by hand is kept across a resume"
+file = "src/claude_voice/jobs.py"
+find = 'return ran if picked else by_family\(ran\)'
+replace = 'return by_family(ran)'

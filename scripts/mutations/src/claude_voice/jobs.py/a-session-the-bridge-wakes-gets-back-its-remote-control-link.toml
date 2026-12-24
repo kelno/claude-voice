@@ -1,5 +1,5 @@
 [[rule]]
 name = "a session the bridge wakes gets back its Remote Control link"
 file = "src/claude_voice/jobs.py"
-find = 'if added := on_bridge\(session_id, jobs_dir, conversation_of\(session_id, cwd, projects_dir\)\):$'
+find = 'if added := await asyncio\.to_thread\(on_bridge, .*'
 replace = 'if added := []:'
