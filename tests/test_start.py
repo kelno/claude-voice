@@ -1125,6 +1125,16 @@ async def test_starting_the_same_session_twice_gives_back_the_one_already_runnin
     assert again["claude_session_id"] == first["claude_session_id"] and again["already_running"] is True
 
 
+async def test_a_retried_start_with_a_long_name_opens_no_second_session(tmp_path, world):
+    """The session runs under the name cut to 59 characters, which the whole name was compared with."""
+    starter = Starter(world[1])
+    asked = {"folder": "billing", "name": "Cleanup of the billing rules and of everything they name here"}
+    async with Client(bridge(tmp_path, world, starter)) as c:
+        await c.call_tool("start_active_session", asked)
+        again = (await c.call_tool("start_active_session", asked)).structured_content
+    assert len(asked["name"]) > 59 and len(starter.calls) == 1 and again["already_running"] is True
+
+
 class Windows:
     """Stands in for closing a terminal window: records the process and removes its registry entry."""
 

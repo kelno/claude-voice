@@ -1,0 +1,5 @@
+[[rule]]
+name = "a retried start with a long name opens no second session"
+file = "src/claude_voice/server.py"
+find = '\{name\.strip\(\), renames\.shortened\(name\.strip\(\), START_LONGEST\)\}'
+replace = 'names = {name.strip()} if name else set()'

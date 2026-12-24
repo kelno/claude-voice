@@ -3718,10 +3718,11 @@ def build_server(
         return True
 
     def running_already(name: str | None, path: Path) -> dict[str, Any] | None:
-        """The running session with this name in this folder, if there is one."""
-        return next(
-            (d for d in live_sessions() if name and d.get("name") == name.strip() and d.get("cwd") == str(path)), None
-        )
+        """The running session with this name in this folder, if there is one: the name as given, or cut
+        as a start cuts a long one."""
+        # RULE: a retried start with a long name opens no second session
+        names = {name.strip(), renames.shortened(name.strip(), START_LONGEST)} if name else set()
+        return next((d for d in live_sessions() if d.get("name") in names and d.get("cwd") == str(path)), None)
 
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     async def start_active_session(
