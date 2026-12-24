@@ -1,0 +1,5 @@
+[[rule]]
+name = "a window's settings are kept in a folder of the bridge's own"
+file = "src/claude_voice/window_settings.py"
+find = 'folder\.chmod\(0o700\)'
+replace = 'pass'

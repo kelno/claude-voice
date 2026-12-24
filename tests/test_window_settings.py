@@ -6,6 +6,8 @@ the bridge passes on the command line, and Claude Code, given broken settings, e
 
 import asyncio
 import json
+import stat
+import sys
 from pathlib import Path
 
 from claude_voice import transcripts, window_settings
@@ -42,3 +44,10 @@ async def test_the_bridge_opens_a_window_with_its_settings_in_a_file(tmp_path, m
     await transcripts.start_background(str(tmp_path), "job", prompt="go", terminal=["wt.exe", "--"])
     args = ran[0]
     assert Path(args[args.index("--settings") + 1]).parent == tmp_path
+
+
+def test_a_window_s_settings_are_kept_in_a_folder_of_the_bridge_s_own(tmp_path):
+    assert window_settings.FOLDER.parent == Path("~/.local/state/claude-voice")
+    (tmp_path / "own").mkdir(mode=0o755)
+    window_settings.in_a_file(["claude", "--settings", "{}"], "job", tmp_path / "own")
+    assert sys.platform == "win32" or stat.S_IMODE((tmp_path / "own").stat().st_mode) == 0o700
