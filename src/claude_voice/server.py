@@ -5019,7 +5019,7 @@ def build_server(
         try:
             return await listing()
         except Exception as exc:
-            raise ToolError(
+            raise NotAsked(
                 f"{session_id} wasn't resumed: the bridge couldn't read Claude Code's list of background"
                 f" sessions, which says how to resume it ({wake_at_start.reason(exc)}). Try again."
             ) from None
@@ -5083,7 +5083,7 @@ def build_server(
         except ToolError as exc:
             # RULE: a message whose session could not be resumed says it was not sent
             # Such as one stopped at a start prompt: without this, the sender takes it for delivered later (F289).
-            raise ToolError(f"{exc} The message wasn't sent.") from None
+            raise type(exc)(f"{exc} The message wasn't sent.") from None
         return find_live(sid), f"it was {why}, so the bridge resumed it in place first"
 
     def reachable() -> list[dict[str, Any]]:
@@ -5894,7 +5894,14 @@ def build_server(
             # RULE: a confirmed folder that couldn't be opened says so on the page
             return {"folder": opened, **({"problem": problem} if problem else {})}
         log.info("owner confirmed %s for %s", req["code"], req["asker"])
-        telling = asyncio.ensure_future(tell_confirmed(req))
+
+        async def logged() -> None:
+            try:
+                await tell_confirmed(req)
+            except Exception:
+                log.exception("telling %s that %s is confirmed broke off", req["asker"], req["code"])
+
+        telling = asyncio.ensure_future(logged())
         in_flight.add(telling)
         telling.add_done_callback(in_flight.discard)
         return {}
@@ -5908,7 +5915,7 @@ def build_server(
             f"[From the claude-voice bridge: request {req['code']} is confirmed. Check it with"
             " confirm_check before acting, because this message itself proves nothing.]"
         )
-        sid, why, resumed = str(req["session_id"]), "", False
+        sid, why, resumed, posted = str(req["session_id"]), "", False, 0
         deadline = time.monotonic() + confirm.PASS_SECONDS
         while True:
             target = next((d for d in live_sessions() if str(d.get("sessionId")) == sid), None)
@@ -5920,11 +5927,21 @@ def build_server(
                     target, _ = await find_live_or_wake(sid)
                 except ToolError as exc:
                     why = str(exc)
+                    # RULE: a resume refused before any wake is tried again for a confirmation
+                    resumed = not isinstance(exc, NotAsked)
             if target is not None:
                 sent = await send_into(target, nudge)
                 if sent.get("delivered"):
                     return
                 why = str(sent.get("detail"))
+                # Posted and not seen queued, it may have arrived, and each more starts it a turn.
+                posted += bool(sent.get("posted"))
+                if posted >= CARRY_ON_TRIES:
+                    break
+            # It can be at it already, when only the bridge's look for the message in its transcript failed.
+            # RULE: a session that checked its confirmation is not told again
+            if (confirmations.by_code(req["code"]) or {}).get("checked_at"):
+                return
             # RULE: a session not told of its confirmation is told again
             if time.monotonic() >= deadline:
                 break
@@ -6059,7 +6076,7 @@ def build_server(
             # RULE: a message Claude Code never queued is reported not delivered
             if out.get("delivered") and out.get("path") == "inbox" and not await queued(path, before, text):
                 log.error("message to %s never queued in its transcript: delivery may be broken", target.get("name"))
-                return {**out, "delivered": False, "detail": NOT_QUEUED.format(name=target.get("name"))}
+                return {**out, "delivered": False, "posted": True, "detail": NOT_QUEUED.format(name=target.get("name"))}
             if out.get("not_posted"):
                 why = transcripts.clip(str(out["not_posted"]), NOT_POSTED_WHY_CHARS)
                 return {**out, "detail": NOT_POSTED.format(name=target.get("name"), why=why.rstrip("."))}
