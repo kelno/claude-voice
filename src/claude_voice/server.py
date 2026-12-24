@@ -69,6 +69,7 @@ from . import (
     following,
     fork,
     gitstatus,
+    given_up_names,
     handles,
     hints,
     history,
@@ -3907,6 +3908,11 @@ def build_server(
         notes = [n for n in (out.pop("note", None), model_note if model else None) if n]
         return {**out, "folder_created": folder_created, **({"note": " ".join(notes)} if notes else {})}
 
+    def record_start(sid: str, name: str, cwd: str) -> None:
+        """Record a session the bridge started, which takes its name from one that gave it up."""
+        store.record_started(sid, name, cwd)
+        given_up_names.take(store, sid, name)
+
     async def start_listed(
         path: Path, name: str | None, start_in: str | None = None, remote_control: bool | None = None, **options: Any
     ) -> dict[str, Any]:
@@ -4014,7 +4020,7 @@ def build_server(
             found = next((d for d in live_sessions() if listed(d)), None)
             if found:
                 started_as = str(found.get("name") or wanted)
-                store.record_started(str(found.get("sessionId")), started_as, str(path))
+                record_start(str(found.get("sessionId")), started_as, str(path))
                 return {
                     "name": started_as,
                     "claude_session_id": found.get("sessionId"),
@@ -4027,7 +4033,7 @@ def build_server(
             # RULE: a session waiting at a prompt before it starts is reported at once, with the prompt
             at_prompt = start_blocked.waiting_at_start(jobs_dir, str(path), match, before)
             if at_prompt:
-                store.record_started(str(at_prompt.get("sessionId")), str(at_prompt.get("name") or wanted), str(path))
+                record_start(str(at_prompt.get("sessionId")), str(at_prompt.get("name") or wanted), str(path))
                 raise ToolError(start_blocked.refusal(wanted, at_prompt))
             await asyncio.sleep(0.2)
         # RULE: a start still waiting on the need it had before names it
@@ -4100,7 +4106,7 @@ def build_server(
         while time.monotonic() < deadline:
             found = next((d for d in live_sessions() if ours(d)), None)
             if found:
-                store.record_started(str(found.get("sessionId")), name, str(folder))
+                record_start(str(found.get("sessionId")), name, str(folder))
                 return found
             await asyncio.sleep(0.2)
         raise ToolError(f"{name} was started but did not appear among the running sessions")
@@ -6238,6 +6244,7 @@ def build_server(
         owner_chose: Annotated[bool, Field(description=OWNER_CHOSE_PARAM)] = False,
     ) -> dict[str, Any]:
         """Give a running session a new name; its old name still reaches it.
+        Once another session takes that old name, by a rename or a start, it reaches that one instead.
         A session with no window is renamed in Claude Code too, and the phone and the desktop app
         show it within seconds, but for one in a window, only the bridge's lists know the new name.
         claude_code is renamed, pending (mid-turn, so the bridge renames it in Claude Code by itself
@@ -6254,9 +6261,14 @@ def build_server(
             refuse_name(old, new_name)
         # RULE: a new name already in use is refused
         if renames.in_use(new_name, rows, but=sid):
-            raise ToolError(f"{new_name!r} is already in use by another session")
+            holder = next((d for d in rows if str(d["sessionId"]) != sid and renames.in_use(new_name, [d])), {})
+            theirs = str(holder.get("deliver_to") or "")
+            waits = renames.bare(theirs) == renames.bare(new_name)
+            still = f", {holder['name']!r}, which Claude Code still calls that" if waits else ""
+            raise ToolError(f"{new_name!r} is already in use by another session{still}")
         claude_name = address(target)
         manager.store.rename(sid, claude_name, new_name, [old, claude_name, *target.get("aliases", [])])
+        given_up_names.take(manager.store, sid, new_name)
         claude_code, note = rename_in_claude(target, claude_name, new_name)
         log.info("renamed %s -> %s (%s); Claude Code: %s", old, new_name, sid, claude_code)
         return {"name": new_name, "was": old, "claude_session_id": sid, "claude_code": claude_code, "note": note}

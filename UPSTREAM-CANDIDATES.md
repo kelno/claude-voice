@@ -168,6 +168,12 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Why: the assistant names a session at start and could never change its mind.
 - Expect pushback: it writes Claude Code's internal state, an undocumented format found by reading Claude Code's code (`jobStateNameSync`), which may change with any release. Tests: `tests/test_rename.py`.
 
+### 6t'. A name a session has given up, free for another — fork "Let a session take a name another has given up"
+
+- What: a running session's old names no longer count as in use for `rename_session` and a start; once another session takes one, the old session no longer answers to it (`old_names` loses the row), whatever the capitals. A name Claude Code still has for a running session stays refused.
+- Why: a session can't hand its name to its successor while it runs, though upstream already finds a session's own name before another's old one.
+- Expect pushback: upstream's `test_a_new_name_already_in_use_is_refused` says an old name is taken, on purpose, so that a message to it isn't misdirected; here the new holder is who it is meant for. Tests: `tests/test_given_up_names.py`.
+
 ### 6g. Session names that show which are the owner's — fork "Keep session names current and mark the ones an agent chose", "Remove the bridge's hourly name check", "Protect the session names the owner marks with an asterisk", "Hold the owner's asterisk at a resume, a status and a lookup"
 
 - What: a name with an asterisk anywhere in it is the owner's, and only `owner_chose` renames it or gives a name an asterisk (`rename_session`, `start_active_session`, `attach_conversation`); others propose one with `propose_session_name`, which shows on the session's row and once in each relay's news. Name lookup ignores the asterisk. Claude Code's `nameSource` can't tell a title given at launch from a name the owner gave, so the mark lives in the name itself.

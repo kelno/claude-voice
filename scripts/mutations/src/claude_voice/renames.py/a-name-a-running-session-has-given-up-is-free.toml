@@ -1,0 +1,5 @@
+[[rule]]
+name = "a name a running session has given up is free"
+file = "src/claude_voice/renames.py"
+find = 'return \{name for d in rows if str\(d.get\("sessionId"\)\) != but for name in names_now\(d\)\}'
+replace = 'return {name for d in rows if str(d.get("sessionId")) != but for name in {*names_now(d), *answers_to(d)}}'

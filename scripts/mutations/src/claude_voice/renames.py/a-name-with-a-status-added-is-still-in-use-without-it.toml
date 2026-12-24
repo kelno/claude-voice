@@ -1,0 +1,5 @@
+[[rule]]
+name = "a name with a status added is still in use without it"
+file = "src/claude_voice/renames.py"
+find = 'return \{n for n in \(own, STATUS.sub\("", own\), str\(d.get\("deliver_to"\) or ""\)\) if n\}'
+replace = 'return {n for n in (own, str(d.get("deliver_to") or "")) if n}'

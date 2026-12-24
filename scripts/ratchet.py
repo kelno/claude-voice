@@ -198,6 +198,7 @@ LAYERS = {
     **dict.fromkeys(
         (
             "compacting",
+            "given_up_names",
             "events",
             "mailbox",
             "history",

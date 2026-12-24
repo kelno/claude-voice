@@ -157,13 +157,25 @@ def answers_to(d: dict[str, Any]) -> list[str]:
 
 
 def by_name(rows: Iterable[dict[str, Any]]) -> dict[str, str]:
-    """Each name a running session answers to, and that session's id."""
-    return {name: str(d.get("sessionId")) for d in rows for name in answers_to(d)}
+    """Each name a running session answers to, and that session's id: the one called so now, before
+    one that had the name."""
+    rows = list(rows)
+    out = {name: str(d.get("sessionId")) for d in rows for name in answers_to(d)}
+    return {**out, **{str(d["name"]): str(d.get("sessionId")) for d in rows if d.get("name")}}
+
+
+def names_now(d: dict[str, Any]) -> set[str]:
+    """The names a running session has now: its own, with and without a status, and Claude Code's, which
+    differs while a rename waits there or the session has a window. Not the names it gave up."""
+    own = str(d.get("name") or "")
+    # RULE: a name with a status added is still in use without it
+    return {n for n in (own, STATUS.sub("", own), str(d.get("deliver_to") or "")) if n}
 
 
 def taken(rows: Iterable[dict[str, Any]], but: str | None = None) -> set[str]:
-    """Every name a running session answers to, other than session `but`'s."""
-    return {name for name, sid in by_name(rows).items() if sid != but}
+    """Every name a running session has now, other than session `but`'s."""
+    # RULE: a name a running session has given up is free
+    return {name for d in rows if str(d.get("sessionId")) != but for name in names_now(d)}
 
 
 def in_use(name: str, rows: Iterable[dict[str, Any]], but: str | None = None) -> bool:

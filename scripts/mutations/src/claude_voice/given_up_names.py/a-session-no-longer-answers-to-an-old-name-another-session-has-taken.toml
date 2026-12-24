@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session no longer answers to an old name another session has taken"
+file = "src/claude_voice/given_up_names.py"
+find = 'store.db.executemany\(.*\)$'
+replace = 'pass'

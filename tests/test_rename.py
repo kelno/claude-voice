@@ -205,12 +205,12 @@ async def test_a_new_name_already_in_use_is_refused(tmp_path, root, live, jobs):
             "rename_session", {"session": "math-quest", "new_name": "math-quest-manager", "owner_chose": True}
         )
         assert res.is_error and "in use" in res.content[0].text
+        # Claude Code still calls that session so, and what is sent by that name there reaches it.
         await call(c, "rename_session", session="math-quest-manager", new_name="mq-manager", owner_chose=True)
-        # An old name still answers, so it is taken too.
         res = await c.call_tool(
             "rename_session", {"session": "math-quest", "new_name": "math-quest-manager", "owner_chose": True}
         )
-        assert res.is_error and "in use" in res.content[0].text
+        assert res.is_error and "'mq-manager', which Claude Code still calls that" in res.content[0].text
 
 
 async def test_the_job_record_of_a_busy_session_is_never_written(tmp_path, root, live, jobs):
