@@ -500,19 +500,49 @@ def stopped(log: Path = DAEMON_LOG) -> dict[str, Closed]:
     return found
 
 
+async def _printed(what: str, args: list[str], seconds: float, *, errors_apart: bool = False, **how: Any) -> str:
+    """What a short Claude Code command printed. Raises RuntimeError saying why when it fails or
+    outlasts `seconds`: `what` names the command in that text. With `errors_apart`, what it wrote
+    as errors is kept out of what it printed, and is the reason given."""
+    proc = await asyncio.create_subprocess_exec(
+        procs.claude_or_fail(),
+        *args,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE if errors_apart else asyncio.subprocess.STDOUT,
+        **how,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), seconds)
+    except TimeoutError:
+        # Left running, each one that timed out stayed behind, and asyncio's TimeoutError has no
+        # text, so the caller answered with a reason that said nothing.
+        # RULE: a claude code command that outlasts its time is ended and said
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"{what} took longer than {seconds:g} seconds, so the bridge ended it") from None
+    if proc.returncode:
+        said = (err if errors_apart else out).decode(errors="replace").strip()[-300:]
+        raise RuntimeError(f"{what} exited {proc.returncode}" + (f": {said}" if said else ""))
+    return out.decode(errors="replace")
+
+
 async def background_jobs() -> list[dict[str, Any]]:
     """Every background session Claude Code knows, finished ones too, as `claude agents` lists them:
-    sessionId, cwd, name, and state (running, done, stopped, failed, ...)."""
-    cli = procs.claude_or_fail()
-    listing = await asyncio.create_subprocess_exec(
-        cli, "agents", "--json", "--all", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE
-    )
-    raw, _ = await asyncio.wait_for(listing.communicate(), 60)
+    sessionId, cwd, name, and state (running, done, stopped, failed, ...). Raises RuntimeError when
+    the listing fails or isn't a list: read as no background session, a former one was resumed with
+    flags, which makes Claude Code start a copy, and the bridge's start woke and reported nothing
+    (ledger F542)."""
+    what = "claude agents --json --all"
+    raw = await _printed(what, ["agents", "--json", "--all"], 60, errors_apart=True)
     try:
-        jobs = json.loads(raw.decode(errors="replace") or "[]")
+        jobs = json.loads(raw or "[]")
     except ValueError:
-        return []
-    return [j for j in jobs if isinstance(j, dict) and j.get("sessionId")] if isinstance(jobs, list) else []
+        jobs = None
+    # RULE: a failed listing of background sessions is not read as none
+    if not isinstance(jobs, list):
+        raise RuntimeError(f"{what} printed what isn't a JSON list: {raw.strip()[:300]}")
+    return [j for j in jobs if isinstance(j, dict) and j.get("sessionId")]
 
 
 async def background_sessions() -> set[str]:
@@ -555,20 +585,8 @@ async def wake_background(
         # Reading a conversation another program wrote can fail in more ways than OSError.
         # RULE: a wake goes ahead when its saved flags can't be changed
         log.warning("wake %s: its saved flags couldn't be changed, so it wakes as they are: %s", session_id, exc)
-    proc = await asyncio.create_subprocess_exec(
-        *wake_command(procs.claude_or_fail(), session_id),
-        cwd=cwd,
-        env=clean_env(os.environ),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    out, _ = await asyncio.wait_for(proc.communicate(), WAKE_SECONDS)
-    if proc.returncode:
-        raise RuntimeError(
-            out.decode(errors="replace").strip()[-300:] or f"claude --resume --bg exited {proc.returncode}"
-        )
-    return out.decode(errors="replace")
+    cli, *args = wake_command(procs.claude_or_fail(), session_id)
+    return await _printed("claude --resume --bg", args, WAKE_SECONDS, cwd=cwd, env=clean_env(os.environ))
 
 
 COMPACT_SECONDS = 600  # how long a compaction may take before it counts as failed

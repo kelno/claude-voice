@@ -243,6 +243,19 @@ async def test_an_effort_claude_code_doesn_t_know_is_left_out_of_a_resume(tmp_pa
     assert "that names its effort, so Claude Code picks one" in caplog.text
 
 
+async def test_a_resume_is_refused_when_claude_code_s_listing_failed(tmp_path, world):
+    # Taken for a conversation that never ran in the background, a former background session was
+    # started with flags, and Claude Code then starts a copy of it.
+    async def broken():
+        raise RuntimeError("claude agents --json --all exited 1: daemon unavailable")
+
+    starter = Starter(world[1])
+    async with Client(resuming(tmp_path, world, starter, background_sessions=broken)) as c:
+        out = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    assert out.is_error and starter.calls == [] and starter.woken == []
+    assert "exited 1: daemon unavailable" in out.content[0].text and "wasn't resumed" in out.content[0].text
+
+
 async def test_a_conversation_still_running_is_not_started_again(tmp_path, world):
     # Seen 2026-11-13: an archived session still ran in the background; waking it made Claude Code
     # start a copy under the same name, and messages to that name then reached neither.

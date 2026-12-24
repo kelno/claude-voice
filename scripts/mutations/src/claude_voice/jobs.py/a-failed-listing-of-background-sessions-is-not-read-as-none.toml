@@ -1,0 +1,5 @@
+[[rule]]
+name = "a failed listing of background sessions is not read as none"
+file = "src/claude_voice/jobs.py"
+find = '^    if not isinstance\(jobs, list\):$'
+replace = '    if False:'

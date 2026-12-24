@@ -9,12 +9,15 @@ shutdown resumes the old kernel, and the boot time stays weeks old.
 import asyncio
 import logging
 
+import pytest
 from fakes import FakeClaude
 from mcp.client import Client
 from test_start import Starter
 
 from claude_voice import jobs as claude_jobs
-from claude_voice import transcripts
+from claude_voice import procs, transcripts
+from claude_voice.jobs import background_jobs as the_real_listing  # the suite swaps jobs.background_jobs
+from claude_voice.jobs import wake_background as the_real_wake  # and jobs.wake_background
 from claude_voice.server import build_server, wake_interrupted
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -346,3 +349,47 @@ def test_a_wake_that_made_a_copy_names_the_copy_not_the_session_it_copied():
     assert claude_jobs.woken_as("  claude attach bed7005c    open in this terminal\n") == "bed7005c"
     assert claude_jobs.woken_as("Started in the background.\nclaude attach deadbeef\n") == "deadbeef"
     assert claude_jobs.woken_as("") is None
+
+
+def claude_that(tmp_path, monkeypatch, script):
+    """Stands in for Claude Code's own program with a shell script."""
+    program = tmp_path / "claude"
+    program.write_text("#!/bin/sh\n" + script, encoding="utf-8", newline="")
+    program.chmod(0o755)
+    monkeypatch.setattr(procs, "claude_or_fail", lambda: str(program))
+
+
+@pytest.mark.parametrize(
+    ("script", "said"),
+    [
+        ("echo 'daemon unavailable' >&2\nexit 1\n", "exited 1: daemon unavailable"),
+        ("echo 'Update available'\n", "isn't a JSON list"),
+        ("echo '{}'\n", "isn't a JSON list"),
+    ],
+)
+async def test_a_failed_listing_of_background_sessions_is_not_read_as_none(tmp_path, monkeypatch, script, said):
+    # Read as none, a former background session was taken for one that never was and started with
+    # flags, which makes Claude Code start a copy, and at the bridge's start no session was woken or
+    # reported.
+    claude_that(tmp_path, monkeypatch, script)
+    with pytest.raises(RuntimeError, match=said):
+        await the_real_listing()
+
+
+async def test_a_listing_of_no_background_session_is_read_as_none(tmp_path, monkeypatch):
+    claude_that(tmp_path, monkeypatch, "echo '[]'\n")
+    assert await the_real_listing() == []
+
+
+async def test_a_claude_code_command_that_outlasts_its_time_is_ended_and_said(tmp_path, monkeypatch):
+    # Left running, each wake that timed out left one more process behind, and asyncio's
+    # TimeoutError has no text, so the answer read "could not start a session: " and no more.
+    claude_that(tmp_path, monkeypatch, f"echo $$ > {tmp_path}/pid\nexec sleep 20\n")
+    monkeypatch.setattr(claude_jobs, "WAKE_SECONDS", 0.5)
+    with pytest.raises(RuntimeError, match="took longer than 0.5 seconds, so the bridge ended it"):
+        # well before the command would end by itself
+        await asyncio.wait_for(
+            the_real_wake(str(tmp_path), "0f1e2d3c-0000-4000-8000-000000000001", tmp_path, tmp_path), 10
+        )
+    pid = int((tmp_path / "pid").read_text(encoding="utf-8"))
+    assert not procs.alive(pid)

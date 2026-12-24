@@ -4838,13 +4838,23 @@ def build_server(
     async def resume_in(path: Path, label: str | None, claude_session_id: str) -> dict[str, Any]:
         """Continue a conversation that isn't running, in place where Claude Code can; one begun in
         the desktop app, as a copy (app_sync.py)."""
-        was_background = claude_session_id in await background_sessions()
+        try:
+            background = await background_sessions()
+        except Exception as exc:
+            # Taken for one that never ran in the background, a former background session would be
+            # started with flags, and Claude Code then starts a copy of it.
+            # RULE: a resume is refused when claude code's listing failed
+            raise ToolError(
+                f"{claude_session_id} wasn't resumed: the bridge couldn't read Claude Code's list of background"
+                f" sessions, which says how to resume it ({wake_at_start.reason(exc)}). Try again."
+            ) from None
+        was_background = claude_session_id in background
         born_in = None if was_background else history.ran_in(claude_session_id, str(path), projects_dir)
         how, target = app_sync.how_to_resume(claude_session_id, was_background, born_in, desktop_copies())
         if how == "copy":
             return await copy_to_bridge(path, label, claude_session_id)
         claude_session_id = target
-        if was_background or target in await background_sessions():
+        if was_background or target in background:
             # It keeps its own saved name, Remote Control, settings and mode; any flag would copy it.
             return await wake_listed(path, claude_session_id)
         return await start_listed(path, label, **await carried_over(claude_session_id, path))

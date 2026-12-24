@@ -1,0 +1,6 @@
+[[rule]]
+name = "a claude code command that outlasts its time is ended and said"
+file = "src/claude_voice/jobs.py"
+find = '^        proc\.kill\(\)$'
+replace = '        pass'
+occurrence = 1
