@@ -568,6 +568,29 @@ async def test_a_resume_that_starts_a_new_session_instead_is_stopped_and_said(tm
     assert stopped == ["deadbeef"]
 
 
+async def test_a_copy_the_bridge_couldn_t_stop_is_said_with_its_id(tmp_path, world):
+    # Only the failed stop was said ("claude stop exited 1"): not that a copy exists, nor its id,
+    # while the copy still ran.
+    async def known():
+        return {OLD}
+
+    class StrayWaker(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            return "Started in the background.\nclaude attach deadbeef\n"
+
+    async def stop(session_id):
+        raise RuntimeError("claude stop exited 1")
+
+    waker = StrayWaker(world[1], register=False)
+    srv = resuming(tmp_path, world, waker, background_sessions=known, stop_background=stop)
+    async with Client(srv) as c:
+        res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
+    said = res.content[0].text
+    assert res.is_error and "an id that starts with deadbeef" in said and "claude stop exited 1" in said
+    assert "couldn't stop" in said and "stop_active_session" in said
+
+
 async def test_a_new_session_slow_to_be_listed_may_have_failed(tmp_path, world):
     # A brand-new session has no long conversation to load, so a start Claude Code doesn't list
     # in time may as well have failed.

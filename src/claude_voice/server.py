@@ -3823,7 +3823,15 @@ def build_server(
         # RULE: a resume that starts a new session instead is stopped and said
         if other and other != session_id[:8]:
             # Waited for under the old id, it would be answered as starting while the stray ran (F271).
-            await stop_background(other)
+            try:
+                await stop_background(other)
+            except Exception as exc:
+                # RULE: a copy the bridge couldn't stop is said with its id
+                raise ToolError(
+                    f"Claude Code started a new session instead of resuming {session_id}, under an id that"
+                    f" starts with {other}, and the bridge couldn't stop it ({wake_at_start.reason(exc)}). Find it"
+                    " with list_active_sessions and stop it with stop_active_session before resuming again."
+                ) from None
             raise ToolError(
                 f"Claude Code started a new session ({other}, now stopped) instead of resuming {session_id}"
             )

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a copy the bridge couldn't stop is said with its id"
+file = "src/claude_voice/server.py"
+find = 'f"Claude Code started a new session instead of resuming \{session_id\}, under an id that"$'
+replace = 'f"Claude Code started a new session"'
