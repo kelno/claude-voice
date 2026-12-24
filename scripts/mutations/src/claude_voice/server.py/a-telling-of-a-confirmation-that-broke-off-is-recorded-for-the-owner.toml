@@ -1,0 +1,5 @@
+[[rule]]
+name = "a telling of a confirmation that broke off is recorded for the owner"
+file = "src/claude_voice/server.py"
+find = 'confirmed_not_told\(req, wake_at_start\.reason\(exc\)\)'
+replace = 'pass'

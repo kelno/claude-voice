@@ -429,6 +429,20 @@ async def test_a_session_that_checked_its_confirmation_is_not_told_again(bridge,
     assert checked["status"] == "confirmed" and len(bridge["refuses"]) == left
 
 
+async def test_a_telling_of_a_confirmation_that_broke_off_is_recorded_for_the_owner(bridge, monkeypatch):
+    class Broken(Unseen):
+        async def deliver(self, target, text):
+            raise PermissionError("no")
+
+    def recorded():
+        return bridge["store"].db.execute("SELECT text FROM feed WHERE kind = 'confirmed_not_told'").fetchall()
+
+    async with reached(bridge["build"](inbox=Broken())) as app:
+        await confirmed_for_desk(bridge, app)
+        await until(recorded)
+    assert "Push it" in recorded()[0][0]
+
+
 async def test_a_session_that_checked_after_two_unseen_posts_is_not_recorded_as_untold(bridge, monkeypatch):
     """Each post waits for its sight in the transcript, and the check can come during the second's."""
     monkeypatch.setattr(server_module, "CONFIRMED_RETRY_SECONDS", 0.01)

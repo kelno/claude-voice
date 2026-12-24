@@ -5898,8 +5898,10 @@ def build_server(
         async def logged() -> None:
             try:
                 await tell_confirmed(req)
-            except Exception:
+            except Exception as exc:
                 log.exception("telling %s that %s is confirmed broke off", req["asker"], req["code"])
+                # RULE: a telling of a confirmation that broke off is recorded for the owner
+                confirmed_not_told(req, wake_at_start.reason(exc))
 
         telling = asyncio.ensure_future(logged())
         in_flight.add(telling)
@@ -5947,6 +5949,10 @@ def build_server(
                 break
             await asyncio.sleep(CONFIRMED_RETRY_SECONDS)
         log.warning("%s not told that %s is confirmed: %s", req["asker"], req["code"], why)
+        confirmed_not_told(req, why)
+
+    def confirmed_not_told(req: dict[str, Any], why: str) -> None:
+        """Record for the owner that a session may not know its request is confirmed."""
         # RULE: a session that couldn't be told of its confirmation is recorded for the owner
         watcher.record(
             str(req["asker"]),
