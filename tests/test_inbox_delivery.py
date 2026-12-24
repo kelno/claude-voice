@@ -238,7 +238,7 @@ def restarting_bridge(
         if stopped is not None:
             stopped.set()
         if held is not None:
-            await held.wait()
+            await asyncio.wait_for(held.wait(), 5)
         if record.exists():
             record.unlink()
             later.append(asyncio.create_task(settle(sid)))
@@ -341,6 +341,24 @@ async def test_a_message_for_a_session_being_restarted_in_place_is_not_sent(worl
         held.set()
         await until(lambda: ("wake", "sid-1") in done)
     assert out.is_error and "is being restarted in place" in out.content[0].text
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_a_session_being_restarted_in_place_is_not_stopped(world, monkeypatch, listed):
+    """It was reported stopped, or not running, and the restart then brought it back."""
+    stopped, held = asyncio.Event(), asyncio.Event()
+    srv, done = restarting_bridge(world, monkeypatch, settles_after=0.5, stopped=stopped, held=held)
+    Store(world[0] / "b.db").record_started("sid-1", "billing", str(world[1] / "billing"))
+    async with Client(srv) as c:
+        await asyncio.wait_for(stopped.wait(), 5)
+        if not listed:
+            held.set()
+            await asyncio.sleep(0.1)
+        out = (await c.call_tool("stop_active_session", {"name": "billing", "even_unread": True})).structured_content
+        held.set()
+        await until(lambda: ("wake", "sid-1") in done)
+    assert out == {"name": "billing", "status": "restarting"}
+    assert [step for step, _ in done].count("stop") == 1
 
 
 async def test_a_session_being_restarted_in_place_is_not_woken_again(world, monkeypatch):

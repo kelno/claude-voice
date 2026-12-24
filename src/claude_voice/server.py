@@ -4390,14 +4390,19 @@ def build_server(
         A reply to a Claude Code session never holds it, because that session gets it by direct message.
         A stopped session leaves the owner's session list in the Claude app, and a message through the bridge
         resumes it.
-        One the bridge is compacting gets status compacting, since the bridge starts it again itself within
-        two minutes, so stop it after that."""
+        One the bridge is compacting gets status compacting, and one it is restarting in place gets status
+        restarting, since the bridge starts it again itself within two minutes, so stop it after that."""
         # Listed under the compaction's own process, it would be stopped by ending that process, and
         # woken by the bridge anyway (the review of 2026-12-05, ledger F340).
         # RULE: a session being compacted is not stopped
         if being_compacted(name) is not None:
             return {"name": name, "status": compactions.STATUS}
         target = named_for_voice(live_sessions(), name)
+        known = target or every_session.known(store, by_number(name), jobs_dir, last_active) or {}
+        # Stopped a second time, it was reported stopped, and the restart then woke it.
+        # RULE: a session being restarted in place is not stopped
+        if str(known.get("sessionId") or known.get("claude_session_id")) in restarting:
+            return {"name": name, "status": "restarting"}
         if target is None:
             return {"name": name, "status": "not_running"}
         sid = str(target.get("sessionId"))
