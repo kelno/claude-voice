@@ -107,6 +107,16 @@ async def test_a_message_from_a_claude_code_session_says_to_answer_it_by_direct_
     assert by_voice == f"And you?\n\n{RELAYED_MESSAGE_NOTE}"
 
 
+async def test_a_sender_renamed_on_the_bridge_alone_is_answered_at_claude_code_s_own_name(tmp_path, world):  # noqa: F811
+    """A session in a terminal keeps Claude Code's own name after a rename, so a SendMessage to the
+    bridge's name for it reached nobody."""
+    Store(tmp_path / "bridge.db").rename("sid-cc", "planner", "Chief of plans", ["planner"])
+    [sent] = await from_a_claude_code_session(
+        tmp_path, world, ("message_active_session", {"session": "billing-ab", "message": "Go."}, PLANNER)
+    )
+    assert 'SendMessage to "planner"' in sent and "Chief of plans" not in sent
+
+
 UNPLACED = {"claudecode/toolUseId": "toolu_in_no_transcript_yet"}
 
 

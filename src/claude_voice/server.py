@@ -2618,9 +2618,13 @@ def build_server(
         return None
 
     async def calling_session_name() -> str | None:
-        """The name of the Claude Code session on this PC that made this call; None if none did."""
+        """The name Claude Code itself knows the session that made this call by, for a SendMessage to
+        it; None if no Claude Code session on this PC made it."""
         session = await calling_session()
-        return None if session is None else str(session.get("name") or session.get("sessionId"))
+        if session is None:
+            return None
+        # RULE: a sender renamed on the bridge alone is answered at claude code's own name
+        return str(session.get("deliver_to") or session.get("name") or session["sessionId"])
 
     # Turns per session, kept while its conversation file is unchanged.
     turns_seen: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
