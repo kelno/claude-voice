@@ -14,6 +14,7 @@ import pytest
 from live_files import session_pid
 from mcp.client import Client
 
+from claude_voice import jobs as claude_jobs
 from claude_voice import renames
 from claude_voice.server import RELAYED_MESSAGE_NOTE, build_server
 from claude_voice.sessions import SessionManager
@@ -341,3 +342,25 @@ def test_a_session_name_is_found_whatever_its_capitals():
     assert renames.find(rows, "Test Engine Session")["sessionId"] == "a"
     renamed = {"name": "x", "sessionId": "b", "aliases": ["Old Name"]}
     assert renames.find([*rows, renamed], "old name")["sessionId"] == "b"
+
+
+@pytest.mark.parametrize("flag", ["--name", "-n"])
+def test_a_rename_reaches_a_name_saved_as_n(tmp_path, flag):
+    """Claude Code saves the flag as it was typed, so a session started with `claude -n` came back from its
+    next wake under its old name."""
+    record = tmp_path / "0d1c2b3a" / "state.json"
+    record.parent.mkdir()
+    saved = {"sessionId": "0d1c2b3a-1", "name": "old", "respawnFlags": ["--model", "opus", flag, "old"]}
+    record.write_text(json.dumps(saved), encoding="utf-8", newline="")
+    claude_jobs.rename_job("0d1c2b3a-1", "new", tmp_path)
+    kept = json.loads(record.read_text(encoding="utf-8"))
+    assert kept["name"] == "new" and kept["respawnFlags"] == ["--model", "opus", flag, "new"]
+
+
+def test_a_rename_reaches_a_name_saved_in_one_word(tmp_path):
+    record = tmp_path / "0d1c2b3a" / "state.json"
+    record.parent.mkdir()
+    saved = {"sessionId": "0d1c2b3a-1", "name": "old", "respawnFlags": ["--name=old", "--model", "opus"]}
+    record.write_text(json.dumps(saved), encoding="utf-8", newline="")
+    claude_jobs.rename_job("0d1c2b3a-1", "new", tmp_path)
+    assert json.loads(record.read_text(encoding="utf-8"))["respawnFlags"] == ["--name=new", "--model", "opus"]

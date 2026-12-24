@@ -81,17 +81,24 @@ def rename_job(session_id: str, name: str, jobs_dir: Path = JOBS_DIR) -> None:
     """Give a background session a new name through its job record, as Claude Code allows.
 
     A running background session watches its job record and renames itself at once when another
-    process writes a new name there; waking it again starts it with the record's saved flags, so
-    the name in `--name` is changed too. The record is replaced whole, never half-written.
+    process writes a new name there. Waking it again starts it with the record's saved flags, so
+    the name in `--name`, or `-n` for one started so from a terminal, is changed too. The record is
+    replaced whole, never half-written.
     """
     found = _job_record(session_id, jobs_dir)
     if found is None:
         raise FileNotFoundError(f"no job record for {session_id}")
     path, record = found
     record["name"], record["nameSource"] = name, "user"
-    flags = record.get("respawnFlags")
-    if isinstance(flags, list) and "--name" in flags[:-1]:
-        flags[flags.index("--name") + 1] = name
+    saved = record.get("respawnFlags")
+    flags = saved if isinstance(saved, list) else []
+    for i, flag in enumerate(flags[:-1]):
+        # RULE: a rename reaches a name saved as -n
+        if flag in ("--name", "-n"):
+            flags[i + 1] = name
+    if isinstance(saved, list):
+        # RULE: a rename reaches a name saved in one word
+        saved[:] = [f"--name={name}" if str(flag).startswith("--name=") else flag for flag in saved]
     _replace_record(path, record)
 
 

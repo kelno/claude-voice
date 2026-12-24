@@ -1,0 +1,5 @@
+[[rule]]
+name = "a rename reaches a name saved as -n"
+file = "src/claude_voice/jobs.py"
+find = 'if flag in \("--name", "-n"\):'
+replace = 'if flag == "--name":'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a rename reaches a name saved in one word"
+file = "src/claude_voice/jobs.py"
+find = 'f"--name=\{name\}" if'
+replace = 'saved[:] = [flag if str(flag).startswith("--name=") else flag for flag in saved]'
