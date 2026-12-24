@@ -146,8 +146,11 @@ document.getElementById('yes').onclick = async () => {
     o.challenge = unb64(o.challenge);
     (o.allowCredentials || []).forEach(c => { c.id = unb64(c.id); });
     const c = await navigator.credentials.get({publicKey: o});
-    await post('confirm', asJson(c));
-    closeSoon('Confirmed.');
+    const done = await post('confirm', asJson(c));
+    if (done.problem) {
+      document.querySelectorAll('button').forEach(b => b.disabled = true);
+      say('Confirmed, but ' + done.problem);
+    } else closeSoon('Confirmed.');
   } catch (e) { say('Not confirmed: ' + e.message); }
 };
 document.getElementById('no').onclick = async () => {

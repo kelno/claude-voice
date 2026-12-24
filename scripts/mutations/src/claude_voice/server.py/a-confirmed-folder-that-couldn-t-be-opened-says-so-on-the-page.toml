@@ -1,0 +1,5 @@
+[[rule]]
+name = "a confirmed folder that couldn't be opened says so on the page"
+file = "src/claude_voice/server.py"
+find = '\*\*\(\{"problem": problem\} if problem else \{\}\)'
+replace = 'return {"folder": opened, }'

@@ -5779,7 +5779,13 @@ def build_server(
             p = req["payload"]
             opened = grant_folder(p["target"], bool(p["by_path"]), p.get("session"))
             log.info("owner confirmed %s: %s", req["code"], opened)
-            return {"folder": opened}
+            problem = None
+            if not opened["granted"]:
+                problem = f"the folder couldn't be opened: {opened['error']}"
+            elif opened.get("trust_not_set"):
+                problem = f"the folder is open, but no session can start in it yet: {opened['trust_not_set']}"
+            # RULE: a confirmed folder that couldn't be opened says so on the page
+            return {"folder": opened, **({"problem": problem} if problem else {})}
         log.info("owner confirmed %s for %s", req["code"], req["asker"])
         telling = asyncio.ensure_future(tell_confirmed(req))
         in_flight.add(telling)

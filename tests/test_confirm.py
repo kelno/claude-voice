@@ -445,6 +445,23 @@ async def test_a_folder_opens_only_once_the_owner_confirms_it(bridge, tmp_path):
     assert bridge["m"].access.state(folder) == "open"
 
 
+async def test_a_confirmed_folder_that_couldn_t_be_opened_says_so_on_the_page(bridge, tmp_path):
+    """The page said "Confirmed." and tried to close, whatever became of the folder."""
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    async with reached(bridge["server"]) as app:
+        key = await owner_registers(app, bridge["store"])
+        asked = outcome(await call(app, "open_folder", {"folder": str(folder)}))
+        page = (await app.get(path_of(asked["link"]), headers={"x-forwarded-for": PHONE})).text
+        untrusted = (await owner_confirms(app, asked["link"], key)).json()  # Claude Code's config isn't there
+        asked = outcome(await call(app, "open_folder", {"folder": str(folder)}))
+        folder.rmdir()
+        gone = (await owner_confirms(app, asked["link"], key)).json()
+    assert "done.problem" in page
+    assert untrusted["problem"].startswith("the folder is open, but no session can start in it yet: ")
+    assert gone["problem"].startswith("the folder couldn't be opened: not a directory")
+
+
 async def test_a_caller_no_session_on_this_pc_made_cannot_ask(bridge, monkeypatch):
     # Its call is in no transcript here, before its answer or after: its receipt never finds a session.
     monkeypatch.setattr(confirm, "FIND_SECONDS", 0.25)
