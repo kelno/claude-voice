@@ -253,6 +253,10 @@ ATTACH_OWNER_CHOSE_PARAM = (
 # A start leaves room in Claude Code's 64 characters for the suffix ("-" and 4 hex digits) that
 # keeps its name unique.
 START_LONGEST = renames.LONGEST - 5
+NAME_CUT = (
+    "A session's name is cut to {longest} characters, and this one has the same first {longest} as the name you gave. "
+    "If it isn't the session you meant, start yours under a name that differs earlier."
+)
 START_OWNER_CHOSE_PARAM = (
     "True only for a name the owner chose or agreed to. Needed for a name with an asterisk, which marks it as the "
     "owner's."
@@ -3795,6 +3799,7 @@ def build_server(
                 "status": same.get("status") or "idle",
                 "already_running": True,
                 "folder_created": folder_created,
+                **({"note": NAME_CUT.format(longest=START_LONGEST)} if same.get("name") != str(name).strip() else {}),
                 **app_links.field(app_url(same.get("bridgeSessionId"))),
             }
         out = await start_listed(

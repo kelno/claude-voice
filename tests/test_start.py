@@ -1133,6 +1133,7 @@ async def test_a_retried_start_with_a_long_name_opens_no_second_session(tmp_path
         await c.call_tool("start_active_session", asked)
         again = (await c.call_tool("start_active_session", asked)).structured_content
     assert len(asked["name"]) > 59 and len(starter.calls) == 1 and again["already_running"] is True
+    assert "cut to 59 characters" in again["note"]
 
 
 class Windows:
