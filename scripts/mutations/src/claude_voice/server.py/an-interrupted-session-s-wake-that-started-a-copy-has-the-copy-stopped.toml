@@ -1,0 +1,5 @@
+[[rule]]
+name = "an interrupted session's wake that started a copy has the copy stopped"
+file = "src/claude_voice/server.py"
+find = '^                await stop_background\(copy\)$'
+replace = '                pass'

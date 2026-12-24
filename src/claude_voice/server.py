@@ -2074,11 +2074,18 @@ def build_server(
         async def wake_noted(cwd: str, sid: str) -> str | None:
             said = await wake_background(cwd, sid)
             copy = jobs.woken_as(said or "")
-            if copy and copy != sid[:8]:
-                copies[sid] = copy  # known from what Claude Code printed, so not waited for
-            else:
+            if not copy or copy == sid[:8]:
                 taken.setdefault(sid, wake_at_start.INTERRUPTED)
-            return said
+                return said
+            # Left running, the copy answers to the session's name beside an original that is down.
+            try:
+                # RULE: an interrupted session's wake that started a copy has the copy stopped
+                await stop_background(copy)
+            except Exception as exc:
+                log.warning("could not stop %s, the copy Claude Code started instead of waking %s: %s", copy, sid, exc)
+                copies[sid] = copy  # known from what Claude Code printed, so not waited for
+                return said
+            raise RuntimeError(wake_at_start.COPY_STOPPED.format(other=copy))
 
         resumed = await wake_at_start.wake(
             wake_at_start.configured(repos.file),

@@ -175,7 +175,15 @@ def reason(exc: Exception) -> str:
 # must always be up, while one a shutdown interrupted was cut off in its work.
 NAMED = f"named in {KEY}"
 INTERRUPTED = "interrupted by the last shutdown"
-# Why a session is down when Claude Code answered its wake by starting another session: the reader
+# Why a session is down when Claude Code answered its wake by starting another session, which the
+# bridge stopped. Claude Code was seen to start a copy when it held the original for still running
+# (a hung process it no longer listed, 2026-12-23), so the reader is told another wake may do the same.
+COPY_STOPPED = (
+    "Claude Code started a copy ({other}) instead of waking it in place, and the bridge stopped the copy."
+    " Claude Code does that when it takes the original for still running, so another wake may start a"
+    " copy too"
+)
+# The same when the bridge couldn't stop the copy: the reader
 # must not attach the original beside a copy that still runs. The copy's id is given whole, since
 # stop_active_session finds a session by its whole id and Claude Code prints eight characters of it.
 COPY = (

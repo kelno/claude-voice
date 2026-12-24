@@ -954,30 +954,77 @@ async def test_a_session_the_wakes_never_looked_at_because_they_broke_off_is_rep
 COPY = "deadbeef-0000-4000-8000-000000000009"
 
 
+class Copying(Starter):
+    """Claude Code answers OTHER's wake by starting a copy of it, listed or not."""
+
+    def __init__(self, live, listed=True):
+        super().__init__(live, register=True)
+        self.listed = listed
+
+    async def wake(self, cwd, session_id):
+        if session_id != OTHER:
+            return await super().wake(cwd, session_id)
+        self.woken.append((cwd, session_id))
+        if self.listed:
+            self.registered(cwd, "Other", COPY)
+        return "backgrounded\n  claude attach deadbeef\n"
+
+
+async def test_an_interrupted_session_s_wake_that_started_a_copy_has_the_copy_stopped(tmp_path, monkeypatch):
+    # A session named to wake at start had its copy stopped, and an interrupted one's was left
+    # running under the same name, for whoever was told to stop by hand.
+    sent, deliver = recorder()
+    stopped = []
+
+    async def stop(session):
+        stopped.append(session)
+
+    starter = Copying(tmp_path / "live")
+    srv, work, _ = served(
+        tmp_path,
+        monkeypatch,
+        both,
+        starter,
+        was_live=[OTHER],
+        deliver=deliver,
+        failures_to=[COORDINATOR],
+        stop_background=stop,
+    )
+    knows_other(tmp_path, work)
+    async with Client(srv) as c:
+        await until(lambda: failures(sent))
+        await c.list_tools()
+    assert stopped == ["deadbeef"]
+    [(_, text)] = failures(sent)
+    assert f"- Other ({OTHER}), interrupted by the last shutdown: Claude Code started a copy" in text
+    assert "the bridge stopped the copy" in text and "stop_active_session" not in text
+
+
 @pytest.mark.parametrize("listed", [True, False])
 async def test_an_interrupted_session_whose_wake_started_a_copy_is_reported_with_the_copy_s_id(
     tmp_path, monkeypatch, listed
 ):
-    # The bridge reads the copy's id in what Claude Code printed. Told a minute later that the
-    # session "may have started a copy", the reader attaches the original beside the running copy.
+    # A copy the bridge couldn't stop still runs. The bridge reads its id in what Claude Code
+    # printed. Told a minute later that the session "may have started a copy", the reader attaches
+    # the original beside the running copy.
     from claude_voice import server
 
     monkeypatch.setattr(server, "RESUMED_SECONDS", 1.0)
     sent, deliver = recorder()
 
-    class Copying(Starter):
-        async def wake(self, cwd, session_id):
-            if session_id == OTHER:
-                self.woken.append((cwd, session_id))
-                if listed:
-                    self.registered(cwd, "Other", COPY)
-                return "backgrounded\n  claude attach deadbeef\n"
-            return await super().wake(cwd, session_id)
+    async def stop(session):
+        raise RuntimeError("claude stop exited 1")
 
-    starter = Copying(tmp_path / "live", register=True)
-    (tmp_path / "live").mkdir()
+    starter = Copying(tmp_path / "live", listed)
     srv, work, _ = served(
-        tmp_path, monkeypatch, both, starter, was_live=[OTHER], deliver=deliver, failures_to=[COORDINATOR]
+        tmp_path,
+        monkeypatch,
+        both,
+        starter,
+        was_live=[OTHER],
+        deliver=deliver,
+        failures_to=[COORDINATOR],
+        stop_background=stop,
     )
     knows_other(tmp_path, work)
     async with Client(srv) as c:
