@@ -200,6 +200,7 @@ def restarting_bridge(
     sid=None,
     stopped=None,
     held=None,
+    copy_stays=False,
     **options,
 ):
     """A watched bridge whose connectors check finds the background session without its claude.ai
@@ -208,7 +209,7 @@ def restarting_bridge(
     `lists_after` seconds later, or, with `copy`, starts a new session under that short id instead,
     as Claude Code did once (ledger F271). `sid` gives the session another id than the world's, and
     the event `stopped` is set once the bridge stops it, which takes effect only once the event `held`
-    is set, if given."""
+    is set, if given. With `copy_stays`, the stop of the copy fails."""
     tmp_path, root, live = world
     record = live / f"{PID}.json"
     row = (
@@ -235,6 +236,8 @@ def restarting_bridge(
 
     async def stop(sid):
         done.append(("stop", sid))
+        if copy_stays and sid == copy:
+            raise RuntimeError("claude stop exited 1")
         if stopped is not None:
             stopped.set()
         if held is not None:
@@ -317,6 +320,19 @@ async def test_a_wake_that_starts_a_new_session_instead_is_stopped_and_said(worl
         await until(lambda: bool(said()))
     assert ("stop", "b8b86e43") in done
     assert said() and ".." not in said()[0]
+
+
+async def test_a_copy_a_restart_in_place_couldn_t_stop_is_said_with_its_id(world, monkeypatch, caplog):
+    """Only the failed stop was logged, not that a copy exists, nor its id, while the copy still ran."""
+    caplog.set_level("INFO")
+    srv, _done = restarting_bridge(world, monkeypatch, copy="b8b86e43", copy_stays=True)
+
+    def said():
+        return [r.getMessage() for r in caplog.records if "claude stop exited 1" in r.getMessage()]
+
+    async with Client(srv):
+        await until(lambda: bool(said()))
+    assert said() and "an id that starts with b8b86e43" in said()[0]
 
 
 async def test_a_restarted_session_is_waited_for_until_it_is_listed_again(world, monkeypatch, caplog):

@@ -3871,18 +3871,7 @@ def build_server(
         # RULE: a resume that starts a new session instead is stopped and said
         if other and other != session_id[:8]:
             # Waited for under the old id, it would be answered as starting while the stray ran (F271).
-            try:
-                await stop_background(other)
-            except Exception as exc:
-                # RULE: a copy the bridge couldn't stop is said with its id
-                raise ToolError(
-                    f"Claude Code started a new session instead of resuming {session_id}, under an id that"
-                    f" starts with {other}, and the bridge couldn't stop it ({wake_at_start.reason(exc)}). Find it"
-                    " with list_active_sessions and stop it with stop_active_session before resuming again."
-                ) from None
-            raise ToolError(
-                f"Claude Code started a new session ({other}, now stopped) instead of resuming {session_id}"
-            )
+            raise ToolError(await stray_stopped(other, session_id))
         try:
             return await once_listed(path, by_id, session_id, printed, before, session_id=session_id)
         except start_blocked.StillStarting as slow:
@@ -4892,8 +4881,21 @@ def build_server(
         other = jobs.woken_as(printed)
         # RULE: a wake that starts a new session instead is stopped and said
         if other and other != sid[:8]:
+            raise RuntimeError(await stray_stopped(other, sid))
+
+    async def stray_stopped(other: str, sid: str) -> str:
+        """Stop the session, of short id `other`, that Claude Code started instead of resuming `sid`,
+        and say what happened, for the error its caller raises."""
+        try:
             await stop_background(other)
-            raise RuntimeError(f"Claude Code started a new session ({other}, now stopped) instead of resuming it")
+        except Exception as exc:
+            # RULE: a copy the bridge couldn't stop is said with its id
+            return (
+                f"Claude Code started a new session instead of resuming {sid}, under an id that starts with"
+                f" {other}, and the bridge couldn't stop it ({wake_at_start.reason(exc)}). Find it with"
+                " list_active_sessions and stop it with stop_active_session before resuming again."
+            )
+        return f"Claude Code started a new session ({other}, now stopped) instead of resuming {sid}"
 
     async def stop_and_wake(d: dict[str, Any]) -> None:
         """restart_in_place's work. Woken before Claude Code has settled the stop, a session
