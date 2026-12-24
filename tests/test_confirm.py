@@ -429,6 +429,35 @@ async def test_a_session_that_checked_its_confirmation_is_not_told_again(bridge,
     assert checked["status"] == "confirmed" and len(bridge["refuses"]) == left
 
 
+async def test_a_session_that_checked_after_two_unseen_posts_is_not_recorded_as_untold(bridge, monkeypatch):
+    """Each post waits for its sight in the transcript, and the check can come during the second's."""
+    monkeypatch.setattr(server_module, "CONFIRMED_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(server_module, "QUEUED_SECONDS", 0.3)
+    box = Unseen()
+    async with reached(bridge["build"](inbox=box)) as app:
+        code = await confirmed_for_desk(bridge, app)
+        await until(lambda: len(box.handed) == 2)
+        transcript(bridge["projects"], bridge["cwd"], "sid-7", "toolu_check")
+        await call(app, "confirm_check", {"code": code}, tool_use_id="toolu_check")
+        await asyncio.sleep(0.6)
+    assert len(box.handed) == 2
+    assert not bridge["store"].db.execute("SELECT 1 FROM feed WHERE kind = 'confirmed_not_told'").fetchall()
+
+
+class Unseen:
+    """An inbox whose posts never show in the session's transcript."""
+
+    def __init__(self):
+        self.handed = []
+
+    async def deliver(self, target, text):
+        self.handed.append(text)
+        return {"delivered": True, "path": "inbox", "detail": ""}
+
+    def status(self):
+        return {}
+
+
 async def test_a_session_not_told_of_its_confirmation_is_told_again(bridge, monkeypatch):
     monkeypatch.setattr(server_module, "CONFIRMED_RETRY_SECONDS", 0.01)
     bridge["refuses"].extend(["its inbox wasn't up"] * 2)

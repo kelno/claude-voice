@@ -5934,14 +5934,14 @@ def build_server(
                 if sent.get("delivered"):
                     return
                 why = str(sent.get("detail"))
-                # Posted and not seen queued, it may have arrived, and each more starts it a turn.
                 posted += bool(sent.get("posted"))
-                if posted >= CARRY_ON_TRIES:
-                    break
             # It can be at it already, when only the bridge's look for the message in its transcript failed.
             # RULE: a session that checked its confirmation is not told again
             if (confirmations.by_code(req["code"]) or {}).get("checked_at"):
                 return
+            # Posted and not seen queued, it may have arrived, and each more starts it a turn.
+            if posted >= CARRY_ON_TRIES:
+                break
             # RULE: a session not told of its confirmation is told again
             if time.monotonic() >= deadline:
                 break
