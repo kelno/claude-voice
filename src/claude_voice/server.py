@@ -97,6 +97,7 @@ from . import (
     procs,
     prompts,
     quiet,
+    read_ahead,
     rebind,
     relay_notes,
     renames,
@@ -2353,6 +2354,14 @@ def build_server(
         if watch_interval:
             failures: dict[str, str] = {}  # each step's last failure, said once
 
+            reading = asyncio.create_task(
+                read_ahead.keep_read(
+                    in_use_first,
+                    lambda d: transcripts.is_read(str(d.get("sessionId")), str(d.get("cwd")), projects_dir),
+                    read_transcript,
+                )
+            )
+
             async def watch():
                 while True:
                     with background_step("look", failures):
@@ -2463,6 +2472,7 @@ def build_server(
         finally:
             if task:
                 task.cancel()
+                reading.cancel()
             if starting and not starting.done():
                 # A check already under way runs on in its thread until its own time limit.
                 # It starts the plugin only to list its tools and stops it again, and nothing is
@@ -5090,6 +5100,11 @@ def build_server(
         """The running sessions, leaving out the bridge's own messengers; find_live checks the folder."""
         return [d for d in live_sessions() if not is_courier(d)]
 
+    def in_use_first() -> list[dict[str, Any]]:
+        """The running sessions, the one last active first, as many as the bridge keeps read with room
+        for the others it reads."""
+        return sorted(reachable(), key=last_active, reverse=True)[: transcripts.READ_CACHE * 2 // 3]
+
     def last_active(d: dict[str, Any]) -> float:
         """When session `d` last did anything, which picks among sessions that share a name."""
         return most_recent.last_active(d, projects_dir)
@@ -6292,6 +6307,7 @@ def build_server(
         later. A session that was stopped, or that Claude Code closed on its own, is resumed first, and
         resumed says so."""
         target, resumed = await find_live_or_wake(session)
+        await read_first(target)
         woke = {"resumed": resumed} if resumed else {}
         moved = moved_to(target)
         if moved:
@@ -6367,6 +6383,12 @@ def build_server(
         # RULE: a message still sending says it is not yet confirmed and what to do next
         say = SENDING_SAY.format(name=name)
         return {"session": name, "status": "sending", "delivered": None, "id": item["id"], "say": say}
+
+    async def read_first(target: dict[str, Any]) -> None:
+        """Read a session's conversation off the event loop before what follows reads it there: the
+        first time, that is the whole of it (read_ahead.py)."""
+        # RULE: a send reads a conversation it hasn't read off the event loop
+        await asyncio.to_thread(read_transcript, target["sessionId"], target.get("cwd"))
 
     def numbered_turns(target: dict[str, Any], origins: bool = False) -> list[dict[str, Any]]:
         msgs = read_transcript(target["sessionId"], target.get("cwd"))
@@ -6695,6 +6717,7 @@ def build_server(
         its final words, and what it wrote before them since you asked comes first in the same way."""
         began = asyncio.get_running_loop().time()  # a resume and the delivery count toward the wait
         target, resumed = await find_live_or_wake(session)
+        await read_first(target)
         woke = {"resumed": resumed} if resumed else {}
         moved = moved_to(target)
         if moved:

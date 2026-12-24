@@ -1,0 +1,5 @@
+[[rule]]
+name = "a running session's conversation is read before a call needs it"
+file = "src/claude_voice/read_ahead.py"
+find = 'await asyncio\.to_thread\(read, .*'
+replace = 'pass'

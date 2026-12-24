@@ -183,6 +183,8 @@ LAYERS = {
             # how often a role's conversation was compacted, and how old it is
             "conversation_wear",
             "fable_cutoff",
+            # what keeps a call from waiting: conversations read before it, and sessions forgotten since
+            "read_ahead",
             "grants",
             "claims",
             "opencode_floor",

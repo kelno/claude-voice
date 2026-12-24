@@ -75,10 +75,10 @@ def world(tmp_path):
 
 
 @contextlib.asynccontextmanager
-async def bridge(tmp_path, desk, store, *others, lands=True, budget=0.3, **options):
+async def bridge(tmp_path, desk, store, *others, lands=True, budget=0.3, read=None, **options):
     """The bridge over HTTP, as the Claude app reaches it, for one desk session or more; with
     `lands` false, a message said delivered never shows in the session's conversation; `budget`
-    is how long a call may wait."""
+    is how long a call may wait; `read` replaces how a conversation is read."""
     root = Path(desk.cwd).parent
     desks = {d.sid: d for d in (desk, *others)}
 
@@ -100,7 +100,7 @@ async def bridge(tmp_path, desk, store, *others, lands=True, budget=0.3, **optio
         conversations=lambda **k: [],
         live_dir=desk.live,
         deliver=deliver,
-        read_transcript=lambda sid, directory: list(desks[sid].transcript),
+        read_transcript=read or (lambda sid, directory: list(desks[sid].transcript)),
         poll_seconds=0.01,
         projects_dir=tmp_path / "projects",
         repo_config=config.Config(

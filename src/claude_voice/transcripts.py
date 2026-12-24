@@ -18,6 +18,7 @@ import re
 import signal
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from datetime import datetime
@@ -491,6 +492,19 @@ def read_raw_transcript(session_id: str, cwd: str, projects_dir: Path = PROJECTS
     agents' lines are left out.
     """
     path = transcript_path(projects_dir, cwd, session_id)
+    # RULE: two readings of one conversation at once read it once
+    with _reading_now.setdefault(path, threading.Lock()):
+        return _read_on(path)
+
+
+def is_read(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> bool:
+    """Whether a session's transcript was read already, so that reading it goes on from there."""
+    path = transcript_path(projects_dir, cwd, session_id)
+    return path in _read_so_far or not path.exists()
+
+
+def _read_on(path: Path) -> list[Any]:
+    """The turns of the transcript at `path`, read on from where the last reading left off."""
     try:
         size = path.stat().st_size
     except OSError:
@@ -517,8 +531,9 @@ def read_raw_transcript(session_id: str, cwd: str, projects_dir: Path = PROJECTS
     return list(kept)
 
 
-READ_CACHE = 32  # transcripts whose reading is kept, to go on from where it left off
+READ_CACHE = 48  # transcripts whose reading is kept, to go on from where it left off
 _read_so_far: dict[Path, tuple[int, list[Any]]] = {}
+_reading_now: dict[Path, threading.Lock] = {}  # held while a transcript is read, one lock each
 
 
 def _lean(raw: bytes) -> Any:

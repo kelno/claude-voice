@@ -1,0 +1,5 @@
+[[rule]]
+name = "a send reads a conversation it hasn't read off the event loop"
+file = "src/claude_voice/server.py"
+find = 'await asyncio\.to_thread\(read_transcript, target\["sessionId"\], target\.get\("cwd"\)\)'
+replace = 'read_transcript(target["sessionId"], target.get("cwd"))'
