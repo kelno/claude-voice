@@ -211,10 +211,14 @@ def unplaced_note(waits: bool) -> str:
     return relayed_note(UNPLACED_SENDER, answer)
 
 
-def session_note(sender: str, waits: bool) -> str:
+def session_note(sender: str, waits: bool, becoming: str | None = None) -> str:
     """The note under a message from the Claude Code session `sender`: answer by direct message,
-    or in the reply text when it waits for the reply."""
+    or in the reply text when it waits for the reply. `becoming` is the name Claude Code is to know it
+    by once its turn ends, when it was renamed in the middle of it."""
     answer = (ANSWER_IN_TEXT if waits else ANSWER_BY_MESSAGE).format(name=sender)
+    # RULE: a sender being renamed is named both ways
+    if becoming and not waits:
+        answer = answer.replace(f'"{sender}"', f'"{sender}" (or "{becoming}", its new name, if that isn\'t found)', 1)
     return relayed_note(f"{sender}, a Claude Code session", answer)
 
 
@@ -2624,14 +2628,16 @@ def build_server(
             await asyncio.sleep(0.1)
         return None
 
-    async def calling_session_name() -> str | None:
+    async def calling_session_name() -> tuple[str, str | None] | None:
         """The name Claude Code itself knows the session that made this call by, for a SendMessage to
-        it; None if no Claude Code session on this PC made it."""
+        it, and the one it gets once its turn ends, for one in the background just renamed; None if no
+        Claude Code session on this PC made it."""
         session = await calling_session()
         if session is None:
             return None
         # RULE: a sender renamed on the bridge alone is answered at claude code's own name
-        return str(session.get("deliver_to") or session.get("name") or session["sessionId"])
+        known = str(session.get("deliver_to") or session.get("name") or session["sessionId"])
+        return known, str(session["name"]) if session.get("deliver_to") and session.get("kind") == "bg" else None
 
     # Turns per session, kept while its conversation file is unchanged.
     turns_seen: dict[str, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
@@ -6219,7 +6225,7 @@ def build_server(
         sender = await calling_session_name()
         # RULE: a message from a claude code session says to answer it by direct message
         if sender is not None:
-            return session_note(sender, waits)
+            return session_note(sender[0], waits, sender[1])
         # RULE: a message from a claude code session not yet placed says to answer the session it names
         return unplaced_note(waits) if from_claude_code() else RELAYED_MESSAGE_NOTE
 

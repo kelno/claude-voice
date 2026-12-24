@@ -117,6 +117,16 @@ async def test_a_sender_renamed_on_the_bridge_alone_is_answered_at_claude_code_s
     assert 'SendMessage to "planner"' in sent and "Chief of plans" not in sent
 
 
+def test_a_sender_being_renamed_is_named_both_ways():
+    """Renamed in the middle of its turn, a background session has its new name in Claude Code once that
+    turn ends, which is most often before the answer comes."""
+    from claude_voice.server import session_note
+
+    note = session_note("planner", False, "Chief of plans")
+    assert 'SendMessage to "planner" (or "Chief of plans", its new name, if that isn\'t found), self-contained' in note
+    assert "Chief of plans" not in session_note("planner", True, "Chief of plans")
+
+
 UNPLACED = {"claudecode/toolUseId": "toolu_in_no_transcript_yet"}
 
 
