@@ -1,0 +1,5 @@
+[[rule]]
+name = "a config holding half a character is rewritten as it was"
+file = "src/claude_voice/folder_access.py"
+find = 'text = re\.sub\("\[\\ud800-\\udfff\]", .*'
+replace = 'pass'

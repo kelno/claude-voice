@@ -43,3 +43,13 @@ def test_a_missing_or_broken_config_drops_nothing(tmp_path):
     broken.write_text("{not json", encoding="utf-8", newline="")
     assert folder_access.forget_gone_helpers(PREFIX, broken) == 0
     assert broken.read_text(encoding="utf-8") == "{not json"
+
+
+def test_a_config_holding_half_a_character_is_rewritten_as_it_was(tmp_path):
+    """Claude Code keeps the start of each prompt there, cut to a length, at times in the middle of an
+    emoji: the drop raised instead of dropping, and left its half-written file behind."""
+    gone = (tmp_path / f"{PREFIX}side-gone").as_posix()
+    config = config_with(tmp_path / "claude.json", {gone: {}, "/mine": {"history": "Så bra \ud83d"}})
+    assert folder_access.forget_gone_helpers(PREFIX, config) == 1
+    assert json.loads(config.read_text(encoding="utf-8"))["projects"] == {"/mine": {"history": "Så bra \ud83d"}}
+    assert [p.name for p in tmp_path.iterdir()] == ["claude.json"]

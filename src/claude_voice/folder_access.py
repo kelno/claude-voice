@@ -11,6 +11,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Iterable
@@ -243,6 +244,9 @@ def _replaced(config: Path, before: bytes, data: dict[str, Any]) -> bool:
     Claude Code rewrites it while it runs, and its version is kept, with False returned. Raises
     OSError when the file can't be read or written, leaving nothing behind."""
     text = json.dumps(data, indent=2, ensure_ascii=False)
+    # Half of an emoji, where Claude Code cut a prompt it keeps in the file, has no UTF-8 of its own.
+    # RULE: a config holding half a character is rewritten as it was
+    text = re.sub("[\ud800-\udfff]", lambda half: f"\\u{ord(half[0]):04x}", text)
     staged = config.with_name(f"{config.name}.claude-voice-{os.getpid()}")
     try:
         staged.write_text(text, encoding="utf-8", newline="")
