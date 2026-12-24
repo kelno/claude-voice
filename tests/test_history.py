@@ -9,6 +9,7 @@ from claude_agent_sdk import SDKSessionInfo, project_key_for_directory
 from fakes import FakeClaude
 from mcp.client import Client
 
+from claude_voice import fork
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -98,3 +99,22 @@ async def test_a_conversation_says_whether_it_ran_in_the_desktop_app_or_a_termin
     transcript(tmp_path, root, "t-1", "cli")
     out = await listed(tmp_path, root, many(root, 3))
     assert [c["kind"] for c in out["conversations"]] == ["desktop", "terminal", None]
+
+
+async def test_a_side_session_s_copy_is_not_listed_as_a_conversation(tmp_path, root):
+    """It holds the session's whole conversation under the session's name, and is newer, so it was
+    listed first and offered to resume in the session's place."""
+    cwd = str(root / "app")
+    folder = tmp_path / "projects" / project_key_for_directory(cwd)
+    folder.mkdir(parents=True)
+
+    def transcript(sid, entrypoint, *texts):
+        lines = [{"type": "user", "entrypoint": entrypoint, "message": {"role": "user", "content": t}} for t in texts]
+        (folder / f"{sid}.jsonl").write_text("\n".join(map(json.dumps, lines)) + "\n", encoding="utf-8", newline="")
+
+    transcript("original", "cli", "Close May.")
+    transcript("copy", "sdk-py", "Close May.", f"{fork.SIDE_SESSION_NOTE}\n\nThe relay asks: Is it done?")
+    transcript("program", "sdk-py", "Close May.")
+    items = [conversation(sid, cwd, "Billing", n) for n, sid in enumerate(("copy", "program", "original"))]
+    found = await listed(tmp_path, root, items, query="billing")
+    assert [c["claude_session_id"] for c in found["conversations"]] == ["program", "original"]

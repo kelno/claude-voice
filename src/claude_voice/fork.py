@@ -36,8 +36,10 @@ READ_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "NotebookRead", "ToolSearc
 # Empty turns a resumed session may close before reaching the question (see ask).
 LEFTOVER_TURNS = 3
 
+# The words a side session's own transcript is told apart by (history.is_side_session).
+SIDE_SESSION_MARK = "you are the side session, a fork of this conversation made"
 SIDE_SESSION_NOTE = (
-    "[From the claude-voice bridge: you are the side session, a fork of this conversation made "
+    f"[From the claude-voice bridge: {SIDE_SESSION_MARK} "
     "just now to answer one question from the relay (the agent working with it through the bridge "
     "for the owner, either a voice assistant or another session), "
     "while the original session (the desk session) keeps working. You are read-only, so read files "

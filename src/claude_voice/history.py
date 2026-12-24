@@ -16,13 +16,16 @@ from pathlib import Path
 
 from claude_agent_sdk import SDKSessionInfo
 
-from . import every_session
+from . import every_session, fork
 from .transcript_files import transcript_path
 
 log = logging.getLogger("claude_voice")
 
 # How far into a transcript to look for where the session ran: its first entries say.
 HEAD_LINES = 40
+# How much of a transcript's end to look through for a side session's question, which comes after the
+# whole conversation it was copied from: at most 240 kB from the end in 47 of them (2026-12-24).
+TAIL_BYTES = 2 * 1024 * 1024
 
 
 def title(c: SDKSessionInfo) -> str:
@@ -40,10 +43,8 @@ def background_ids(jobs_dir: Path) -> set[str]:
     return {k["claude_session_id"] for k in every_session.job_records(jobs_dir)}
 
 
-def ran_in(session_id: str, cwd: str, projects_dir: Path) -> str | None:
-    """Where a conversation ran, from the first entrypoint its transcript names: "desktop" or
-    "terminal"; None when the transcript is missing or names none (a program's own session)."""
-    path = transcript_path(projects_dir, cwd, session_id)
+def _entrypoint(path: Path) -> str | None:
+    """The first entrypoint a transcript names, or None when it is missing or names none."""
     try:
         with path.open(encoding="utf-8") as f:
             for _, line in zip(range(HEAD_LINES), f, strict=False):
@@ -51,16 +52,33 @@ def ran_in(session_id: str, cwd: str, projects_dir: Path) -> str | None:
                     entry = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                where = entry.get("entrypoint") if isinstance(entry, dict) else None
-                if where == "claude-desktop":
-                    return "desktop"
-                if where == "cli":
-                    return "terminal"
-                if where:
-                    return None
+                if isinstance(entry, dict) and entry.get("entrypoint"):
+                    return str(entry["entrypoint"])
     except (OSError, UnicodeDecodeError) as exc:
-        log.debug("no transcript to tell where %s ran (%s)", session_id, exc)
+        log.debug("no transcript to tell where %s ran (%s)", path.stem, exc)
     return None
+
+
+def ran_in(session_id: str, cwd: str, projects_dir: Path) -> str | None:
+    """Where a conversation ran, from the first entrypoint its transcript names: "desktop" or
+    "terminal"; None when the transcript is missing or names none (a program's own session)."""
+    where = _entrypoint(transcript_path(projects_dir, cwd, session_id))
+    return {"claude-desktop": "desktop", "cli": "terminal"}.get(where or "")
+
+
+def is_side_session(c: SDKSessionInfo, projects_dir: Path) -> bool:
+    """Whether a conversation is the copy a side session answered one question in (fork.py). It has
+    the session's own name and is newer, so it was listed, and resumed, in the session's place."""
+    path = transcript_path(projects_dir, c.cwd or "", c.session_id)
+    if _entrypoint(path) != "sdk-py":
+        return False
+    try:
+        with path.open("rb") as f:
+            f.seek(max(path.stat().st_size - TAIL_BYTES, 0))
+            return fork.SIDE_SESSION_MARK.encode() in f.read()
+    except OSError as exc:
+        log.debug("no transcript to tell whether %s is a side session (%s)", c.session_id, exc)
+        return False
 
 
 def kinder(jobs_dir: Path, projects_dir: Path) -> Callable[[SDKSessionInfo], str | None]:

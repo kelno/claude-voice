@@ -1,0 +1,5 @@
+[[rule]]
+name = "a side session's copy is not listed as a conversation"
+file = "src/claude_voice/server.py"
+find = 'if name is None or history\.is_side_session\(c, projects_dir\):'
+replace = 'if name is None:'

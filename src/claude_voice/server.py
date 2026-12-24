@@ -4664,7 +4664,8 @@ def build_server(
             if not history.matches(c, query):
                 continue
             name = under_root(c.cwd)
-            if name is None:
+            # RULE: a side session's copy is not listed as a conversation
+            if name is None or history.is_side_session(c, projects_dir):
                 continue
             if skipped < offset:
                 skipped += 1
