@@ -1,0 +1,5 @@
+[[rule]]
+name = "a confirmed request resumes the session that asked for it"
+file = "src/claude_voice/server.py"
+find = 'target, _ = await find_live_or_wake\(sid\)$'
+replace = 'pass'

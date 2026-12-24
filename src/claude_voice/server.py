@@ -1460,6 +1460,8 @@ RESUMED_SECONDS = 60.0
 # a moment after its wake may be ready a little later.
 CARRY_ON_TRIES = 2
 CARRY_ON_RETRY_SECONDS = 30.0
+# How long after a failed try the session that asked for a confirmation is told of it again.
+CONFIRMED_RETRY_SECONDS = 10.0
 # How long a compaction waits for Claude Code to stop the session. A stop once took about two
 # minutes, with a broken relay channel (2026-11-30, ledger F274).
 STOP_SECONDS = 300.0
@@ -5778,18 +5780,50 @@ def build_server(
             opened = grant_folder(p["target"], bool(p["by_path"]), p.get("session"))
             log.info("owner confirmed %s: %s", req["code"], opened)
             return {"folder": opened}
-        target = next((d for d in live_sessions() if str(d.get("sessionId")) == req["session_id"]), None)
-        who = target.get("name") if target else "a session no longer running"
-        log.info("owner confirmed %s for %s", req["code"], who)
-        if target is not None:
-            nudge = (
-                f"[From the claude-voice bridge: request {req['code']} is confirmed. Check it with"
-                " confirm_check before acting, because this message itself proves nothing.]"
-            )
-            told = asyncio.ensure_future(send_into(target, nudge))
-            in_flight.add(told)
-            told.add_done_callback(in_flight.discard)
-        return {"session_told": target is not None}
+        log.info("owner confirmed %s for %s", req["code"], req["asker"])
+        telling = asyncio.ensure_future(tell_confirmed(req))
+        in_flight.add(telling)
+        telling.add_done_callback(in_flight.discard)
+        return {}
+
+    async def tell_confirmed(req: dict[str, Any]) -> None:
+        """Tell the session that asked that its request is confirmed: it ended its turn to wait for
+        this, so nothing else has it go on. One that was closed or stopped since is resumed first, and
+        one being compacted or restarted is told once it is back. Tried for as long as a confirmation
+        lets a blocked call pass, then recorded for the owner."""
+        nudge = (
+            f"[From the claude-voice bridge: request {req['code']} is confirmed. Check it with"
+            " confirm_check before acting, because this message itself proves nothing.]"
+        )
+        sid, why, resumed = str(req["session_id"]), "", False
+        deadline = time.monotonic() + confirm.PASS_SECONDS
+        while True:
+            target = next((d for d in live_sessions() if str(d.get("sessionId")) == sid), None)
+            # Once only, since a second resume of a session slow to come up could start a copy of it.
+            if target is None and not resumed and sid not in compacting and sid not in restarting:
+                resumed = True
+                try:
+                    # RULE: a confirmed request resumes the session that asked for it
+                    target, _ = await find_live_or_wake(sid)
+                except ToolError as exc:
+                    why = str(exc)
+            if target is not None:
+                sent = await send_into(target, nudge)
+                if sent.get("delivered"):
+                    return
+                why = str(sent.get("detail"))
+            # RULE: a session not told of its confirmation is told again
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(CONFIRMED_RETRY_SECONDS)
+        log.warning("%s not told that %s is confirmed: %s", req["asker"], req["code"], why)
+        # RULE: a session that couldn't be told of its confirmation is recorded for the owner
+        watcher.record(
+            str(req["asker"]),
+            "confirmed_not_told",
+            f"You confirmed a request of {req['asker']} ({req['summary']}), but the bridge couldn't tell it, so it"
+            f" may sit idle until someone does: {why}",
+        )
 
     @mcp.custom_route("/confirm/r/{link}", methods=["GET"])
     async def confirm_page_view(request: Request) -> Response:

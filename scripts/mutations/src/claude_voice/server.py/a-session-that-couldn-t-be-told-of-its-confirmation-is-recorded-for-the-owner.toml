@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session that couldn't be told of its confirmation is recorded for the owner"
+file = "src/claude_voice/server.py"
+find = '"confirmed_not_told",'
+replace = '"nothing",'

@@ -16,7 +16,8 @@ from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
 from softkey import SoftKey
 
-from claude_voice import api, confirm, passkeys, procs, transcripts
+from claude_voice import api, confirm, jobs, passkeys, procs, transcripts
+from claude_voice import server as server_module
 from claude_voice.oauth import OAuthProvider
 from claude_voice.server import build_app, build_server
 from claude_voice.sessions import SessionManager
@@ -202,22 +203,38 @@ def bridge(tmp_path, monkeypatch):
     store = Store(tmp_path / "b.db")
     oauth = OAuthProvider(store, SECRET, PUBLIC, static_token=SECRET)
     sent: list[tuple[str, str]] = []
+    refuses: list[str] = []  # why each of the next messages isn't delivered
 
     async def deliver(name, text):
+        if refuses:
+            return {"delivered": False, "detail": refuses.pop(0)}
         sent.append((name, text))
         return {"delivered": True}
 
     m = SessionManager(store, project_root=home, client_factory=FakeClaude())
-    server = build_server(
-        m,
-        oauth=oauth,
-        conversations=lambda **k: [],
-        live_dir=live,
-        deliver=deliver,
-        projects_dir=projects,
-        claude_config=tmp_path / "claude.json",
-    )
-    return {"server": server, "cwd": home / "app", "projects": projects, "sent": sent, "store": store, "m": m}
+
+    def build(**options):
+        return build_server(
+            m,
+            oauth=oauth,
+            conversations=lambda **k: [],
+            live_dir=live,
+            deliver=deliver,
+            projects_dir=projects,
+            claude_config=tmp_path / "claude.json",
+            **options,
+        )
+
+    return {
+        "build": build,
+        "server": build(),
+        "cwd": home / "app",
+        "projects": projects,
+        "sent": sent,
+        "refuses": refuses,
+        "store": store,
+        "m": m,
+    }
 
 
 @contextlib.asynccontextmanager
@@ -328,6 +345,71 @@ async def test_a_session_asks_the_owner_confirms_with_a_passkey_and_the_session_
         transcript(bridge["projects"], bridge["cwd"], "sid-7", "toolu_check")
         checked = outcome(await call(app, "confirm_check", {"code": code}, tool_use_id="toolu_check"))
     assert checked["status"] == "confirmed" and checked["summary"] == "Allow Bash(git push:*)"
+
+
+async def confirmed_for_desk(bridge, app):
+    """desk asks and the owner confirms, after `bridge["between"]` ran, if there is one."""
+    key = await owner_registers(app, bridge["store"])
+    transcript(bridge["projects"], bridge["cwd"], "sid-7", "toolu_ask")
+    asked = outcome(await call(app, "confirm_ask", {"summary": "Push it"}, tool_use_id="toolu_ask"))
+    bridge.get("between", lambda: None)()
+    assert (await owner_confirms(app, asked["link"], key)).status_code == 200
+    return asked["code"]
+
+
+async def until(done):
+    for _ in range(200):
+        if done():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("it never came")
+
+
+async def test_a_confirmed_request_resumes_the_session_that_asked_for_it(bridge, tmp_path, monkeypatch):
+    """Closed while it waited for the owner, it was never told: nothing else has it go on."""
+    listed = tmp_path / "live" / "7.json"
+    entry = listed.read_text(encoding="utf-8")
+    woken = []
+
+    async def known():
+        return {"sid-7"}
+
+    async def wake(cwd, session_id):
+        woken.append(session_id)
+        listed.write_text(entry, encoding="utf-8", newline="")
+
+    monkeypatch.setattr(jobs, "stopped", lambda log: {} if woken else {"sid-7": jobs.Closed("", "", "", "stopped")})
+    bridge["store"].record_started("sid-7", "desk", str(bridge["cwd"]))
+    bridge["between"] = listed.unlink
+    async with reached(bridge["build"](wake_background=wake, background_sessions=known)) as app:
+        code = await confirmed_for_desk(bridge, app)
+        await until(lambda: bridge["sent"])
+    assert woken == ["sid-7"] and code in bridge["sent"][-1][1]
+
+
+async def test_a_session_not_told_of_its_confirmation_is_told_again(bridge, monkeypatch):
+    monkeypatch.setattr(server_module, "CONFIRMED_RETRY_SECONDS", 0.01)
+    bridge["refuses"].extend(["its inbox wasn't up"] * 2)
+    async with reached(bridge["server"]) as app:
+        code = await confirmed_for_desk(bridge, app)
+        await until(lambda: bridge["sent"])
+    assert not bridge["refuses"] and code in bridge["sent"][-1][1]
+
+
+async def test_a_session_that_couldn_t_be_told_of_its_confirmation_is_recorded_for_the_owner(bridge, monkeypatch):
+    monkeypatch.setattr(server_module, "CONFIRMED_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(confirm, "PASS_SECONDS", 0.05)
+    bridge["refuses"].extend(["its inbox wasn't up"] * 100)
+
+    def recorded():
+        rows = bridge["store"].db.execute("SELECT text FROM feed WHERE kind = 'confirmed_not_told'").fetchall()
+        return [r[0] for r in rows]
+
+    async with reached(bridge["server"]) as app:
+        await confirmed_for_desk(bridge, app)
+        await until(recorded)
+    [text] = recorded()
+    assert "Push it" in text and "its inbox wasn't up" in text
 
 
 async def test_the_page_refuses_whoever_reaches_it_from_the_internet(bridge):
