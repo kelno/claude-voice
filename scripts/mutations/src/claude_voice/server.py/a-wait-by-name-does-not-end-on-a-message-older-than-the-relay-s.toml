@@ -1,0 +1,5 @@
+[[rule]]
+name = "a wait by name does not end on a message older than the relay's"
+file = "src/claude_voice/server.py"
+find = 'idle and not awaited and'
+replace = 'idle and (after is None or bool(past(now, "assistant")) or ended_silent)'

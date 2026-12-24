@@ -6612,7 +6612,9 @@ def build_server(
                 ended_silent = where == "silent" or (ended_silent and where != "working")
             taken = not idle or bool(past(now, "user"))
             done = blocked is not None or (
-                idle and ((after is None and not awaited) or bool(past(now, "assistant")) or ended_silent)
+                # What it wrote before the relay's message landed isn't the reply either.
+                # RULE: a wait by name does not end on a message older than the relay's
+                idle and not awaited and (after is None or bool(past(now, "assistant")) or ended_silent)
             )
             if done or asyncio.get_running_loop().time() >= deadline:
                 break

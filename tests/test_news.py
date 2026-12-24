@@ -783,6 +783,26 @@ async def test_a_wait_by_name_without_after_waits_for_the_reply_a_follow_expects
     assert out["status"] == "idle" and out["next_step"].startswith("billing-ab's turn ended and it wrote nothing")
 
 
+@pytest.mark.parametrize("given", [False, True])
+async def test_a_wait_by_name_does_not_end_on_a_message_older_than_the_relay_s(served, given):
+    """The end of the turn before came back as the final reply to a message the session had just been
+    sent, beside a next step to wait for its reply."""
+    url, desk = served
+    http, client = conversation(url)
+    async with http, client as c:
+        first = await call(c, "message_active_session", session="billing-ab", message="First.")
+        desk.transcript.append(turn("assistant", "Looking."))
+        await call(c, "read_session_output", session="billing-ab", after=first["next_after"])
+        desk.transcript.append(turn("assistant", "First done."))
+        second = await call(c, "message_active_session", session="billing-ab", message="Second?")
+        after = {"after": second["next_after"]} if given else {}
+        early = await call(c, "wait_for_session", session="billing-ab", **after)
+        desk.transcript.append(turn("assistant", "Second answer."))
+        out = await call(c, "wait_for_session", session="billing-ab", **after)
+    assert early["status"] == "still_working" and early["reply_final"] is False
+    assert out["reply"] == "Second answer." and out["reply_final"] is True
+
+
 async def test_a_silent_end_gives_no_earlier_message_as_its_reply(tmp_path, world, monkeypatch):
     monkeypatch.setattr(following, "SILENT_SECONDS", 0.05)
     root, live = world
