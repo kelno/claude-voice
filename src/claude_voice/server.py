@@ -2103,16 +2103,23 @@ def build_server(
         # RULE: a session woken at the bridge's start is told to run its start-up steps
         telling = [asyncio.create_task(told_at_start(sid)) for sid in resumed]
         first_failed = {sid for sid, _, woken_as, _ in left_down.values() if sid and woken_as == wake_at_start.NAMED}
-        await wake_interrupted(
-            manager.store,
-            background_jobs,
-            was_live,
-            wake_noted,
-            connectors_reachable,
-            skip=[*resumed, *compacting],
-            starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
-            not_woken=functools.partial(not_woken_at_start, wake_at_start.INTERRUPTED),
-        )
+        broke_off: Exception | None = None
+        try:
+            await wake_interrupted(
+                manager.store,
+                background_jobs,
+                was_live,
+                wake_noted,
+                connectors_reachable,
+                skip=[*resumed, *compacting],
+                starting=lambda sid: jobs.still_starting(sid[:8], daemon_log),
+                not_woken=functools.partial(not_woken_at_start, wake_at_start.INTERRUPTED),
+            )
+        except Exception as exc:
+            # The named sessions were woken before these, and are waited for and told all the same.
+            # A cancellation, as when the bridge stops, goes straight through: waiting a minute for
+            # a session then would outlast the time the bridge is given to stop.
+            broke_off = exc
         # A wake answered as failed can leave Claude Code bringing the session up all the same: slow
         # to be listed while its job record still shows a question from before the shutdown, or past
         # the wake's own time. No second wake is made for one still starting, so it is waited for
@@ -2128,6 +2135,8 @@ def build_server(
         # RULE: a named session its second wake brought back is told to run its start-up steps
         telling += [asyncio.create_task(told_at_start(sid)) for sid in sorted(first_failed & set(taken))]
         await asyncio.gather(*telling)
+        if broke_off is not None:
+            raise broke_off
 
     # The sessions a wake of this start failed for, by id (by name when no session has it), each
     # with its id, name, why it was being woken and why that failed. By id, since a session named

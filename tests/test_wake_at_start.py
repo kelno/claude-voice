@@ -322,7 +322,7 @@ def served(
         live_dir=live,
         watch_interval=60.0,
         wake_background=starter.wake,
-        background_jobs=jobs,
+        background_jobs=extra.pop("background_jobs", jobs),
         background_sessions=background,
         connectors_reachable=up,
         jobs_dir=jobs_dir,
@@ -793,6 +793,45 @@ async def test_a_named_session_that_came_up_after_its_wake_counted_as_failed_is_
     assert len(starter.woken) == 1
     assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
     assert not_woken(tmp_path) == [] and failures(sent) == []
+
+
+async def test_a_named_session_that_came_up_is_told_when_the_other_wakes_broke_off(tmp_path, monkeypatch):
+    # Its wake was answered as failed while Claude Code brought it up, and the listing for the
+    # interrupted sessions then failed: the step that waits for it was skipped with the rest.
+    from claude_voice import jobs
+
+    sent, deliver = recorder()
+    log = tmp_path / "daemon.log"
+    log.write_text("", encoding="utf-8", newline="")
+
+    class LateUp(Starter):
+        async def wake(self, cwd, session_id):
+            self.woken.append((cwd, session_id))
+            with log.open("a", encoding="utf-8", newline="") as f:
+                f.write(f"[{jobs.stamp()}] [bg] bg claimed-spare {session_id[:8]} (fleet)\n")
+            asyncio.get_running_loop().call_later(0.8, self.registered, cwd, "Prompt test", session_id)
+            raise RuntimeError("it is waiting on a question")
+
+    asked = []
+
+    async def works_once():
+        asked.append(1)
+        if len(asked) > 1:
+            raise RuntimeError("claude agents --json --all exited 1: daemon unavailable")
+        return ended(tmp_path / "vault")
+
+    starter = LateUp(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    srv, _, _ = served(
+        tmp_path, monkeypatch, ended, starter, deliver=deliver, daemon_log=log, background_jobs=works_once
+    )
+    async with Client(srv) as c:
+        await until(lambda: told(sent))
+        await asyncio.sleep(0.5)  # room for a wrong report
+        await c.list_tools()
+    assert len(asked) == 2 and len(starter.woken) == 1
+    assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
+    assert not_woken(tmp_path) == []
 
 
 async def test_a_session_waited_for_after_one_failed_wake_is_reported_with_that_wake_s_reason(tmp_path, monkeypatch):
