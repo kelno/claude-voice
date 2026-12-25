@@ -59,11 +59,11 @@ def listed(bridge, **fields):  # noqa: F811
     (bridge["cwd"].parent.parent / "live" / "7.json").write_text(json.dumps(row), encoding="utf-8", newline="")
 
 
-def calls_with(tmp_path, live, clock=None):
-    """Calls over real confirmations, with sid-7 listed by `live`."""
+def calls_with(tmp_path, live, clock=None, reason=lambda job: None):
+    """Calls over real confirmations, with sid-7 listed by `live` and the `reason` its screen shows."""
     now = clock or (lambda: 100.0)
     requests = confirm.Confirmations(Store(tmp_path / "b.db"), clock=now)
-    return blocked_calls.Calls(requests, live, now), requests
+    return blocked_calls.Calls(requests, live, now, reason), requests
 
 
 def prompt(command="ls", tool="Bash", cwd="D:/work/app", **fields):
@@ -149,6 +149,52 @@ async def test_a_background_session_s_blocked_call_is_refused_with_how_to_ask_th
     # The same call made again keeps its reference, so the session has one to ask with.
     assert ref_in(await calls.decide(prompt())) == ref_in(answer)
     assert ref_in(await calls.decide(prompt("ls -a"))) != ref_in(answer)
+
+
+async def test_a_refusal_carries_claude_code_s_reason_or_says_there_is_none(tmp_path):
+    # Without it, a session couldn't tell whether the way it wrote a call or the act itself was the
+    # trouble, and the owner got two links for one test run (ledger F617).
+    asked = []
+
+    def reason(job):
+        asked.append(job)
+        return "Claude Code can't be sure it read this command the way the shell will.\u202e"
+
+    calls, _ = calls_with(tmp_path, lambda: [{**ROW, "jobId": "job-7"}], reason=reason)
+    said = (await calls.decide(prompt()))["reason"]
+    assert '"Claude Code can\'t be sure it read this command the way the shell will.\\u202e"' in said
+    assert "plainer" in said and 'blocked_call "' in said
+    assert asked == ["job-7"]
+    calls, _ = calls_with(tmp_path, lambda: [{**ROW, "jobId": "job-7"}])
+    said = (await calls.decide(prompt()))["reason"]
+    assert "no reason the bridge could read" in said and "plainer" not in said
+
+
+async def test_a_refusal_s_reason_is_read_off_the_event_loop(tmp_path):
+    # Reading it runs `claude logs`, about half a second.
+    threads = []
+    calls, _ = calls_with(
+        tmp_path, lambda: [{**ROW, "jobId": "job-7"}], reason=lambda job: threads.append(threading.get_ident())
+    )
+    await calls.decide(prompt())
+    assert threads and threading.get_ident() not in threads
+
+
+async def test_a_refusal_still_reaches_the_hook_when_its_reason_can_t_be_read(tmp_path, caplog):
+    def broken(job):
+        raise RuntimeError("no screen")
+
+    calls, _ = calls_with(tmp_path, lambda: [{**ROW, "jobId": "job-7"}], reason=broken)
+    assert "no reason the bridge could read" in (await calls.decide(prompt()))["reason"]
+    assert "couldn't be read" in caplog.text
+
+
+async def test_a_confirmed_call_passes_without_its_reason_being_read(tmp_path):
+    asked = []
+    calls, requests = calls_with(tmp_path, lambda: [{**ROW, "jobId": "job-7"}], reason=asked.append)
+    await confirmed(calls, requests)
+    asked.clear()
+    assert await calls.decide(prompt()) == {"decision": "allow"} and asked == []
 
 
 async def test_a_prompt_s_session_is_looked_up_off_the_event_loop(tmp_path):
@@ -408,7 +454,7 @@ async def test_a_confirmed_request_for_a_blocked_call_says_to_make_the_call_agai
     plain = requests.ask("sid-7", "desk", "Allow it")
     requests.decide(plain["link"], confirmed=True)
     usual = requests.check(plain["code"], "sid-7")
-    assert "blocked_call" not in usual and "call again" not in usual["means"]
+    assert "blocked_call" not in usual and "make that call again" not in usual["means"]
 
 
 async def test_a_prompt_claude_code_still_shows_after_the_bridge_s_yes_was_left_standing(tmp_path):

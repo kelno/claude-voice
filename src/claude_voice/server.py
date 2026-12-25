@@ -1867,6 +1867,7 @@ def build_server(
     kept_levels: Callable[..., list[dict[str, Any]]] = software.kept_levels,
     jobs_dir: Path = jobs.JOBS_DIR,
     read_prompt: Callable[[str], str | None] = jobs.pending_prompt,
+    read_reason: Callable[[str], str | None] = jobs.prompt_reason,
     kept_mutations: Callable[..., dict[str, Any] | None] = software.kept_mutations,
     main_head: Callable[..., str | None] = software.head,
     work_board: work.Board | None = None,
@@ -2045,7 +2046,7 @@ def build_server(
     prompt_book = prompts.Book(api.HUB.publish, waited_on=question_is_news)
     # A background session's permission prompt, answered at once: refused with how to ask the owner,
     # or let through once they confirmed its call (ADR-CV-115).
-    refused_calls = blocked_calls.Calls(confirmations, lambda: listed_live(), manager.clock)
+    refused_calls = blocked_calls.Calls(confirmations, lambda: listed_live(), manager.clock, read_reason)
 
     def launched_roles() -> dict[str, tuple[str, denials.Proc]]:
         """The roles the bridge started, by session: each one's name and claude process."""

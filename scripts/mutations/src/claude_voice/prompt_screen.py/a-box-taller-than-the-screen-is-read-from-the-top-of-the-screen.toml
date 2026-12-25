@@ -1,0 +1,5 @@
+[[rule]]
+name = "a box taller than the screen is read from the top of the screen"
+file = "src/claude_voice/prompt_screen.py"
+find = 'tops\[-1\] if tops else 0 :'
+replace = 'return lines[tops[-1] if tops else options[-1] : options[-1] + 1]'

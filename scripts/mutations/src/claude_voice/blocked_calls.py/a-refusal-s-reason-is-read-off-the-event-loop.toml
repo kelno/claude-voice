@@ -1,0 +1,5 @@
+[[rule]]
+name = "a refusal's reason is read off the event loop"
+file = "src/claude_voice/blocked_calls.py"
+find = 'reason = await asyncio\.to_thread\(self\._reason, rows, session\)'
+replace = 'reason = self._reason(rows, session)'

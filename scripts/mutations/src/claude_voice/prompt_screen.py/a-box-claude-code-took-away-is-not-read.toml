@@ -1,0 +1,5 @@
+[[rule]]
+name = "a box claude code took away is not read"
+file = "src/claude_voice/prompt_screen.py"
+find = 'self\.rows = \{r: \{c: x for c, x in row\.items\(\) if stays\(r, c\)\} for r, row in self\.rows\.items\(\)\}'
+replace = 'pass'

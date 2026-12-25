@@ -4,7 +4,7 @@ from fakes import FakeClaude
 from live_files import live_session, session_pid
 from mcp.client import Client
 
-from claude_voice.jobs import prompt_from_screen
+from claude_voice.prompt_screen import prompt, reason
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -24,15 +24,78 @@ SCREEN = (
 
 
 def test_a_permission_prompt_is_read_from_the_screen_without_its_drawing():
-    prompt = prompt_from_screen(SCREEN)
-    assert prompt.startswith("Fetch(https://example.org)")
-    assert "Do you want to allow Claude to fetch this content?" in prompt
-    assert "1. Yes" in prompt and "3. No" in prompt
-    assert ESC not in prompt and "╌" not in prompt and "I'll fetch" not in prompt
+    asked = prompt(SCREEN)
+    assert asked.startswith("Fetch(https://example.org)")
+    assert "Do you want to allow Claude to fetch this content?" in asked
+    assert "1. Yes" in asked and "3. No" in asked
+    assert ESC not in asked and "╌" not in asked and "I'll fetch" not in asked
 
 
 def test_a_screen_with_no_prompt_gives_none():
-    assert prompt_from_screen("● Done. The title is Example Domain.\r\n❯ \r\n") is None
+    assert prompt("● Done. The title is Example Domain.\r\n❯ \r\n") is None
+    assert reason("● Done. The title is Example Domain.\r\n❯ \r\n") is None
+
+
+def drawn(call: list[str], why: list[str], row: int = 10) -> str:
+    """The box as Claude Code 2.1.347 draws it: from the top of the screen down to its place, each
+    line at the cursor, a space between two words only a move of the cursor (seen 2026-12-25)."""
+
+    def words(line):
+        out, col = "", 2
+        for word in line.split(" "):
+            out += f"{ESC}[{col}G{word}"
+            col += len(word) + 1
+        return out
+
+    lines = ["─" * 60, f"{ESC}[1C{ESC}[1mBash command{ESC}[22m", "", "╌" * 60, *map(words, call), "╌" * 60, ""]
+    lines += [
+        *map(words, why),
+        f"{ESC}[1C{ESC}[38;2;255;193;7m⚠ Claude Code will automatically block this request in 1:59",
+    ]
+    lines += [
+        "",
+        " Do you want to proceed?",
+        f"{ESC}[1C❯{ESC}[4G1. Yes",
+        f"   2. No{ESC}[K",
+        "",
+        " esc to cancel",
+        "─" * 60,
+    ]
+    return f"{ESC}7{ESC}[H{ESC}[{row}B" + f"{ESC}[K\n".join(lines) + f"{ESC}8"
+
+
+UNSURE = (
+    "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal."
+)
+
+
+def test_a_prompt_s_reason_ends_where_its_question_begins():
+    screen = drawn(["F=(a); python3 -c 'print(1)' $F"], [UNSURE, "Read the command first."])
+    assert reason(screen) == f"{UNSURE} Read the command first."
+    assert "Bash command" in prompt(screen) and UNSURE in prompt(screen) and "2. No" in prompt(screen)
+    # What it says a person at the screen can type is no reason.
+    rule = ["Rule Bash(echo x-*) from user settings overrides auto mode.", "/permissions to let auto mode decide"]
+    assert reason(drawn(["echo x-1"], rule)) == "Rule Bash(echo x-*) from user settings overrides auto mode."
+    assert reason(drawn(["echo x-1"], [])) is None  # a box that gives none
+
+
+def test_a_box_claude_code_took_away_is_not_read():
+    # The screen comes as all that was drawn on it, so an answered box is still in there, drawn over.
+    first = drawn(["rm -rf /old"], ["Dangerous rm operation on critical path: /old"])
+    gone = first + f"{ESC}[1;1H{ESC}[J● Not run"
+    assert reason(gone) is None and prompt(gone) is None
+    second = gone + drawn(["rm -rf /new"], ["Dangerous rm operation on critical path: /new"], row=3)
+    assert reason(second) == "Dangerous rm operation on critical path: /new"
+
+
+def test_a_box_taller_than_the_screen_is_read_from_the_top_of_the_screen():
+    # Its top, with the line above it, is off the screen then.
+    tall = drawn([f"echo step {i}" for i in range(5)], ["Dangerous rm operation on critical path: /old"])
+    cut = (
+        tall.replace("─" * 60, "", 1).replace(f"{ESC}[1C{ESC}[1mBash command{ESC}[22m", "", 1).replace("╌" * 60, "", 1)
+    )
+    assert reason(cut) == "Dangerous rm operation on critical path: /old"
+    assert "echo step 4" in prompt(cut)
 
 
 async def test_a_background_session_waiting_on_a_prompt_shows_what_it_asks(tmp_path):

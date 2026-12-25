@@ -27,6 +27,7 @@ Accepted, 2026-12-20, by the owner, through the voice messenger, after two failu
 - In a background session, the bridge answers Claude Code's permission prompt at once, through the hook, and no session waits on a box (owner).
 - The answer is a refusal that tells the session to ask the owner with `confirm_ask`, giving a summary (owner).
 - The owner's confirmation lets through only the exact call that was refused, once (owner). The page shows the summary first and the exact call in a section the owner can open (owner).
+- The refusal gives Claude Code's own reason for asking, read from the box on the session's screen since the hook isn't told it, and says so when none could be read. A session can then write a call in a plainer way when only its form was the trouble, which costs the owner nothing (AI suggestion, 2026-12-25, after two links went out for one harmless test run, ledger F617).
 - The session names the refused call by a reference from the refusal, and the bridge takes the call from its own record of Claude Code's prompt, not from a field the session types (AI suggestion; the owner was told and can ask for the typed field).
 - A call is the same call when its tool, its input and its folder are the same; a shell command's description, the model's own account, doesn't count (AI suggestion).
 - A reference lasts 15 minutes from when it was last given, in memory. A confirmed call passes within 5 minutes of the confirmation, enough for a session that has just read "confirmed" to make the call again (AI suggestion).
@@ -50,11 +51,12 @@ Accepted, 2026-12-20, by the owner, through the voice messenger, after two failu
 - Each call Claude Code takes from no hook, other than the one the code names, costs the owner a confirmation that runs nothing, until its tool is named in the code.
 - The 5 minutes run from the owner's confirmation, not from when the session reads it. A session in a long tool call reads it later, is refused as too late, and has to ask again. If the live use shows this often, the window could run from the session's first confirmed `confirm_check`.
 - Whoever holds the bridge's token can spend a session's confirmed call by posing as its hook; nothing runs, and the session has to ask again (`docs/owner-confirmation.md`, "The limits").
+- The reason is read from what Claude Code draws, so a new layout of its box can lose it. The refusal then says that no reason could be read, and works as before. Each refusal takes about half a second more.
 - With the bridge down, Claude Code's own box stands in a background session, unseen, as before ADR-CV-113.
 - Not tried live when written: that Claude Code hands a hook's refusal to the session for every kind of prompt, including a call it takes from no hook; that a call made again reaches the hook with the same input, field for field; how long Claude Code's record shows the prompt around a refusal; whether Claude Code rewrites `statusUpdatedAt` while a prompt stands, on a rename or when the owner opens the session, which would hide a standing box from the news for 5 seconds and drop its "answer it in the session" note; and what a call refused inside a subagent can do with its refusal.
 
 ## Related
 
-- `src/claude_voice/blocked_calls.py`, `src/claude_voice/phone_hook.py`, `src/claude_voice/confirm.py`, `src/claude_voice/confirm_page.py`
+- `src/claude_voice/blocked_calls.py`, `src/claude_voice/prompt_screen.py`, `src/claude_voice/phone_hook.py`, `src/claude_voice/confirm.py`, `src/claude_voice/confirm_page.py`
 - `docs/owner-confirmation.md`; ADR-CV-106 (the passkey); ADR-CV-113 (the hook's socket)
-- Ledger F339, F498, F502, Q97, Q195, Q227
+- Ledger F339, F498, F502, F617, Q97, Q195, Q227

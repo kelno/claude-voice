@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import fable_cutoff, model_picks, procs, transcripts
+from . import fable_cutoff, model_picks, procs, prompt_screen, transcripts
 from .transcript_files import transcript_path
 from .transcripts import clean_env
 
@@ -31,50 +31,34 @@ log = logging.getLogger("claude_voice")
 JOBS_DIR = Path("~/.claude/jobs").expanduser()
 
 
-_CSI = re.compile(r"\x1b\[[0-9;?]*([A-Za-z])")
+LOOK_SECONDS = 2.5  # a look at a screen the permission hook waits for: it gives up on the bridge after 5 s
 
 
-_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-
-
-_DRAWING = str.maketrans({c: " " for c in "╌─│❯"})
-
-
-_OPTION = re.compile(r"\d\. ")
-
-
-def prompt_from_screen(screen: str) -> str | None:
-    """The permission prompt at the end of a session's screen, as plain text, if it waits on one.
-
-    Claude Code's screen shows the tool call it wants to run, what it would do, the
-    question and the numbered answers; the drawing around them is dropped.
-    """
-    text = _CSI.sub(lambda m: " " if m[1] == "C" else "", _OSC.sub("", screen))
-    lines = [" ".join(line.translate(_DRAWING).split()) for line in re.split(r"\r\n|\r|\n", text)]
-    lines = [line for line in lines if line]
-    start = max((i for i, line in enumerate(lines) if line.startswith("● ")), default=None)
-    options = [i for i, line in enumerate(lines) if _OPTION.match(line)]
-    if start is None or not options or options[-1] < start:
-        return None
-    block = lines[start : options[-1] + 1]
-    block[0] = block[0][2:]
-    return "\n".join(block)[:800]
-
-
-def pending_prompt(job_id: str) -> str | None:
-    """The permission prompt a background session waits on, read from its screen (`claude logs`)."""
+def _screen(job_id: str, seconds: float) -> str:
+    """What a background session's screen shows, as `claude logs` gives it; empty when it can't be read."""
     import subprocess
 
     try:
         out = subprocess.run(
             [procs.claude_or_fail(), "logs", job_id],
             capture_output=True,
-            timeout=15,
+            timeout=seconds,
             stdin=subprocess.DEVNULL,
         )
-    except (OSError, RuntimeError, subprocess.TimeoutExpired):  # RuntimeError: no Claude Code found
-        return None
-    return prompt_from_screen(out.stdout.decode("utf-8", errors="replace"))
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:  # RuntimeError: no Claude Code found
+        log.info("the screen of job %s couldn't be read: %s", job_id, exc)
+        return ""
+    return out.stdout.decode("utf-8", errors="replace")
+
+
+def pending_prompt(job_id: str) -> str | None:
+    """The permission prompt a background session waits on, read from its screen."""
+    return prompt_screen.prompt(_screen(job_id, 15))
+
+
+def prompt_reason(job_id: str) -> str | None:
+    """Why Claude Code asks for permission in a background session now, read from its screen."""
+    return prompt_screen.reason(_screen(job_id, LOOK_SECONDS))
 
 
 def rename_job(session_id: str, name: str, jobs_dir: Path = JOBS_DIR) -> None:

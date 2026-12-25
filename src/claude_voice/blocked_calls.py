@@ -5,10 +5,11 @@ owner's own Claude Code settings run the phone hook (`PermissionRequest`), which
 the bridge over a Unix socket only the owner can open. The bridge answers it at once, so no session
 waits on a box:
 
-- It refuses the call, and the refusal tells the session to ask the owner with `confirm_ask`,
-  giving a summary and the reference of the refused call (`blocked_call`). The bridge took the call
-  from Claude Code's own prompt, so what the owner can open on the confirmation page is the call
-  that will run, which the session never retypes.
+- It refuses the call. The refusal gives Claude Code's reason, read from the session's screen
+  (prompt_screen.py), and tells the session to ask the owner with `confirm_ask`, giving a summary and
+  the reference of the refused call (`blocked_call`). The bridge took the call from Claude Code's own
+  prompt, so what the owner can open on the confirmation page is the call that will run, which the
+  session never retypes.
 - Once the owner has confirmed that request with their passkey, the same call, made again from the
   same folder, passes once: the hook hands Claude Code `allow`.
 - A call Claude Code takes from no hook (PERSON_ONLY) is left to Claude Code's own box, which the
@@ -61,12 +62,20 @@ BLANK = frozenset(map(chr, (0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800)))
 #: Code as the refusal's message, so it is all the session knows of what to do next.
 BLOCKED = (
     "Not run. {earlier}Claude Code asks a person before this call, and in a background session, where no person sees"
-    " its prompt, the claude-voice bridge refuses the call at once. To get the owner's OK for it, call the bridge's"
-    ' confirm_ask with a summary that says exactly what this call does, and blocked_call "{ref}", then pass on its'
-    " tell_the_relay line as it says. Once confirm_check says the request is confirmed, make this call again within"
-    " {minutes} minutes of the confirmation: the same tool with the same arguments (a shell call's description"
+    " its prompt, the claude-voice bridge refuses the call at once. {why} get the owner's OK for it, call the"
+    ' bridge\'s confirm_ask with a summary that says exactly what this call does, and blocked_call "{ref}", then pass'
+    " on its tell_the_relay line as it says. Once confirm_check says the request is confirmed, make this call again"
+    " within {minutes} minutes of the confirmation: the same tool with the same arguments (a shell call's description"
     " aside), from the same folder. The bridge then lets it through, once."
 )
+#: Why Claude Code asks, so that a session can tell the way it wrote a call from what the call does. A
+#: plainer call is another call, which Claude Code checks as it does any. Each leads into BLOCKED's next words.
+REASON = (
+    'Claude Code\'s reason for asking: "{reason}" If the trouble is how the call is written, such as a command Claude'
+    " Code couldn't read with certainty, make a plainer call that does the same. If it is what the call does, don't"
+    " write it another way to get past the check. In that case, to"
+)
+NO_REASON = "Claude Code gave no reason the bridge could read, so what made it ask isn't known. To"
 #: What a refusal says first of the request that already asked about this call, by what came of it.
 EARLIER = {
     "passed": "The owner's confirmation of request {code} let this call through once already, and only once. ",
@@ -225,8 +234,10 @@ class Calls:
         confirmations: confirm.Confirmations,
         live: Callable[[], list[dict[str, Any]]],
         clock: Callable[[], float],
+        reason: Callable[[str], str | None],
     ) -> None:
         self.confirmations, self.live, self.clock = confirmations, live, clock
+        self.reason = reason  # why Claude Code asks in a job now, as its screen says
         self.offers: dict[str, Offer] = {}  # by reference; in memory, so a restart asks for the call again
         # Per session, the prompt of Claude Code's the bridge last answered yes: its asked_at, when,
         # the tool and the call as the owner read it.
@@ -288,9 +299,30 @@ class Calls:
         minutes = confirm.PASS_SECONDS // 60
         earlier = self._earlier(session, req, state, minutes)
         ref = self._offer(Offer(session, shown(tool), key, text, sum(hiding(whole)), cwd, self.clock()))
-        log.info("prompt %s for %s refused: it can ask the owner with blocked_call %s", pid, session, ref)
+        # RULE: a refusal's reason is read off the event loop
+        reason = await asyncio.to_thread(self._reason, rows, session)
+        self.answered[session] = (since, self.clock())  # the look took a moment
+        log.info(
+            "prompt %s for %s refused: it can ask the owner with blocked_call %s; Claude Code's reason: %s",
+            pid,
+            session,
+            ref,
+            reason or "none read",
+        )
+        # RULE: a refusal carries claude code's reason or says there is none
+        why = REASON.format(reason=reason) if reason else NO_REASON
         # RULE: a background session's blocked call is refused with how to ask the owner
-        return deny(BLOCKED.format(earlier=earlier, ref=ref, minutes=minutes))
+        return deny(BLOCKED.format(earlier=earlier, why=why, ref=ref, minutes=minutes))
+
+    def _reason(self, rows: list[dict[str, Any]], session: str) -> str | None:
+        """Why Claude Code asks, in its own words, as data on one line. A look that fails says nothing:
+        the refusal must still reach the hook in time."""
+        job = next((r.get("jobId") for r in rows if str(r.get("sessionId")) == session), None)
+        try:
+            return shown(self.reason(str(job)) or "") if job else None
+        except Exception:
+            log.exception("the reason of the prompt in %s couldn't be read", session)
+            return None
 
     def _earlier(self, session: str, req: dict[str, Any] | None, state: str, minutes: int) -> str:
         """What a refusal says first, so that a session holding "confirmed" or an earlier answer knows

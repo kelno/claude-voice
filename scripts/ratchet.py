@@ -129,6 +129,8 @@ LAYERS = {
             "home_repo",
             # how the hub may answer an OpenCode approval
             "opencode_answers",
+            # what a session's screen and transcript show of a refused call
+            "prompt_screen",
         ),
         0,
     ),

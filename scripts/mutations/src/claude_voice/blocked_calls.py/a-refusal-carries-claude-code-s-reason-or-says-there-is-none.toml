@@ -1,0 +1,5 @@
+[[rule]]
+name = "a refusal carries claude code's reason or says there is none"
+file = "src/claude_voice/blocked_calls.py"
+find = 'why = REASON\.format\(reason=reason\) if reason else NO_REASON'
+replace = 'why = ""'
