@@ -1,0 +1,5 @@
+[[rule]]
+name = "a refusal goes out in time whatever keeps its reason"
+file = "src/claude_voice/blocked_calls.py"
+find = 'asyncio\.timeout_at\(until\)'
+replace = 'async with asyncio.timeout_at(None):'

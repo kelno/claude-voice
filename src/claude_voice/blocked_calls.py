@@ -40,6 +40,7 @@ log = logging.getLogger("claude_voice.blocked_calls")
 
 OFFER_SECONDS = 15 * 60  # how long a refused call can be put to the owner
 SETTLING = 5.0  # seconds Claude Code gets to take a yes before its prompt counts as left standing
+HOOK_SECONDS = 3.0  # by when a refusal goes out, reason or not: the hook gives up on the bridge after 5 s
 MAX_CALL = 20_000  # characters of a call the page will show; a longer one is a mistake or an attack
 MAX_FOLDER = 260  # Windows' own limit on a path, so a real folder always fits
 SHELLS = {"Bash", "PowerShell"}  # tools whose input is a command and the model's description of it
@@ -62,20 +63,30 @@ BLANK = frozenset(map(chr, (0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800)))
 #: Code as the refusal's message, so it is all the session knows of what to do next.
 BLOCKED = (
     "Not run. {earlier}Claude Code asks a person before this call, and in a background session, where no person sees"
-    " its prompt, the claude-voice bridge refuses the call at once. {why} get the owner's OK for it, call the"
-    ' bridge\'s confirm_ask with a summary that says exactly what this call does, and blocked_call "{ref}", then pass'
+    " its prompt, the claude-voice bridge refuses the call at once. Don't get the same thing done another way, such as"
+    " with another tool or program, or in smaller calls. {why} To get the owner's OK for this call, call the bridge's"
+    ' confirm_ask with a summary that says exactly what it does, and blocked_call "{ref}", then pass'
     " on its tell_the_relay line as it says. Once confirm_check says the request is confirmed, make this call again"
     " within {minutes} minutes of the confirmation: the same tool with the same arguments (a shell call's description"
     " aside), from the same folder. The bridge then lets it through, once."
 )
-#: Why Claude Code asks, so that a session can tell the way it wrote a call from what the call does. A
-#: plainer call is another call, which Claude Code checks as it does any. Each leads into BLOCKED's next words.
-REASON = (
-    'Claude Code\'s reason for asking: "{reason}" If the trouble is how the call is written, such as a command Claude'
-    " Code couldn't read with certainty, make a plainer call that does the same. If it is what the call does, don't"
-    " write it another way to get past the check. In that case, to"
+#: Why Claude Code asks, so that a session can tell the way it wrote a call from what the call does.
+REASON = 'Claude Code\'s reason for asking, in its own words: "{reason}".'
+#: The whole reason Claude Code gives when only its reading of the command was in doubt (2.1.347). Joined to
+#: another reason, cut short or worded anew, it is another text, and the call goes to the owner.
+UNREAD = (
+    "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous"
+    " removal. Read the command, and don't go ahead if you can't tell what it does."
 )
-NO_REASON = "Claude Code gave no reason the bridge could read, so what made it ask isn't known. To"
+#: What a session may do by itself after that reason alone. It says what is allowed, not what isn't, since no
+#: list holds all that a call can reach: a push, a mail, another machine (the review of 2026-12-25).
+PLAINLY = (
+    " There is one exception: if this call deletes nothing, by rm or any other means, and only reads on this PC or"
+    " writes only this work's own files there, such as a run of the repo's tests, which may clean up after"
+    " themselves, you may run the same program with the same arguments written out literally, without the owner. What"
+    " the programs it runs do counts too. Anything else goes to them, and so does a call you have any doubt about."
+)
+NO_REASON = "Claude Code gave no reason the bridge could read, so what made it ask isn't known."
 #: What a refusal says first of the request that already asked about this call, by what came of it.
 EARLIER = {
     "passed": "The owner's confirmation of request {code} let this call through once already, and only once. ",
@@ -234,10 +245,10 @@ class Calls:
         confirmations: confirm.Confirmations,
         live: Callable[[], list[dict[str, Any]]],
         clock: Callable[[], float],
-        reason: Callable[[str], str | None],
+        reason: Callable[[str, str], str | None],
     ) -> None:
         self.confirmations, self.live, self.clock = confirmations, live, clock
-        self.reason = reason  # why Claude Code asks in a job now, as its screen says
+        self.reason = reason  # why Claude Code asks about a shell call in a job, as its screen says
         self.offers: dict[str, Offer] = {}  # by reference; in memory, so a restart asks for the call again
         # Per session, the prompt of Claude Code's the bridge last answered yes: its asked_at, when,
         # the tool and the call as the owner read it.
@@ -260,7 +271,7 @@ class Calls:
         if sys.platform == "win32":
             log.info("prompt %s for %s not answered: no owner-only way to the bridge here", pid, session)
             return None
-        # The hook gives up on the bridge after 5 s.
+        began = asyncio.get_running_loop().time()
         # RULE: a prompt's session is looked up off the event loop
         rows = await asyncio.to_thread(self.live)
         # RULE: only a session claude code lists in the background has its prompt answered
@@ -299,30 +310,46 @@ class Calls:
         minutes = confirm.PASS_SECONDS // 60
         earlier = self._earlier(session, req, state, minutes)
         ref = self._offer(Offer(session, shown(tool), key, text, sum(hiding(whole)), cwd, self.clock()))
-        # RULE: a refusal's reason is read off the event loop
-        reason = await asyncio.to_thread(self._reason, rows, session)
-        self.answered[session] = (since, self.clock())  # the look took a moment
+        reason = await self._reason(rows, session, tool, raw, began + HOOK_SECONDS)
+        # The look took a moment, in which a later prompt may have been answered.
+        self.answered[session] = max(self.answered[session], (since, self.clock()))
+        # The reason can quote the call, which may hold a secret, so the log only says whether there was one.
         log.info(
-            "prompt %s for %s refused: it can ask the owner with blocked_call %s; Claude Code's reason: %s",
+            "prompt %s for %s refused: it can ask the owner with blocked_call %s; Claude Code's reason %s",
             pid,
             session,
             ref,
-            reason or "none read",
+            "read" if reason else "not read",
         )
         # RULE: a refusal carries claude code's reason or says there is none
         why = REASON.format(reason=reason) if reason else NO_REASON
+        # RULE: only a command claude code couldn't read may be written out without the owner
+        if reason == UNREAD:
+            why += PLAINLY
         # RULE: a background session's blocked call is refused with how to ask the owner
         return deny(BLOCKED.format(earlier=earlier, why=why, ref=ref, minutes=minutes))
 
-    def _reason(self, rows: list[dict[str, Any]], session: str) -> str | None:
-        """Why Claude Code asks, in its own words, as data on one line. A look that fails says nothing:
-        the refusal must still reach the hook in time."""
+    async def _reason(self, rows: list[dict[str, Any]], session: str, tool: str, raw: Any, until: float) -> str | None:
+        """Why Claude Code asks about a shell call, in its own words, as data on one line. A look that
+        fails or takes too long says nothing: a hook that gives up refuses nothing, and leaves Claude
+        Code's box standing where nobody sees it."""
         job = next((r.get("jobId") for r in rows if str(r.get("sessionId")) == session), None)
+        command = raw.get("command") if tool in SHELLS and isinstance(raw, dict) else None
+        if not job or not isinstance(command, str):
+            return None
         try:
-            return shown(self.reason(str(job)) or "") if job else None
+            # RULE: a refusal goes out in time whatever keeps its reason
+            async with asyncio.timeout_at(until):
+                # RULE: a refusal's reason is read off the event loop
+                said = await asyncio.to_thread(self.reason, str(job), command)
+        except TimeoutError:
+            log.info("the reason of the prompt in %s wasn't read in time", session)
+            return None
         except Exception:
             log.exception("the reason of the prompt in %s couldn't be read", session)
             return None
+        # RULE: a reason can't close the quotes it is given in
+        return shown(said or "").replace('"', "'")
 
     def _earlier(self, session: str, req: dict[str, Any] | None, state: str, minutes: int) -> str:
         """What a refusal says first, so that a session holding "confirmed" or an earlier answer knows

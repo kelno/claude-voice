@@ -1,0 +1,5 @@
+[[rule]]
+name = "a dashed line inside the call is not taken for where it begins"
+file = "src/claude_voice/prompt_screen.py"
+find = 'if _only\(line, "╌"\):'
+replace = 'if False:'

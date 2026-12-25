@@ -10,9 +10,13 @@ away is gone and a word drawn over another reads whole.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 MAX_PROMPT = 800  # characters of a prompt the relays are given
 MAX_REASON = 400
+TITLE_LINES = 5  # at most this many between a box's top and its call: the title and the call's description
+AT_THE_SCREEN = "/permissions to let auto mode decide"  # what a person there could type, which is no reason
+FARTHEST = 5_000  # the last row or column a move reaches, so that no move makes the grid huge
 
 _DRAWN = re.compile(
     r"\x1b\[(?P<args>[0-9;?]*)(?P<move>[A-Za-z])"
@@ -23,6 +27,7 @@ _DRAWN = re.compile(
 )
 _EDGES = str.maketrans({c: " " for c in "╌─│❯"})
 _OPTION = re.compile(r"\d\. ")
+_MORE = re.compile(r"↑ \d+ more lines?$")
 
 
 class _Grid:
@@ -35,7 +40,12 @@ class _Grid:
 
     def write(self, text: str) -> None:
         for c in text:
-            self.rows.setdefault(self.row, {})[self.column] = c
+            row = self.rows.setdefault(self.row, {})
+            # RULE: an accent written apart takes no column of its own
+            if unicodedata.combining(c) and self.column - 1 in row:
+                row[self.column - 1] += c
+                continue
+            row[self.column] = c
             self.column += 1
 
     def end_line(self, end: str) -> None:
@@ -60,6 +70,7 @@ class _Grid:
             self.column = max(self.column + (by if how == "C" else -by), 0)
         elif how in "JK":
             self.erase(given[0], whole_screen=how == "J")
+        self.row, self.column = min(self.row, FARTHEST), min(self.column, FARTHEST)
 
     def erase(self, part: int, whole_screen: bool) -> None:
         """Erase from the cursor on (0), up to it (1) or all (2), in its line or on the whole screen."""
@@ -97,19 +108,32 @@ def _only(line: str, edge: str) -> bool:
     return set(line) == {edge} and len(line) > 1
 
 
+def _first_answer(lines: list[str]) -> int | None:
+    """Where the numbered answers of the prompt on the screen begin; None when it shows no prompt."""
+    return next((i for i in reversed(range(len(lines))) if lines[i].translate(_EDGES).strip().startswith("1. ")), None)
+
+
+def _dividers(lines: list[str]) -> list[int]:
+    return [i for i, line in enumerate(lines) if _only(line, "╌")]
+
+
 def _box(screen: str) -> list[str]:
     """The lines of the prompt on `screen`, its numbered answers last; none when it shows no prompt."""
     lines = _lines(screen)
-    options = [i for i, line in enumerate(lines) if _OPTION.match(line.translate(_EDGES).strip())]
-    first = next((i for i in reversed(options) if lines[i].translate(_EDGES).strip().startswith("1. ")), None)
+    first = _first_answer(lines)
     if first is None:
         return []
-    # A call that is being made is shown above the box, after a dot, when the box has no line on top.
-    tops = [i for i, line in enumerate(lines[:first]) if _only(line, "─") or line.startswith("● ")]
+    last = max(i for i, line in enumerate(lines) if _OPTION.match(line.translate(_EDGES).strip()))
+    # A call that is being made is shown above the box, after a dot, when the box has no line on top. A
+    # call stands between two dashed lines, so a line of it that looks like the box's top isn't one.
+    dividers = _dividers(lines[:first])
+    # RULE: a line inside the call is not taken for the box's top
+    above = dividers[-2] if len(dividers) > 1 else first
+    tops = [i for i, line in enumerate(lines[:above]) if _only(line, "─") or line.startswith("● ")]
     if not tops and not any("╌" in line for line in lines[:first]):
         return []
     # RULE: a box taller than the screen is read from the top of the screen
-    return lines[tops[-1] if tops else 0 : options[-1] + 1]
+    return lines[tops[-1] if tops else 0 : last + 1]
 
 
 def prompt(screen: str) -> str | None:
@@ -119,17 +143,53 @@ def prompt(screen: str) -> str | None:
     return "\n".join(line for line in said if line)[:MAX_PROMPT] or None
 
 
-def reason(screen: str) -> str | None:
-    """Why Claude Code asks, in its own words: what the box says between the call and the question."""
-    box = _box(screen)
-    calls_end = max((i for i, line in enumerate(box) if _only(line, "╌")), default=None)
-    if calls_end is None:
+def _shows(lines: list[str], command: str, only_its_end: bool = False) -> bool:
+    """Whether `lines` of a box are the call `command`. The box breaks a long line, widens a tab and draws a
+    bar beside the call, so where it breaks a line there may have been a space or none, and elsewhere a
+    space is one."""
+    words = [line.translate(_EDGES).split() for line in lines]
+    written = r"\s*".join(r"[^\S\n]+".join(map(re.escape, line)) for line in words if line)
+    asked = command.translate(_EDGES).strip()
+    return bool(written) and re.search(("" if only_its_end else r"\A") + written + r"\Z", asked) is not None
+
+
+def _calls_top(lines: list[str], divider: int) -> bool:
+    """Whether the dashed line at `divider` opens the box's call: under the box's top and its title, and
+    not one the call itself holds."""
+    for line in reversed(lines[max(divider - TITLE_LINES - 1, 0) : divider]):
+        # RULE: a dashed line inside the call is not taken for where it begins
+        if _only(line, "╌"):
+            return False
+        if _only(line, "─"):
+            return True
+    return False
+
+
+def reason(screen: str, command: str) -> str | None:
+    """Why Claude Code asks about the shell call `command`, in its own words: what its box says between
+    the call and the question. None when the box isn't whole or is about another call: a session told
+    another call's reason could take a dangerous call for one that is only badly written."""
+    lines = _lines(screen)
+    first = _first_answer(lines)
+    dividers = _dividers(lines[:first]) if first is not None else []
+    if not dividers:
         return None
-    said = []
-    for line in box[calls_end + 1 :]:
+    end = dividers[-1]
+    whole = any(_calls_top(lines, i) and _shows(lines[i + 1 : end], command) for i in dividers[:-1])
+    # Of a box taller than the screen, which says so below it, only the end of the call is there, from the
+    # screen's top on.
+    # RULE: only a box that says it goes on above is matched by the end of its call
+    taller = any(_MORE.match(line) for line in lines[first:])
+    # RULE: a reason is read only from the box of the call it is asked about
+    if not whole and not (taller and _shows(lines[:end], command, only_its_end=True)):
+        return None
+    said: list[str] = []
+    for line in lines[end + 1 : first]:
         # RULE: a prompt's reason ends where its question begins
-        if line.startswith(("⚠", "Do you want")) or _OPTION.match(line.translate(_EDGES).strip()):
-            break
-        if not line.startswith("/"):  # what a person at the screen could type, such as /permissions
+        if line.startswith(("⚠", "Do you want")):
+            why = " ".join(" ".join(said).split())
+            # RULE: a reason cut short says so
+            return (why if len(why) <= MAX_REASON else why[:MAX_REASON] + "… (cut)") or None
+        if not line.startswith(AT_THE_SCREEN):
             said.append(line.translate(_EDGES).strip())
-    return " ".join(" ".join(said).split())[:MAX_REASON] or None
+    return None  # no question, so part of the box is missing

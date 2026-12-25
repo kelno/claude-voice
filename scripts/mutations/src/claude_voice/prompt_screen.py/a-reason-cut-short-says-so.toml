@@ -1,0 +1,5 @@
+[[rule]]
+name = "a reason cut short says so"
+file = "src/claude_voice/prompt_screen.py"
+find = 'return \(why if len.*$'
+replace = 'return why[:MAX_REASON] or None'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "only a box that says it goes on above is matched by the end of its call"
+file = "src/claude_voice/prompt_screen.py"
+find = 'taller = any\(_MORE\.match\(line\) for line in lines\[first:\]\)'
+replace = 'taller = True'

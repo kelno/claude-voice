@@ -1,0 +1,5 @@
+[[rule]]
+name = "an accent written apart takes no column of its own"
+file = "src/claude_voice/prompt_screen.py"
+find = 'if unicodedata\.combining\(c\) and self\.column - 1 in row:'
+replace = 'if False:'

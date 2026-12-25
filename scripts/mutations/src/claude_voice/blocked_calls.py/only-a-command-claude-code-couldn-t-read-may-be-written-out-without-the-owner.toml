@@ -1,0 +1,5 @@
+[[rule]]
+name = "only a command claude code couldn't read may be written out without the owner"
+file = "src/claude_voice/blocked_calls.py"
+find = 'if reason == UNREAD:'
+replace = 'if reason:'

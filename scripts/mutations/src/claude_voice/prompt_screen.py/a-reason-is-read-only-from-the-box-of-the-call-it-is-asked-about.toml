@@ -1,0 +1,5 @@
+[[rule]]
+name = "a reason is read only from the box of the call it is asked about"
+file = "src/claude_voice/prompt_screen.py"
+find = 'if not whole and not \(taller and .*$'
+replace = 'if False:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a line inside the call is not taken for the box's top"
+file = "src/claude_voice/prompt_screen.py"
+find = 'above = dividers\[-2\] if len\(dividers\) > 1 else first'
+replace = 'above = first'

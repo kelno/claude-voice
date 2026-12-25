@@ -1,5 +1,5 @@
 [[rule]]
 name = "a prompt's reason ends where its question begins"
 file = "src/claude_voice/prompt_screen.py"
-find = 'line\.startswith\(\("⚠", "Do you want"\)\) or '
-replace = 'if _OPTION.match(line.translate(_EDGES).strip()):'
+find = 'if line\.startswith\(\("⚠", "Do you want"\)\):'
+replace = 'if False:'

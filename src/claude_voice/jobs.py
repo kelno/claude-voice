@@ -56,9 +56,9 @@ def pending_prompt(job_id: str) -> str | None:
     return prompt_screen.prompt(_screen(job_id, 15))
 
 
-def prompt_reason(job_id: str) -> str | None:
-    """Why Claude Code asks for permission in a background session now, read from its screen."""
-    return prompt_screen.reason(_screen(job_id, LOOK_SECONDS))
+def prompt_reason(job_id: str, command: str) -> str | None:
+    """Why Claude Code asks about the shell call `command` in a background session, read from its screen."""
+    return prompt_screen.reason(_screen(job_id, LOOK_SECONDS), command)
 
 
 def rename_job(session_id: str, name: str, jobs_dir: Path = JOBS_DIR) -> None:

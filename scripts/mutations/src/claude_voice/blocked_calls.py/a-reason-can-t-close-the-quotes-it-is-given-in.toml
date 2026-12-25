@@ -1,0 +1,5 @@
+[[rule]]
+name = "a reason can't close the quotes it is given in"
+file = "src/claude_voice/blocked_calls.py"
+find = '\.replace\(.".*$'
+replace = 'return shown(said or "")'
