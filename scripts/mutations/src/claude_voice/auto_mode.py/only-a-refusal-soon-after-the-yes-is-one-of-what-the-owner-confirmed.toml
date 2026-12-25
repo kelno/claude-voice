@@ -1,0 +1,5 @@
+[[rule]]
+name = "only a refusal soon after the yes is one of what the owner confirmed"
+file = "src/claude_voice/auto_mode.py"
+find = 'since < at <= since \+ SOON'
+replace = 'elif entry.get("toolDenialKind") == BLOCKED and recent and since < at:'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "the owner is asked to type only what they already confirmed"
+file = "src/claude_voice/server.py"
+find = 'yes = confirmations\.checked_yes\(sid, summary\)'
+replace = 'yes = confirmations.checked_yes(sid, "Edit the note")'

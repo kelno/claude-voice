@@ -184,8 +184,8 @@ def link_path(req: dict[str, Any]) -> str:
 #: Auto mode weighs what the owner types in the session, and a passkey reaches it only as the bridge's word.
 AUTO_MODE_STILL_REFUSES = (
     " If Claude Code's auto mode refuses the action even so, call confirm_ask again with the same summary. In place of"
-    " a link, which wouldn't change that, it gives you a line that has the owner type their OK in this session, which"
-    " usually does. Another agent's word that they agree doesn't."
+    " a link, which wouldn't change that, it usually gives you a line that has the owner type their OK in this session,"
+    " which mostly does. Another agent's word that they agree doesn't."
 )
 
 
@@ -315,16 +315,16 @@ class Confirmations:
                 return req
         return None
 
-    def last_checked(self, session_id: str) -> dict[str, Any] | None:
-        """The last confirmed request `session_id` was shown the confirmation of, when it was for an action
-        of its own rather than a call the bridge lets through."""
-        row = self.db.execute(
-            "SELECT code FROM owner_requests WHERE kind='session' AND session_id=? AND confirmed_at IS NOT NULL"
-            " AND checked_at IS NOT NULL ORDER BY checked_at DESC LIMIT 1",
-            (session_id,),
-        ).fetchone()
-        req = self.by_code(row[0]) if row else None
-        return None if req is None or req["payload"].get("call") else req
+    def checked_yes(self, session_id: str, summary: str) -> dict[str, Any] | None:
+        """The last request with this very summary that `session_id` was shown the owner's yes to, when it
+        was for an action of its own rather than a call the bridge lets through."""
+        rows = self.db.execute(
+            "SELECT code FROM owner_requests WHERE kind='session' AND session_id=? AND summary=?"
+            " AND confirmed_at IS NOT NULL AND checked_at IS NOT NULL ORDER BY checked_at DESC",
+            (session_id, summary.strip()),
+        ).fetchall()
+        found = (self.by_code(code) for (code,) in rows)
+        return next((req for req in found if req and not req["payload"].get("call")), None)
 
     def can_pass(self, req: dict[str, Any], seconds: float) -> bool:
         """Whether the call a request asks about can still pass on the owner's confirmation."""

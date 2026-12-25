@@ -1868,7 +1868,7 @@ def build_server(
     kept_levels: Callable[..., list[dict[str, Any]]] = software.kept_levels,
     jobs_dir: Path = jobs.JOBS_DIR,
     read_prompt: Callable[[str], str | None] = jobs.pending_prompt,
-    read_reason: Callable[[str], str | None] = jobs.prompt_reason,
+    read_reason: Callable[[str, str], str | None] = jobs.prompt_reason,
     kept_mutations: Callable[..., dict[str, Any] | None] = software.kept_mutations,
     main_head: Callable[..., str | None] = software.head,
     work_board: work.Board | None = None,
@@ -5449,31 +5449,30 @@ def build_server(
             f" Link: {link}"
         )
 
-    sent_to_type: set[tuple[str, str]] = set()  # sessions told to have the owner type, each with its summary
-
     async def must_be_typed(d: dict[str, Any], summary: str) -> dict[str, Any] | None:
-        """The answer to a request a passkey can't settle: auto mode refused this session after the
-        owner's last yes (auto_mode.py). None when a link may do, and when the session asks once more
-        with the same summary, as it is told to for another action."""
+        """The answer to a request a passkey can't settle: the owner confirmed this same summary, and auto
+        mode refused the session after that (auto_mode.py). None when a link may do."""
         sid = str(d["sessionId"])
-        last = confirmations.last_checked(sid)
-        if last is None or (sid, summary) in sent_to_type:
+        # The owner's typed OK is what auto mode weighs most, so the words they are given to type must be
+        # ones they confirmed, never those of another action (the review of 2026-12-25).
+        # RULE: the owner is asked to type only what they already confirmed
+        yes = confirmations.checked_yes(sid, summary)
+        if yes is None:
             return None
         transcript = jobs.conversation_of(sid, str(d.get("cwd")), projects_dir)
         # Up to 2 MB of transcript, so off the event loop.
-        tool = await asyncio.to_thread(auto_mode.refused_since, transcript, last["checked_at"])
+        tool = await asyncio.to_thread(auto_mode.refused_since, transcript, yes["checked_at"], manager.clock())
         # RULE: a session auto mode refused after a passkey yes is told the owner must type
         if tool is None:
             return None
-        sent_to_type.add((sid, summary))
         log.info(
-            "confirm_ask of %s: no link, auto mode refused %s after the owner confirmed %s", sid, tool, last["code"]
+            "confirm_ask of %s: no link, auto mode refused %s after the owner confirmed %s", sid, tool, yes["code"]
         )
         name = str(d.get("name") or sid)
         return {
             "status": "type_ok",
-            "next_step": auto_mode.NEXT_STEP.format(code=last["code"], confirmed=last["summary"], tool=tool),
-            "tell_the_relay": auto_mode.tell_the_relay(name, summary.strip(), app_url(d.get("bridgeSessionId"))),
+            "next_step": auto_mode.NEXT_STEP.format(code=yes["code"], tool=tool),
+            "tell_the_relay": auto_mode.tell_the_relay(name, yes["summary"], app_url(d.get("bridgeSessionId"))),
         }
 
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
@@ -5499,8 +5498,8 @@ def build_server(
         confirm_check says confirmed, make that call again as the refusal says, and the bridge lets it through once.
         Otherwise don't ask for what they already approved, nor for a permission prompt shown at the PC, which a
         confirmation can't answer, so that waits for the owner there.
-        On status type_ok, there is no link, because auto mode refused you after a confirmation already and only
-        the owner's OK typed in your session works now, so pass that result's tell_the_relay line the same way.
+        On status type_ok, there is no link, because auto mode refused you after they confirmed this very summary
+        and only the owner's OK typed in your session works now, so pass that result's tell_the_relay line the same way.
         On status not_seen_yet, nothing was asked yet, so call again with its receipt, as its next_step says."""
         try:
             d = await asking_session("confirm_ask", f"{summary}\n{blocked_call or ''}", receipt)

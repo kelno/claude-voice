@@ -1,0 +1,5 @@
+[[rule]]
+name = "what the owner types while the session is at work counts as typed"
+file = "src/claude_voice/auto_mode.py"
+find = 'entry = entry\.get\("attachment"\) or \{\}'
+replace = 'return False'

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a refusal long past says nothing of what is asked now"
+file = "src/claude_voice/auto_mode.py"
+find = 'recent = at >= now - SOON'
+replace = 'recent = True'
