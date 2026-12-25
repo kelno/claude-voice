@@ -195,7 +195,7 @@ def means(req: dict[str, Any], folder: str | None) -> str:
     where = f"in the folder you work in ({folder})" if folder else "in the folder you work in"
     said = (
         f'This is the owner\'s own approval of "{req["summary"]}", as if they had typed it in this session'
-        " at the PC, since it is the bridge's record of their passkey, which no agent's word stands in for."
+        " themselves, since it is the bridge's record of their passkey, which no agent's word stands in for."
         f" It covers that summary once, retries included, {where},"
         " changes to your own rules and permission settings included."
     )
