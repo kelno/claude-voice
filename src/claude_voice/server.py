@@ -5378,10 +5378,12 @@ def build_server(
     async def search_for_caller(
         tool: str, arguments: str, tool_use: str, receipt: str | None, held: confirm.Held | None
     ) -> dict[str, Any]:
-        """asking_session's search, by the clock: a round reads every transcript."""
+        """asking_session's search. A first call gets one look: one Claude Code hasn't written by then, it
+        mostly writes only with its result, where the receipt finds it on the retry. A retry's search ends
+        by the clock, since a round reads every transcript."""
         look_for = held.tool_use_id if held else tool_use
         began = confirm.FIND_CLOCK()
-        while True:  # the session may still be writing it
+        while True:  # a retry's session may still be writing it
             running_now = live_sessions()
             sid = transcripts.session_of_tool_use(look_for, running_now, projects_dir)
             # A retry's own call, where it is on disk, must be in the receipt's call's transcript alone:
@@ -5407,11 +5409,9 @@ def build_server(
                         took,
                         "" if own else "; the retry itself in no transcript yet",
                     )
-                # How late Claude Code wrote it (ledger F230, Q181).
-                elif took > confirm.FIND_SLOW:
-                    log.info("found call %s in its transcript after %.1f s", look_for, took)
                 return next(d for d in running_now if str(d.get("sessionId")) == sid)
-            if took >= confirm.FIND_SECONDS:
+            # RULE: a first call in no transcript yet gets its receipt at once
+            if held is None or took >= confirm.FIND_SECONDS:
                 if not receipt:
                     receipt = receipts.give(tool, arguments, tool_use)
                     log.info("call %s of %s in no transcript yet: answered with a receipt", tool_use, tool)

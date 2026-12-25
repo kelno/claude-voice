@@ -21,16 +21,15 @@ from .store import Store
 
 REQUEST_SECONDS = 15 * 60
 PASS_SECONDS = 5 * 60  # how long after the owner's confirmation a blocked call still passes (blocked_calls.py)
-# How long to look for a call in its session's transcript before answering with a receipt. Claude
-# Code may write the call there only together with its result (ledger F230, Q181), so waiting longer
-# can't find that one; the receipt finds it after the answer (ADR-CV-109).
+# How long a retry looks for its receipt's call and its own in the sessions' transcripts, to check that
+# one session made both (ADR-CV-109). A first call isn't waited for: Claude Code mostly writes one it
+# hasn't written yet only together with its result (ledger F230, Q181), which the receipt then finds.
 FIND_SECONDS = 3.0
 # How long a receipt can be used: its retry comes seconds later, and anyone who reads the session's
 # transcript can read the receipt there (ADR-CV-109, "Consequences").
 RECEIPT_SECONDS = 2 * 60
 FIND_PAUSE = 0.25  # between two looks
 FIND_CLOCK: Callable[[], float] = time.monotonic  # what the search is timed by
-FIND_SLOW = 1.0  # a call found later than this is logged, with how late
 MAX_SUMMARY = 300  # read on a phone, so short
 CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I, to be read aloud
 # At the running commit, so a session weighs the design of the code it is actually trusting (owner,

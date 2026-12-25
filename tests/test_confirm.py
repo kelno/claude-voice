@@ -6,7 +6,6 @@ Design and reasoning: docs/owner-confirmation.md, ADR-CV-106.
 import asyncio
 import contextlib
 import json
-import math
 import re
 import time
 
@@ -560,21 +559,18 @@ async def test_a_caller_no_session_on_this_pc_made_cannot_ask(bridge, monkeypatc
     assert bridge["store"].db.execute("SELECT COUNT(*) FROM owner_requests").fetchone()[0] == 0
 
 
-def written_late(bridge, monkeypatch, lands_at: float, round_takes: float) -> list[float]:
-    """The call reaches the transcript `lands_at` seconds into the bridge's search, on a clock that
-    each round of the search moves on by `round_takes`; returns the clock at each round."""
-    transcript(bridge["projects"], bridge["cwd"], "sid-7", "toolu_late")
-    find = transcripts.session_of_tool_use
+def never_written(bridge, monkeypatch, round_takes: float) -> list[float]:
+    """A call in no transcript, on a clock that each round of the bridge's search for it moves on by
+    `round_takes`; returns the clock at each round."""
     clock = [0.0]
-    searching = [False]  # other lookups run before the call's own search; they find nothing yet
+    searching = [False]  # other lookups run before the call's own search
     rounds: list[float] = []
 
     def look(tool_use_id, sessions, projects_dir):
-        if not searching[0]:
-            return None
-        rounds.append(clock[0])
-        clock[0] += round_takes
-        return find(tool_use_id, sessions, projects_dir) if rounds[-1] >= lands_at else None
+        if searching[0]:
+            rounds.append(clock[0])
+            clock[0] += round_takes
+        return None
 
     def now():
         searching[0] = True
@@ -586,30 +582,26 @@ def written_late(bridge, monkeypatch, lands_at: float, round_takes: float) -> li
     return rounds
 
 
-async def test_a_call_found_a_little_late_is_still_answered_at_once(bridge, monkeypatch):
-    # Claude Code may write a call to its transcript seconds after sending it (ledger F230).
-    written_late(bridge, monkeypatch, lands_at=2.0, round_takes=0.25)
-    async with reached(bridge["server"]) as app:
-        asked = await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_late")
-    assert outcome(asked)["code"], asked
-
-
-async def test_the_search_for_a_call_ends_by_the_clock(bridge, monkeypatch):
-    # Each round reads every running session's transcript: slow rounds must not stretch the wait.
-    rounds = written_late(bridge, monkeypatch, lands_at=math.inf, round_takes=5.0)
+async def test_a_first_call_in_no_transcript_yet_gets_its_receipt_at_once(bridge, monkeypatch):
+    # It waited 3 s: in two months none was found after its first second, and 102 waited for nothing.
+    rounds = never_written(bridge, monkeypatch, round_takes=0.25)
     async with reached(bridge["server"]) as app:
         answered = outcome(await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_late"))
+    assert answered["status"] == "not_seen_yet" and answered["receipt"]
+    assert rounds == [0.0]
+
+
+async def test_a_retry_s_search_ends_by_the_clock(bridge, monkeypatch):
+    # Each round reads every running session's transcript: slow rounds must not stretch the wait.
+    rounds = never_written(bridge, monkeypatch, round_takes=1.25)
+    async with reached(bridge["server"]) as app:
+        first = outcome(await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_late"))
+        rounds.clear()
+        retried = {"summary": "Allow it", "receipt": first["receipt"]}
+        answered = outcome(await call(app, "confirm_ask", retried, tool_use_id="toolu_later"))
     assert answered["status"] == "not_seen_yet"
-    assert rounds[-1] < confirm.FIND_SECONDS <= rounds[-1] + 5.0  # no round begun past the end
-
-
-async def test_a_call_found_late_is_logged_with_how_late(bridge, monkeypatch, caplog):
-    # So a late write shows how late it was, and whether the search is long enough (review, F230).
-    written_late(bridge, monkeypatch, lands_at=2.0, round_takes=0.25)
-    with caplog.at_level("INFO", logger="claude_voice"):
-        async with reached(bridge["server"]) as app:
-            await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_late")
-    assert any(re.search(r"toolu_late in its transcript after 2\.\d s", r.getMessage()) for r in caplog.records)
+    searched = rounds[1:]  # the first look is the one every call gets, for who made it
+    assert len(searched) == 3 and searched[-1] - searched[0] < confirm.FIND_SECONDS  # none begun past the end
 
 
 # -- a call Claude Code writes down only with its answer (ADR-CV-109) ----------------------

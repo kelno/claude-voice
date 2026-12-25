@@ -1,0 +1,5 @@
+[[rule]]
+name = "a first call in no transcript yet gets its receipt at once"
+file = "src/claude_voice/server.py"
+find = 'if held is None or took >= confirm.FIND_SECONDS:'
+replace = 'if took >= confirm.FIND_SECONDS:'
