@@ -1,0 +1,5 @@
+[[rule]]
+name = "only the first call of a tool since the yes tells whether auto mode took it"
+file = "src/claude_voice/auto_mode.py"
+find = ' and tool not in answered:'
+replace = 'if entry.get("toolDenialKind") == BLOCKED:'

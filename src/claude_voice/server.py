@@ -46,6 +46,7 @@ from . import (
     api,
     app_links,
     app_sync,
+    auto_mode,
     blocked_calls,
     boxes,
     call_times,
@@ -773,7 +774,7 @@ Confirmations
   the chat and say aloud only that it's there.
 - That session acts only on its own confirm_check, so never tell it the owner
   confirmed, even when they said so to you. Their OK goes through the link,
-  or is typed in the session at the PC.
+  or is typed in the session itself, in the Claude app or at the PC.
 - Claude Code's permission prompt is not such a request: no link answers
   one, and you can't answer one for the owner. In a session running in the
   background, which has no screen, the bridge refuses the call at once,
@@ -5448,6 +5449,33 @@ def build_server(
             f" Link: {link}"
         )
 
+    sent_to_type: set[tuple[str, str]] = set()  # sessions told to have the owner type, each with its summary
+
+    async def must_be_typed(d: dict[str, Any], summary: str) -> dict[str, Any] | None:
+        """The answer to a request a passkey can't settle: auto mode refused this session after the
+        owner's last yes (auto_mode.py). None when a link may do, and when the session asks once more
+        with the same summary, as it is told to for another action."""
+        sid = str(d["sessionId"])
+        last = confirmations.last_checked(sid)
+        if last is None or (sid, summary) in sent_to_type:
+            return None
+        transcript = jobs.conversation_of(sid, str(d.get("cwd")), projects_dir)
+        # Up to 2 MB of transcript, so off the event loop.
+        tool = await asyncio.to_thread(auto_mode.refused_since, transcript, last["checked_at"])
+        # RULE: a session auto mode refused after a passkey yes is told the owner must type
+        if tool is None:
+            return None
+        sent_to_type.add((sid, summary))
+        log.info(
+            "confirm_ask of %s: no link, auto mode refused %s after the owner confirmed %s", sid, tool, last["code"]
+        )
+        name = str(d.get("name") or sid)
+        return {
+            "status": "type_ok",
+            "next_step": auto_mode.NEXT_STEP.format(code=last["code"], confirmed=last["summary"], tool=tool),
+            "tell_the_relay": auto_mode.tell_the_relay(name, summary.strip(), app_url(d.get("bridgeSessionId"))),
+        }
+
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     async def confirm_ask(
         summary: Annotated[
@@ -5471,11 +5499,15 @@ def build_server(
         confirm_check says confirmed, make that call again as the refusal says, and the bridge lets it through once.
         Otherwise don't ask for what they already approved, nor for a permission prompt shown at the PC, which a
         confirmation can't answer, so that waits for the owner there.
+        On status type_ok, there is no link, because auto mode refused you after a confirmation already and only
+        the owner's OK typed in your session works now, so pass that result's tell_the_relay line the same way.
         On status not_seen_yet, nothing was asked yet, so call again with its receipt, as its next_step says."""
         try:
             d = await asking_session("confirm_ask", f"{summary}\n{blocked_call or ''}", receipt)
         except confirm.NotSeenYet as held:
             return held.answer
+        if not blocked_call and (typed := await must_be_typed(d, summary)):
+            return typed
         try:
             # RULE: a request naming a blocked call keeps that call as claude code asked about it
             call = refused_calls.claim(str(d["sessionId"]), blocked_call) if blocked_call else None
@@ -5532,9 +5564,10 @@ def build_server(
         owner can still confirm it until it expires), declined, expired, used (only you can check
         it, so an earlier check of yours was shown the confirmation, and you act on that one if you
         haven't yet, else ask again), unknown, or not_seen_yet (nothing was checked yet, so call
-        again with its receipt, as its next_step says). A confirmation nearly always clears a refusal
-        from Claude Code's auto mode, and for a request that named a blocked_call, a confirmed result
-        carries that call and its folder (blocked_call), to make it again from."""
+        again with its receipt, as its next_step says). A confirmation usually clears a refusal from
+        Claude Code's auto mode (the result says what to do when it doesn't), and for a request that
+        named a blocked_call, a confirmed result carries that call and its folder (blocked_call), to
+        make it again from."""
         try:
             d = await asking_session("confirm_check", code, receipt)
         except confirm.NotSeenYet as held:

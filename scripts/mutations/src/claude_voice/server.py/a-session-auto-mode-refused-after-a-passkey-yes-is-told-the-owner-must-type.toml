@@ -1,0 +1,5 @@
+[[rule]]
+name = "a session auto mode refused after a passkey yes is told the owner must type"
+file = "src/claude_voice/server.py"
+find = 'if tool is None:$'
+replace = 'if True:'

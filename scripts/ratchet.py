@@ -131,6 +131,7 @@ LAYERS = {
             "opencode_answers",
             # what a session's screen and transcript show of a refused call
             "prompt_screen",
+            "auto_mode",
         ),
         0,
     ),

@@ -1,0 +1,5 @@
+[[rule]]
+name = "a confirmed result says what works when auto mode refuses all the same"
+file = "src/claude_voice/confirm.py"
+find = ' \+ AUTO_MODE_STILL_REFUSES'
+replace = 'return said'
