@@ -100,6 +100,7 @@ LAYERS = {
             "invocation",
             "fields",
             "safefile",
+            "slow_reads",
             "folder_access",
             "inbox",
             "relay_notes",

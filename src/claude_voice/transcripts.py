@@ -38,7 +38,7 @@ from claude_agent_sdk import (
     get_session_messages,
 )
 
-from . import held_folder, lineage, procs, window_settings
+from . import held_folder, lineage, procs, slow_reads, window_settings
 from .config import READ_BY_VOICE
 from .transcript_files import PROJECTS_DIR, transcript_path
 
@@ -498,8 +498,13 @@ def read_raw_transcript(session_id: str, cwd: str, projects_dir: Path = PROJECTS
     """
     path = transcript_path(projects_dir, cwd, session_id)
     # RULE: two readings of one conversation at once read it once
-    with _reading_now.setdefault(path, threading.Lock()):
+    lock = _reading_now.setdefault(path, threading.Lock())
+    with slow_reads.step("waiting for another read of the same conversation"):
+        lock.acquire()
+    try:
         return _read_on(path)
+    finally:
+        lock.release()
 
 
 def is_read(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> bool:

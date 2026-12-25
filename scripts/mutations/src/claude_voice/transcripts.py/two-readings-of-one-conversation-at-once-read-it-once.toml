@@ -1,5 +1,5 @@
 [[rule]]
 name = "two readings of one conversation at once read it once"
 file = "src/claude_voice/transcripts.py"
-find = 'with _reading_now\.setdefault\(path, threading\.Lock\(\)\):'
-replace = 'with contextlib.nullcontext():'
+find = 'lock = _reading_now\.setdefault\(path, threading\.Lock\(\)\)'
+replace = 'lock = threading.Lock()'

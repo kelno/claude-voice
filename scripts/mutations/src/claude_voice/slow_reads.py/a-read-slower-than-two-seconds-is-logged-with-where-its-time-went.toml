@@ -1,0 +1,5 @@
+[[rule]]
+name = "a read slower than two seconds is logged with where its time went"
+file = "src/claude_voice/slow_reads.py"
+find = 'if time.monotonic\(\) - steps.began >= SLOW_SECONDS:'
+replace = 'if False:'

@@ -114,6 +114,7 @@ from . import (
     safefile,
     session_modes,
     sign_in,
+    slow_reads,
     software,
     stalled,
     start_blocked,
@@ -3272,6 +3273,7 @@ def build_server(
         auth=auth,
         middleware=[
             log_requests,
+            slow_reads.middleware,
             result_notes(
                 news_line,
                 lambda: calling_transcript(),
@@ -6503,8 +6505,10 @@ def build_server(
         await asyncio.to_thread(read_transcript, target["sessionId"], target.get("cwd"))
 
     def numbered_turns(target: dict[str, Any], origins: bool = False) -> list[dict[str, Any]]:
-        msgs = read_transcript(target["sessionId"], target.get("cwd"))
-        return [{"index": i, **turn} for i, turn in enumerate(transcripts.recent_turns(msgs, None, origins))]
+        with slow_reads.step("reading its conversation"):
+            msgs = read_transcript(target["sessionId"], target.get("cwd"))
+        with slow_reads.step("numbering its turns"):
+            return [{"index": i, **turn} for i, turn in enumerate(transcripts.recent_turns(msgs, None, origins))]
 
     async def waiting(d: dict[str, Any]) -> dict[str, Any] | None:
         """Why a session can take nothing in right now: an open question, or other input."""
@@ -6980,6 +6984,7 @@ def build_server(
     )
 
     @tool(annotations=READ_ONLY)
+    @slow_reads.timed
     def read_session_output(
         session: Annotated[str, Field(description=SESSION_PARAM)],
         limit: Annotated[
@@ -7011,7 +7016,8 @@ def build_server(
         A cut turn says so (cut, length).
         A relayed message shows as one line, and reply is the newest message, which once its turn has ended
         (reply_final true) is whole up to 12,000 characters, even past the page."""
-        target = find_live(session)
+        with slow_reads.step("finding the session"):
+            target = find_live(session)
         turns = every = numbered_turns(target)
         size = max(max_chars, 20)
         if turn is not None:
@@ -7067,7 +7073,8 @@ def build_server(
         # A session whose turn ended with a background task still running reads busy, as the news
         # line counts it, since the guide takes status idle with turns_left 0 as a final reply.
         # RULE: a read counts a background task still running as working
-        at_rest = session_state(target) == "idle"
+        with slow_reads.step("telling whether it is at work"):
+            at_rest = session_state(target) == "idle"
         status = "busy" if target.get("status") == "idle" and not at_rest else target.get("status")
         reply = final_reply(written, "idle" if at_rest else "still_working", size)
         turns = []
