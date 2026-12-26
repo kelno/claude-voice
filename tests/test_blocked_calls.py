@@ -204,6 +204,25 @@ CANT_FOLLOW = (
             " '${T:?}'/'${n:?}'/dbs or use a literal path)",
             False,
         ),
+        # Its advice at the end changes with the command, which can hold a $(…) (a real box, 2026-12-26).
+        (
+            "Dangerous rm operation on possibly-empty variable path: $T/$n/dbs in `rm -rf $T/$n/dbs $(…) …` (use a"
+            " literal path: the rm is parsed again before it runs)",
+            False,
+        ),
+        (
+            "Dangerous rm operation on possibly-empty variable path: $T in `rm $T` (use a literal path) Dangerous rm"
+            " operation on critical path: /x (use a literal path)",
+            True,
+        ),
+        # Another kind of reason inside this one's own words, before the command or after it.
+        ("Dangerous rm operation on possibly-empty variable path: $T, critical path: / in `rm /` (use a path)", True),
+        ("Dangerous rm operation on possibly-empty variable path: $T in `rm $T` (it removes a critical path)", True),
+        (
+            "Dangerous rm operation on possibly-empty variable path: $T Dangerous rm operation on a drive: /x in"
+            " `rm $T` (use a literal path)",
+            True,
+        ),
         (CANT_FOLLOW, False),
         # What Claude Code says of the place itself, alone or with an unclear reason, is the owner's.
         ("Dangerous rm operation on critical path: /x", True),

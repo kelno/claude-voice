@@ -89,8 +89,10 @@ UNCLEAR = tuple(
             re.escape(UNREAD),
             "Dangerous rm(dir)? operation not ruled out \N{EM DASH} the shell may read this command differently"
             " than it was parsed",
-            r"Dangerous rm(dir)? operation on possibly-empty variable path: [^()`]+ in `[^()`]+` \(rewrite it as"
-            r" [^()`]+ or use a literal path\)",
+            # known by its kind, since the advice in the brackets changes with the command; outside the quoted
+            # command, no word of another kind of reason
+            r"Dangerous rm(dir)? operation on possibly-empty variable path: (?:(?!critical|Dangerous)[^()`])+"
+            r" in `[^`]+` \((?:(?!critical|Dangerous)[^()`])+\)",
             r"Dangerous rm(dir)? operation on '[^']+': Claude Code can't follow the directory changes in this command,"
             r" so it can't tell what that would remove",
         ),
