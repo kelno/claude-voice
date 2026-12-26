@@ -27,6 +27,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import secrets
 import sys
 import unicodedata
@@ -78,13 +79,42 @@ UNREAD = (
     "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous"
     " removal. Read the command, and don't go ahead if you can't tell what it does."
 )
-#: What a session may do by itself after that reason alone. It says what is allowed, not what isn't, since no
-#: list holds all that a call can reach: a push, a mail, another machine (the review of 2026-12-25).
+#: The reasons Claude Code gives when it couldn't tell what a command does or would remove (2.1.347, each seen
+#: in a real box). A place it calls dangerous, such as a critical path or a drive, is none of them, and neither
+#: is one of these joined to another reason.
+UNCLEAR = tuple(
+    map(
+        re.compile,
+        (
+            re.escape(UNREAD),
+            "Dangerous rm(dir)? operation not ruled out \N{EM DASH} the shell may read this command differently"
+            " than it was parsed",
+            r"Dangerous rm(dir)? operation on possibly-empty variable path: [^()`]+ in `[^()`]+` \(rewrite it as"
+            r" [^()`]+ or use a literal path\)",
+            r"Dangerous rm(dir)? operation on '[^']+': Claude Code can't follow the directory changes in this command,"
+            r" so it can't tell what that would remove",
+        ),
+    )
+)
+#: The setting that names the places where nothing is changed without the owner, as absolute paths, such as
+#: "/snapshots, /boot". With it set, a session may write any other unclear work with files out by itself.
+PLACES_SETTING = "CLAUDE_VOICE_PROTECTED_PLACES"
+FREELY = (
+    " There is one exception, by the owner's rule: Claude Code only couldn't tell what this command does or would"
+    " remove. So if all it does is work with files on this PC, such as deleting some or running the repo's tests, and"
+    " it changes nothing in these places: {places}, you may do the same without the owner, with the same programs."
+    " Find out the real paths first, links followed, check that they are the ones you mean, and write them out in"
+    " full, in more than one call if you need to. What the programs it runs do counts too. Anything else goes to the"
+    " owner."
+)
+#: What a session may do by itself after UNREAD alone, when no such places are set. It says what is allowed, not
+#: what isn't, since no list holds all that a call can reach: a push, a mail, another machine.
 PLAINLY = (
     " There is one exception: if this call deletes nothing, by rm or any other means, and only reads on this PC or"
     " writes only this work's own files there, such as a run of the repo's tests, which may clean up after"
     " themselves, you may run the same program with the same arguments written out literally, without the owner. What"
-    " the programs it runs do counts too. Anything else goes to them, and so does a call you have any doubt about."
+    " the programs it runs do counts too. Anything else goes to the owner, and so does a call you have any doubt"
+    " about."
 )
 NO_REASON = "Claude Code gave no reason the bridge could read, so what made it ask isn't known."
 #: What a refusal says first of the request that already asked about this call, by what came of it.
@@ -237,6 +267,18 @@ def deny(reason: str) -> dict[str, Any]:
     return {"decision": "deny", "reason": reason}
 
 
+def protected(setting: str) -> str:
+    """The places PLACES_SETTING names, or none when it names anything but absolute paths: with places
+    set, a session may do more by itself, so a value that protects nothing must not count as set."""
+    places = [place.strip() for place in setting.split(",")]
+    # RULE: a setting that names anything but absolute paths frees nothing
+    if all(place.startswith("/") for place in places):
+        return ", ".join(places)
+    if setting.strip():
+        log.warning("%s isn't a comma-separated list of absolute paths, so it is ignored", PLACES_SETTING)
+    return ""
+
+
 class Calls:
     """The calls refused in background sessions, and what the owner's confirmation lets through."""
 
@@ -246,9 +288,11 @@ class Calls:
         live: Callable[[], list[dict[str, Any]]],
         clock: Callable[[], float],
         reason: Callable[[str, str], str | None],
+        places: str = "",
     ) -> None:
         self.confirmations, self.live, self.clock = confirmations, live, clock
         self.reason = reason  # why Claude Code asks about a shell call in a job, as its screen says
+        self.places = protected(places)  # where nothing is changed without the owner
         self.offers: dict[str, Offer] = {}  # by reference; in memory, so a restart asks for the call again
         # Per session, the prompt of Claude Code's the bridge last answered yes: its asked_at, when,
         # the tool and the call as the owner read it.
@@ -323,8 +367,11 @@ class Calls:
         )
         # RULE: a refusal carries claude code's reason or says there is none
         why = REASON.format(reason=reason) if reason else NO_REASON
+        # RULE: an unclear command may be written out without the owner only where places to protect are set
+        if self.places and reason and any(unclear.fullmatch(reason) for unclear in UNCLEAR):
+            why += FREELY.format(places=self.places)
         # RULE: only a command claude code couldn't read may be written out without the owner
-        if reason == UNREAD:
+        elif reason == UNREAD:
             why += PLAINLY
         # RULE: a background session's blocked call is refused with how to ask the owner
         return deny(BLOCKED.format(earlier=earlier, why=why, ref=ref, minutes=minutes))

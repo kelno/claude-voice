@@ -1,0 +1,5 @@
+[[rule]]
+name = "a setting that names anything but absolute paths frees nothing"
+file = "src/claude_voice/blocked_calls.py"
+find = 'if all\(place\.startswith\("/"\) for place in places\):'
+replace = 'if places:'

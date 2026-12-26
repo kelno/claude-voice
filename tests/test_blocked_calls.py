@@ -59,11 +59,11 @@ def listed(bridge, **fields):  # noqa: F811
     (bridge["cwd"].parent.parent / "live" / "7.json").write_text(json.dumps(row), encoding="utf-8", newline="")
 
 
-def calls_with(tmp_path, live, clock=None, reason=lambda job, command: None):
+def calls_with(tmp_path, live, clock=None, reason=lambda job, command: None, places=""):
     """Calls over real confirmations, with sid-7 listed by `live` and the `reason` its screen shows."""
     now = clock or (lambda: 100.0)
     requests = confirm.Confirmations(Store(tmp_path / "b.db"), clock=now)
-    return blocked_calls.Calls(requests, live, now, reason), requests
+    return blocked_calls.Calls(requests, live, now, reason, places), requests
 
 
 def prompt(command="ls", tool="Bash", cwd="D:/work/app", **fields):
@@ -183,6 +183,52 @@ async def test_only_a_command_claude_code_couldn_t_read_may_be_written_out_witho
     for reason in (unread, joined, f"{unread[:80]}… (cut)", "Dangerous rm operation on critical path: /x", None):
         calls, _ = calls_with(tmp_path, lambda: [JOB], reason=lambda *_, why=reason: why)
         assert ("without the owner" in (await calls.decide(prompt()))["reason"]) == (reason == unread)
+
+
+CANT_FOLLOW = (
+    "Dangerous rm operation on 'fake/vault/*': Claude Code can't follow the directory changes in this command, so it"
+    " can't tell what that would remove"
+)
+
+
+@pytest.mark.parametrize(
+    ("reason", "clear"),
+    [
+        (blocked_calls.UNREAD, False),
+        (
+            "Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed",
+            False,
+        ),
+        (
+            "Dangerous rm operation on possibly-empty variable path: $T/$n/dbs in `rm -rf $T/$n/dbs` (rewrite it as"
+            " '${T:?}'/'${n:?}'/dbs or use a literal path)",
+            False,
+        ),
+        (CANT_FOLLOW, False),
+        # What Claude Code says of the place itself, alone or with an unclear reason, is the owner's.
+        ("Dangerous rm operation on critical path: /x", True),
+        (f"{CANT_FOLLOW} Dangerous rm operation on critical path: /x", True),
+        (f"Dangerous rm operation on critical path: /x {CANT_FOLLOW}", True),
+        (
+            "Dangerous rm operation on possibly-empty variable path: $T in `x` Dangerous rm operation on critical path:"
+            " /x (rewrite it as y or use a literal path)",
+            True,
+        ),
+        (None, True),
+    ],
+)
+async def test_an_unclear_command_may_be_written_out_without_the_owner_only_where_places_to_protect_are_set(
+    tmp_path, reason, clear
+):
+    # The owner's rule of 2026-12-26: deleting is free but for a few places, so a deletion that is only
+    # hard to read costs them nothing. The places are the owner's setup, so a setting names them.
+    places = "/snapshots, /boot"
+    calls, _ = calls_with(tmp_path, lambda: [JOB], reason=lambda *_: reason, places=places)
+    said = (await calls.decide(prompt()))["reason"]
+    assert (f"nothing in these places: {places}," in said) != clear and ("the owner's rule" in said) != clear
+    calls, _ = calls_with(tmp_path, lambda: [JOB], reason=lambda *_: reason)
+    strict = (await calls.decide(prompt()))["reason"]
+    assert "the owner's rule" not in strict and ("deletes nothing" in strict) == (reason == blocked_calls.UNREAD)
 
 
 async def test_a_reason_can_t_close_the_quotes_it_is_given_in(tmp_path):
@@ -533,6 +579,23 @@ async def test_a_prompt_the_bridge_answers_is_never_open_to_another_answer(bridg
     assert opened["wait"] is False and opened["answer"]["decision"] == "deny"
     assert answered.status_code == 404 and waited.status_code == 404
     assert bridge["server"].prompt_book.items == {}
+
+
+@pytest.mark.parametrize("places", [",", "none", '""', "snapshots", "/snapshots, boot", "/snapshots,", "/a /b, ./c"])
+async def test_a_setting_that_names_anything_but_absolute_paths_frees_nothing(tmp_path, caplog, places):
+    # Any text would do as the setting's value, and one that protects nothing must not free anything.
+    calls, _ = calls_with(tmp_path, lambda: [JOB], reason=lambda *_: blocked_calls.UNREAD, places=places)
+    said = (await calls.decide(prompt()))["reason"]
+    assert "the owner's rule" not in said and "deletes nothing" in said
+    assert "CLAUDE_VOICE_PROTECTED_PLACES" in caplog.text
+
+
+async def test_the_places_to_protect_come_from_the_bridge_s_own_setting(bridge, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("CLAUDE_VOICE_PROTECTED_PLACES", "/snapshots, /boot")
+    listed(bridge, kind="bg", jobId="job-7")
+    async with reached(bridge["build"](read_reason=lambda job, command: CANT_FOLLOW)) as app:
+        answer = (await app.post("/api/v1/prompts", json=removal(), headers=BEARER)).json()["answer"]
+    assert "nothing in these places: /snapshots, /boot," in answer["reason"]
 
 
 async def test_an_approval_the_bridge_does_not_answer_goes_to_the_screen_at_once(bridge):  # noqa: F811

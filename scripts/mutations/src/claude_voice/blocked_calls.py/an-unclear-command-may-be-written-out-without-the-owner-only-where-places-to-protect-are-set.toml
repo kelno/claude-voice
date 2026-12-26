@@ -1,0 +1,5 @@
+[[rule]]
+name = "an unclear command may be written out without the owner only where places to protect are set"
+file = "src/claude_voice/blocked_calls.py"
+find = 'if self\.places and reason and any'
+replace = 'if reason and any(unclear.fullmatch(reason) for unclear in UNCLEAR):'
