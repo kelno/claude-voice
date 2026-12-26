@@ -36,7 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import safe_git, session_hook
+from . import safe_git, secret_places, session_hook
 
 log = logging.getLogger(__name__)
 
@@ -78,9 +78,10 @@ HOME_SECRETS = (
     ".config/*token*",
     ".config/*secret*",
     ".config/*credential*",
+    *secret_places.UNDER_HOME,  # the fork's own additions, which say there what belongs in this list
 )
 #: File names that hold secrets wherever they are, the session's own repo included.
-SECRET_NAMES = ("*.pem", "*.key", "id_*", ".env", ".env.*")
+SECRET_NAMES = ("*.pem", "*.key", "id_*", ".env", ".env.*", *secret_places.NAMES)
 #: Templates of an env file; not secret when git tracks them as plain files in the repo.
 ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template"})
 #: For each read tool: the options with no value, and the options with a value (how many words
@@ -330,7 +331,7 @@ def _named_secret(path: str, ask: Ask) -> bool:
     home = str(ask.place.home) if ask.place else os.path.expanduser("~")
     base = ask.place.base if ask.place else Path.cwd()
     full = os.path.abspath(os.path.join(base, os.path.expanduser(path)))
-    patterns = [*SECRET_FILES, *(f"{home}/{name}" for name in HOME_SECRETS)]
+    patterns = [*SECRET_FILES, *secret_places.SYSTEM, *(f"{home}/{name}" for name in HOME_SECRETS)]
     for seen in {full, os.path.realpath(full)}:
         if any(fnmatch.fnmatch(seen, pattern) for pattern in patterns):
             return True

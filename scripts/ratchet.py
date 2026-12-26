@@ -132,6 +132,8 @@ LAYERS = {
             # what a session's screen and transcript show of a refused call
             "prompt_screen",
             "auto_mode",
+            # the secret places routing.py's list adds to upstream's
+            "secret_places",
         ),
         0,
     ),
@@ -229,6 +231,8 @@ LAYERS = {
             "board",
             "role_start",
             "opencode_doctor",
+            # what the side session may not read, from routing's list
+            "side_reading",
         ),
         2,
     ),

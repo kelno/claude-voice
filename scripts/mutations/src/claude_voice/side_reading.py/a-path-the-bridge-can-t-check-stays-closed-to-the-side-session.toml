@@ -1,0 +1,5 @@
+[[rule]]
+name = "a path the bridge can't check stays closed to the side session"
+file = "src/claude_voice/side_reading.py"
+find = 'return UNCHECKED'
+replace = 'return None'

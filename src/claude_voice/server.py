@@ -114,6 +114,7 @@ from . import (
     routing,
     safefile,
     session_modes,
+    side_reading,
     sign_in,
     slow_reads,
     software,
@@ -2048,6 +2049,7 @@ def build_server(
     # A background session's permission prompt, answered at once: refused with how to ask the owner,
     # or let through once they confirmed its call (ADR-CV-115).
     places = os.environ.get(blocked_calls.PLACES_SETTING, "")
+    side_reading.configure(os.environ.get(side_reading.PLACES_SETTING, ""))
     refused_calls = blocked_calls.Calls(confirmations, lambda: listed_live(), manager.clock, read_reason, places)
 
     def launched_roles() -> dict[str, tuple[str, denials.Proc]]:
@@ -7225,7 +7227,7 @@ def build_server(
         wait_seconds: OptionalWait = None,
     ) -> dict[str, Any]:
         """Ask the side session, a read-only fork that reads code, and wait for it.
-        The fork can read the files in the session's folder, while the session keeps working, untouched.
+        The fork can read any file on the PC but those that hold secrets, while the session works on, untouched.
         status is "answered", "still_working" (wait on with read_forked_session(fork_id)), "timed_out", or
         "error" with `detail`."""
         return await collect_fork(start_fork(session, question), wait_seconds)

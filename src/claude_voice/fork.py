@@ -4,7 +4,8 @@ The Agent SDK can resume a conversation as a fork: a copy holding the whole conv
 that moment, which then goes its own way while the original carries on untouched. A new fork
 per question answers from the freshest state, and can read the project's files as the session
 itself would. Nothing it does may change anything: a hook refuses every tool that could,
-whatever the owner's own permission rules allow. See decisions/ADR-CV-103.
+whatever the owner's own permission rules allow. Nor does it open a file that holds secrets
+(side_reading.py). See decisions/ADR-CV-103.
 """
 
 from __future__ import annotations
@@ -47,24 +48,33 @@ SIDE_SESSION_NOTE = (
     "for the owner, either a voice assistant or another session), "
     "while the original session (the desk session) keeps working. You are read-only, so read files "
     "and look back through this conversation as you need, but change nothing, and any tool that could "
-    "change something is refused. You know this conversation up to the fork, plus what you read "
-    "now. The owner sees neither the question nor your answer unless the relay passes them on, so "
+    "change something is refused, and so is reading a file that holds secrets. You know this conversation "
+    "up to the fork, plus what you read now. The owner sees neither the question nor your answer "
+    "unless the relay passes them on, so "
     "answer the relay in your reply text, self-contained, naming things rather than pointing "
     "back to earlier text.]"
 )
 
 
 async def refuse_changes(hook_input: Any, tool_use_id: str | None, context: Any) -> Any:
-    """Before every tool the fork would run: let a reading tool through, refuse the rest."""
-    tool = str((hook_input or {}).get("tool_name", ""))
+    """Before every tool the fork would run: let a reading tool through, except to a secret, refuse the rest."""
+    from . import side_reading  # a part built on others, imported where it hooks in
+
+    call = hook_input or {}
+    tool = str(call.get("tool_name", ""))
+    why: str | None = f"The side session is read-only, so {tool} is not run."
     # RULE: the side session never runs a tool that can change anything
     if tool in READ_TOOLS:
+        given = call.get("tool_input") or {}
+        # Off the loop: a hard link is looked up among the secret files on the disk.
+        why = await asyncio.to_thread(side_reading.refusal, given, str(call.get("cwd") or "/"))
+    if why is None:
         return {}
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"The side session is read-only, so {tool} is not run.",
+            "permissionDecisionReason": why,
         }
     }
 
@@ -79,7 +89,11 @@ async def _only_reading(
 
 
 def fork_options(session_id: str, cwd: str) -> ClaudeAgentOptions:
-    """Options for a fork: the owner's own settings, as the session itself has them."""
+    """Options for a fork: the owner's own settings, as the session itself has them, and the secret
+    files closed to it, which only this copy is told."""
+    from . import side_reading  # a part built on others, imported where it hooks in
+
+    settings = {"disableClaudeAiConnectors": True, "permissions": {"deny": side_reading.deny_rules()}}
     return ClaudeAgentOptions(
         cwd=cwd,
         resume=session_id,
@@ -88,7 +102,7 @@ def fork_options(session_id: str, cwd: str) -> ClaudeAgentOptions:
         permission_mode="default",
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[refuse_changes])]},
         can_use_tool=_only_reading,
-        settings=json.dumps({"disableClaudeAiConnectors": True}),
+        settings=json.dumps(settings),
         cli_path=procs.claude_or_fail(),
         # RULE: a side session can read a picture over one megabyte
         max_buffer_size=LINE_BYTES,
