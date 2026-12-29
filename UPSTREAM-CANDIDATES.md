@@ -210,7 +210,7 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - What: `background_launcher.py`, an interface (`Launcher`: `start`, `resume`, `stop`, `rename`, `list`, `watch`, `waits_on`) and one launcher for Claude Code's background sessions. For the launcher seam of upstream's ADR-CV-029, it brings two things its record doesn't name: `resume` and `rename`, which upstream does today in `role_up.py` and by typing into tmux. It also brings `watch`, which tells a start stuck at a question Claude Code asks before the session runs, such as approving a folder's new MCP server.
 - Why upstream should want it: its record says whoever needs a launcher builds it, and it can start background sessions already. An interface tried on sessions with no terminal shows what a tmux one can't: a start nobody sees stop, and a rename with no pane to type into.
 - Expect pushback: resuming, renaming and `watch` read Claude Code's job records, which aren't documented (6x). Upstream could take the interface with only its own background start and stop behind it, and the fork keep the rest. It doesn't say whether a launcher that runs already is still up, or what it can do, both of which upstream's record asks for: with one launcher, nothing here needs them.
-- Open: where a permission prompt goes when a session has no terminal (put to upstream on its #697, 2026-12-29, as something to keep out of the launcher, which would only say whether there is a terminal); how the launcher relates to the harness contract (upstream's #643), which has start, stop and list too, one level up.
+- Open: where a permission prompt goes when a session has no terminal (put to upstream on its #697, 2026-12-29, as something to keep out of the launcher, which would only say whether there is a terminal); how the launcher should meet the harness contract (upstream's #643), whose adapter has start, stop and list too. Here the adapter sits one level up and is handed the launcher's start and stop, which works as it is; the contract has no resume or rename.
 - Test first: `tests/test_background_launcher.py` was written first and seen failing. The behaviour of the tools is held by the fork's start, wake and compaction tests, unchanged but for their stand-ins.
 
 ### 6z'. Why a session left the list, and how to bring it back — fork "Say when Claude Code closed a session for low memory", "Resume a session Claude Code closed for low memory when messaged", "Tell the relay to resume a session gone from the list", "Resume a session Claude Code closed while idle, not only for low memory", "List the sessions the Claude app shows offline", "Find a closed session by its name the way a running one is found", "Resume a stopped session when a message comes to it"
@@ -243,11 +243,6 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Why: upstream's update relies on `systemd-run` and `systemctl`, so on Windows (and macOS) it fails at the start.
 - Expect pushback: the restart needs the launcher's cooperation (a loop on exit code 75), which upstream doesn't ship for Windows; it comes with 8 (Windows in the README and CI). Tests: `tests/test_update.py`, the three Windows tests.
 
-### 6z. Trusting a new folder on Windows — fork "Trust a new folder under the name Claude Code looks it up by"
-
-- What: `trust_folder`, which marks a folder `start_active_session` has just made as trusted in Claude Code's config, writes its key with forward slashes (`folder.as_posix()`), as Claude Code keys a Windows folder; with the backslashed `str(folder)`, Claude Code never read it and refused the start ("Workspace not trusted"). Found in the resync's trial run.
-- Why: a small bug fix on Windows; no change on Linux or macOS, where both forms are the same. Offer with 8, or alone. Test first: `tests/test_start.py`, with a Windows path, so it fails on Linux CI too.
-
 ### 6e. A manual for the assistant — fork "Give the bridge a manual, sent at connection and kept in a guide tool", cut down in "Keep in the manual only the rules that span tools"
 
 - What: the server instructions rewritten as a short manual (roles, the rule that the owner sees nothing passing through tools, how to wait, what only the owner answers; keeping agents' words apart and the relay's scope have since moved to the owner's notes for relays, a fork-only feature), and a `guide` tool returning the same text for clients that drop server instructions. Since "Keep in the manual only the rules that span tools" it holds only what spans tools; what one tool needs is in that tool's description (6h).
@@ -263,7 +258,7 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Why: upstream documents Tailscale Funnel only; a prefix behind an existing reverse proxy is a common setup.
 - Would need: the change, a test that the form's action stays under the public URL, and a README section on running behind a reverse proxy.
 
-### 8. Windows in the README and CI — prerequisite for the Windows ones (6y, 6z)
+### 8. Windows in the README and CI — prerequisite for the Windows one (6y)
 
 - Upstream says "Linux or macOS". Supporting Windows means a decision record (scope: the bridge runs on Windows; the systemd service and `install.sh` stay Linux-only; Windows runs it by hand or as a startup task), a README section, and a Windows job in `.github/workflows/checks.yml` so it stays working (today every job is `ubuntu-latest`).
 - Without the CI job, Windows support would rot; upstream's own rule ("every rule is enforced by something that can fail") argues for it.
@@ -276,22 +271,6 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Why upstream should want it: a session rightly refuses a relayed approval, since a message from the relay looks like any other session's; so far the owner had to type "OK" at the computer. The confirmation travels by a path no model can produce, and the session checks it itself. The Claude app's approval card can't carry it: a setting skips the card, and the bridge can't see whether it was shown.
 - Expect pushback: a large feature, three tools and a command; a new dependency (`webauthn`); a page served by the bridge, which answers only from a private network (the owner's VPN, the computer itself, or a tailnet), so it needs one reachable from the owner's phone. `open_folder` uses the same passkey in the fork (6), so the two may be offered together, or this one first with its own tools.
 - Test first: `tests/test_confirm.py`, `tests/test_passkeys.py`.
-
-### 11. A suite that keeps away from the owner's Claude Code — fork "Keep the owner's own Claude Code out of the suite"
-
-- Status: an idea; nothing prepared, no branch.
-- What: `build_server` looks up `jobs.background_jobs` and `transcripts.summarize` when it is built, not when `server.py` loads, and `tests/conftest.py` puts fakes there, as it already does for GitHub and the side-question reader.
-- Why upstream should want it: every watched bridge in the suite ran the developer's real `claude agents` listing, and the `digest_session` case of `tests/test_api.py` made a real Haiku call on their account in every run (no login in CI, so it fails quietly there).
-- Expect pushback: little; three defaults become `None`, as `side_answer` already is.
-- Test first: `tests/test_wake.py` and `tests/test_digest.py` (a bridge given no helper uses the one in place when built).
-
-### 13. The running commit read once per process — fork "Ask git for the running commit once per process"
-
-- Status: an idea; nothing prepared, no branch.
-- What: `metrics.version()` and `metrics.uncommitted()` are cached for the process.
-- Why upstream should want it: both describe the code the process loaded, which a later pull doesn't change until a restart; the suite builds hundreds of bridges, each asking git twice.
-- Expect pushback: small; a test that fakes git must clear the cache (`tests/test_agent.py` has a fixture for it).
-- Test first: `tests/test_agent.py`, the test that counts the git calls.
 
 ### 14. The suite on parallel workers — only in the fork's `CLAUDE.md` (fork "Run the suite on eight parallel workers here")
 
@@ -345,62 +324,12 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Expect pushback: reading Claude Code's words in the conversation is not a documented interface; copying desktop sessions suits an owner who never uses them, so upstream may want it behind a setting, off by default.
 - Test first: `tests/test_app_sync.py` was written first and seen failing.
 
-### 23. No statement cache on the shared database connection — fork "Keep threads from reading each other's rows from the bridge's database"
-
-- What: the store's one connection, shared by threads (`check_same_thread=False`), is opened with `cached_statements=0` (`store.py`; upstream's `store.py:135`). sqlite3's statement cache hands threads running the same SQL one prepared statement, so they get each other's rows, none, or an error; the lock on writes doesn't cover reads.
-- Why upstream would want it: sync tools run in worker threads and the watcher reads from its own, so any two overlapping reads can cross. Here it crashed `list_claude_conversations` 12 times on 2026-11-22, and `start_active_session` and `fleet_recap` before (in `access.granted`); it can also silently swap or drop a setting, a session number or a rename (fork review COR-1, 2026-11-19).
-- Expect pushback: each statement is prepared again on every call; the bridge's queries are few and small, so the cost doesn't show.
-- Test first: `test_a_read_from_one_thread_never_gets_another_threads_row` (three threads reading their own setting for 1.5 s) was written first and seen failing.
-
-### 24. Held folders swept on Windows too — fork "Sweep the helpers' folders on Windows too"
-
-- What: on Windows the held folder's lock is a file its holder keeps open (`os.open` without delete sharing), and the sweep removes a folder whose lock it can delete, or one with no lock past the grace time; links and junctions are never followed (`held_folder.py`).
-- Why upstream would want it: upstream tests on Windows too, where a killed bridge's helpers and the ratchet's runs leave their folders for good; 606 piled up in under a month while the fork's bridge ran there.
-- Expect pushback: deleting the lock is how the sweep asks whether it is held, which is a probe that acts; it only acts when nobody holds the lock. No owner is compared on Windows, where the temporary folder is the user's own.
-- Test first: `tests/test_held_folder_everywhere.py` was written first and seen failing on Windows.
-
-### 25. X-Forwarded-For read only from this computer — fork "Read X-Forwarded-For only from a proxy on this computer"
-
-- What: `caller_address` (`api.py`) reads the last `X-Forwarded-For` entry only when the request comes from this computer, as Tailscale's do; a request from another machine is that machine's address.
-- Why upstream would want it: anything that reaches the bridge's port directly (another machine on the LAN, a VPN peer, a container) can send `X-Forwarded-For: 127.0.0.1` and pass the gate on `/api/` and `/ui`, which then stands on the bearer token and sign-in alone. Tailscale's serve and Funnel connect from this computer, so they work as before.
-- Expect pushback: a proxy on another machine (nginx on a server, say) no longer passes on its caller's address, so the bridge sees the proxy. The event API stays closed through it, as before, since its callers were never this computer or the tailnet.
-- Test first: `test_another_machine_cannot_claim_to_be_here_or_on_the_tailnet` was written first and seen failing.
-
-### 26. uv's cache found where uv keeps it on Windows — fork "Find uv's cache where uv keeps it on Windows"
-
-- What: the suite's guard on writes under the owner's home (`tests/conftest.py`) opens uv's cache where uv itself keeps it: `%LOCALAPPDATA%\uv\cache` on Windows, the XDG cache folder elsewhere, or `UV_CACHE_DIR`. It took `~/.cache/uv` everywhere, so on Windows every test also set `UV_CACHE_DIR` to a folder uv never uses.
-- Why upstream would want it: on Windows, a run that adds a package with `uv run --with` (pytest-xdist, say) passes every test and still exits 1. Python compiles the added package inside uv's cache, the guard refuses that write at collection, and `pytest_sessionfinish` fails the run.
-- Expect pushback: it repeats uv's own rule for where its cache is. The test compares it with `uv cache dir`, so a change in uv shows up.
-- Test first: `test_uv_s_cache_is_open_where_uv_itself_keeps_it` was written first and seen failing.
-
 ### 27. A mutation row whose tests hang is stopped — fork "Stop a mutation row whose tests hang"
 
 - What: `scripts/mutate.py` gives each row's test run 10 minutes (`ROW_SECONDS`). A run that reaches it is stopped with every process it started (its own process group, or `taskkill /T` on Windows), and its output, now pytest's line per test written to a file, gives the tests that failed before it and the one it hung in, which counts as red. So a row whose own test hangs, or failed before another hung, still counts as killed by its own test.
 - Why upstream would want it: one row that makes a test wait forever stalls the whole mutation run, in CI as anywhere, until someone stops it, and nothing says which row.
 - Expect pushback: a hang counted as red takes a test that never ends for a failure; it is one under any limit. A rule with no test of its own runs the whole suite, which 10 minutes can cut short, and that rule fails the run either way. The plugin template's own `mutate.py` has the same gap and isn't changed.
 - Test first: `test_a_row_whose_tests_hang_is_stopped_and_counted_red` was written first and seen failing (the run hung).
-
-### 28. The tests' git kept out of the repository the suite runs from — fork "Keep the tests' git out of the repository the suite runs from"
-
-- What: `tests/conftest.py` drops git's variables for one repository, the list `git rev-parse --local-env-vars` gives (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest), when it loads, so no test, fixture or process a test starts inherits them.
-- Why upstream would want it: `git rebase --exec` in a worktree hands its command `GIT_DIR`, so checking each commit of a branch with the suite made the tests that drive git in temporary folders commit to the worktree and set `core.bare=true` on the main checkout. A hook or a tool that sets those variables does the same.
-- Expect pushback: a test that wants one of them sets it itself, as `tests/test_guard_mode.py` does, and nothing in the suite read them from the caller. A second test checks the list against git's own.
-- Test first: `test_a_test_that_drives_git_never_reaches_the_repository_git_s_own_variables_name` was written first and seen failing: with `GIT_DIR` set as a rebase sets it, the commit landed on the worktree.
-
-### 29. Small bugs in upstream's own code — fork "Prune a call log that is over its size well under it", "Start the bridge on 29 February", "Keep the first letter of a changed file's name", "Drop the peek helper when its question is cancelled", "Say when the small model gave no answer to a peek or a digest", "Split a transcript's lines at newlines only", "Take public host names written with spaces after the commas", "Read a conversation for a peek or a digest off the event loop"
-
-- What, one fix each:
-  - A call log over 4 MB is pruned by its lines only, so once long lines take it there, every call rewrites the whole file. It is now cut to three quarters of its size.
-  - `CallLog.start_up` raises on 29 February, so the bridge doesn't start that day.
-  - `gitstatus` trims `git status`'s output at both ends, so the first changed file, when it isn't staged, loses the first letter of its name.
-  - A cancelled `side_question` leaves its answer in the helper, and every later question gets the answer to the one before it, whatever session it was about.
-  - When the small model's run fails, at the usage limit say, its error's words come back as the answer or the digest.
-  - `str.splitlines` ends a line at U+2028 too, which Claude Code writes as it is, so a transcript entry holding one is lost and its session can read as waiting for a permission.
-  - A space after a comma in `CLAUDE_VOICE_PUBLIC_HOSTS` stays in the host's name, which then matches nothing.
-  - The first look at a 250 MB transcript holds the event loop for 1.4 s.
-- Why upstream would want it: every one of them is in upstream's code as it stands, and the cancelled question tells the owner something false about another session.
-- Expect pushback: one pull request per topic, so these go apart.
-- Test first: each has a test written first and seen failing, named after its rule.
 
 ## Not for upstream
 
@@ -412,8 +341,9 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 
 ## Merged upstream
 
-Our pull requests upstream merged, newest first.
+What upstream merged of ours, newest first.
 
+- [#700](https://github.com/roykollensvendsen/claude-voice/pull/700), 19 of the fork's fixes, which upstream picked from the fork itself (2026-12-29): the bridge's own settings kept from sessions and from Claude Code's daemon, X-Forwarded-For read only from this computer, no statement cache on the shared database connection, held folders swept on Windows, the tests' git and the owner's Claude Code kept out of the suite's way, and small bugs in upstream's own code. Upstream lets five settings that hold no secret reach sessions, where the fork kept them all.
 - [#129](https://github.com/roykollensvendsen/claude-voice/pull/129), every mutation row checked to compile (2026-11-10, `f12686d`): a row whose change leaves the code unable to load is reported as broken, and the suite applies every row and requires the result to compile, so a broken row shows on any run, not only in the mutation job.
 - [#109](https://github.com/roykollensvendsen/claude-voice/pull/109), `wait_for_session` (2026-11-10, `08fe40c`): a caller waits for a session's turn to end, or for it to need its user, without sending anything. Three rounds of review; the fork's version goes further without `after` (`UPSTREAM.md`, "Same tools, different behaviour").
 - [#108](https://github.com/roykollensvendsen/claude-voice/pull/108), each tool says what it is for in its first line (2026-11-10, `a3fa2ce`): every description opens with one whole sentence of at most 78 characters, since the Claude app shows only that much until a tool is loaded. Upstream keeps its own words for the lines; the author plans a follow-up for the connector-name prefix the app later put inside that cut.

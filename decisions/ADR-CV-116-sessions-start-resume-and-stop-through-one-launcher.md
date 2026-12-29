@@ -9,7 +9,7 @@ Accepted, 2026-12-29, by the owner, as a first version to learn from before it i
 - The fork's sessions run as Claude Code's background sessions, with no terminal. Upstream's run in tmux or in a window, and can start in the background too.
 - The code that knows this was mixed into the tools in `server.py`: six places asked Claude Code to stop a session, three to wake one, and each wake checked for itself whether Claude Code had started a copy instead.
 - Upstream's ADR-CV-029 plans one launcher seam, with tmux as the default and room for others beside it: start, stop, say whether a session runs, list what was started, and say what the launcher can do. It isn't written yet. It names neither resuming nor renaming, which the fork does far more often than it starts a session.
-- Upstream's harness contract (its #643) is a different seam: which program runs the session, Claude Code or another. It has start, send, read, list, alive and stop.
+- Upstream's harness contract (its #643) is a different seam: which program runs the session, Claude Code or another. It has start, send, read, list, alive and stop, and one adapter so far, for Claude Code.
 
 ## Options considered
 
@@ -33,9 +33,9 @@ Accepted, 2026-12-29, by the owner, as a first version to learn from before it i
 - The launcher holds how a session is run. What a tool checks before, waits for after and tells the caller stays in `server.py` (AI suggestion).
 - `build_server` still takes the functions that run Claude Code, and builds the launcher from them, so upstream's parameters stay as they are. Two of the fork's own went, `background_sessions` and `wake_to_compact`, since the launcher covers what they did (AI suggestion).
 - `server.py` reaches background sessions only through the launcher, held by a test (AI suggestion).
-- Three things stay outside (AI suggestion):
-  - upstream's start of a role, which is switched off here, still calls upstream's own function, so its lines stay upstream's;
-  - upstream's window, reached only through its `launch` setting, passes through `start` as given, and its stop stays in the tool;
+- Upstream's adapter for Claude Code sits one level above: `build_server` hands it the launcher's start and stop, so what upstream's own code starts and stops, such as a role, goes through the launcher too. The fork's tools call the launcher itself where the contract has less than they need: it has no resume or rename, and its start returns nothing (AI suggestion).
+- Two things stay outside (AI suggestion):
+  - upstream's window, reached only through its `launch` setting, passes through `start` as given, and its stop is the adapter's;
   - where a permission prompt goes when there is no terminal stays with the hook (ADR-CV-115). A launcher would only say whether its session has a terminal, as the owner put it to upstream on its #697 (owner). Nothing here needs that yet, so the interface doesn't have it.
 
 ## Consequences
@@ -50,6 +50,6 @@ Accepted, 2026-12-29, by the owner, as a first version to learn from before it i
 
 ## Related
 
-- `src/claude_voice/background_launcher.py`, `src/claude_voice/jobs.py`, `src/claude_voice/start_blocked.py`
+- `src/claude_voice/background_launcher.py`, `src/claude_voice/harness/claude_code.py`, `src/claude_voice/jobs.py`, `src/claude_voice/start_blocked.py`
 - ADR-CV-108 (every session, not only those the bridge started), ADR-CV-112 (a stop stops), ADR-CV-115 (blocked calls)
 - Upstream's ADR-CV-029 and ADR-CV-019
