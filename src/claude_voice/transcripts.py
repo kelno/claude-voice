@@ -38,7 +38,7 @@ from claude_agent_sdk import (
     get_session_messages,
 )
 
-from . import held_folder, lineage, procs, slow_reads, window_settings
+from . import held_folder, lineage, procs, slow_reads
 from .config import READ_BY_VOICE
 from .transcript_files import PROJECTS_DIR, transcript_path
 
@@ -1299,7 +1299,6 @@ async def start_background(
         chrome,
     )
     if terminal:
-        command = window_settings.in_a_file(command, name)  # the fork: a terminal may mangle the JSON
         opener = procs.find(terminal[0]) or terminal[0]
         window = await asyncio.create_subprocess_exec(
             opener,
