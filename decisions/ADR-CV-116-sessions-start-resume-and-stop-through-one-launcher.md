@@ -33,14 +33,14 @@ Accepted, 2026-12-29, by the owner, as a first version to learn from before it i
 - The launcher holds how a session is run. What a tool checks before, waits for after and tells the caller stays in `server.py` (AI suggestion).
 - `build_server` still takes the functions that run Claude Code, and builds the launcher from them, so upstream's parameters stay as they are. Two of the fork's own went, `background_sessions` and `wake_to_compact`, since the launcher covers what they did (AI suggestion).
 - `server.py` reaches background sessions only through the launcher, held by a test (AI suggestion).
-- Upstream's adapter for Claude Code sits one level above: `build_server` hands it the launcher's start and stop, so what upstream's own code starts and stops, such as a role, goes through the launcher too. The fork's tools call the launcher itself where the contract has less than they need: it has no resume or rename, and its start returns nothing (AI suggestion).
+- Upstream's adapter for Claude Code sits one level above: `build_server` hands it the launcher's start and stop, so what upstream's own code starts and stops, such as a role, goes through the launcher too. The fork's tools call the launcher itself where the contract has less than they need: it has no resume or rename, its start returns nothing, and its stop takes a session's listing where a stop of a copy, a restart or a compaction has only an id (AI suggestion).
 - Two things stay outside (AI suggestion):
   - upstream's window, reached only through its `launch` setting, passes through `start` as given, and its stop is the adapter's;
   - where a permission prompt goes when there is no terminal stays with the hook (ADR-CV-115). A launcher would only say whether its session has a terminal, as the owner put it to upstream on its #697 (owner). Nothing here needs that yet, so the interface doesn't have it.
 
 ## Consequences
 
-- What asks Claude Code to start, stop or resume a session is in one file, and most of what the bridge needs from the place its sessions run in can be read there. What `server.py` still knows of it is the last point below, and that a session in a window is stopped by ending its process.
+- What asks Claude Code to start, stop or resume a session is in one file, and most of what the bridge needs from the place its sessions run in can be read there. What `server.py` still knows of it is the last point below. That a session in a window is stopped by ending its process is the adapter's to know.
 - The three wakes no longer each look for a copy: the launcher does, once.
 - Worse: it is one more layer to read through, for one launcher.
 - Worse: the lines of `server.py` that call it differ from upstream's until upstream has a launcher of its own, and its interface may come out different. The fork's then follows it.
