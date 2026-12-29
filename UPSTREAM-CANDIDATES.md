@@ -204,6 +204,15 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 - Expect pushback: upstream just built the window, with settings and a companion-app page for it. Offer it as one more launch mode (`launch = "remote_control"` or similar) next to theirs, not as a replacement. Build it on upstream's launch settings.
 - Test first: the fork's start tests (`tests/test_start.py`), rewritten against upstream's launch settings.
 
+### 6x'. A launcher for background sessions — fork "Read the background sessions' ids from their one listing", "Wake a session to compact it the way every other wake goes", "Start, resume and stop background sessions through one launcher"
+
+- Status: a first version, in use in the fork (ADR-CV-116); to be proposed once it has shown what works (owner).
+- What: `background_launcher.py`, an interface (`Launcher`: `start`, `resume`, `stop`, `rename`, `list`, `watch`, `waits_on`) and one launcher for Claude Code's background sessions. For the launcher seam of upstream's ADR-CV-029, it brings two things its record doesn't name: `resume` and `rename`, which upstream does today in `role_up.py` and by typing into tmux. It also brings `watch`, which tells a start stuck at a question Claude Code asks before the session runs, such as approving a folder's new MCP server.
+- Why upstream should want it: its record says whoever needs a launcher builds it, and it can start background sessions already. An interface tried on sessions with no terminal shows what a tmux one can't: a start nobody sees stop, and a rename with no pane to type into.
+- Expect pushback: resuming, renaming and `watch` read Claude Code's job records, which aren't documented (6x). Upstream could take the interface with only its own background start and stop behind it, and the fork keep the rest. It doesn't say whether a launcher that runs already is still up, or what it can do, both of which upstream's record asks for: with one launcher, nothing here needs them.
+- Open: where a permission prompt goes when a session has no terminal (put to upstream on its #697, 2026-12-29, as something to keep out of the launcher, which would only say whether there is a terminal); how the launcher relates to the harness contract (upstream's #643), which has start, stop and list too, one level up.
+- Test first: `tests/test_background_launcher.py` was written first and seen failing. The behaviour of the tools is held by the fork's start, wake and compaction tests, unchanged but for their stand-ins.
+
 ### 6z'. Why a session left the list, and how to bring it back — fork "Say when Claude Code closed a session for low memory", "Resume a session Claude Code closed for low memory when messaged", "Tell the relay to resume a session gone from the list", "Resume a session Claude Code closed while idle, not only for low memory", "List the sessions the Claude app shows offline", "Find a closed session by its name the way a running one is found", "Resume a stopped session when a message comes to it"
 
 - Status: an idea; nothing prepared, no branch.

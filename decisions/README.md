@@ -72,6 +72,7 @@ decision nobody writes down.
 | [ADR-CV-113](ADR-CV-113-a-background-sessions-permission-prompt-goes-to-the-owner-as-a-passkey-link.md) | A background session's permission prompt goes to the owner as a passkey link | Superseded by ADR-CV-115, but for the hook's socket |
 | [ADR-CV-114](ADR-CV-114-the-board-is-served-without-a-key-to-the-vpn-only.md) | The board is served without a key, to the VPN only | Accepted |
 | [ADR-CV-115](ADR-CV-115-a-background-sessions-blocked-call-is-asked-about-through-confirm-ask.md) | A background session's blocked call is asked about through confirm_ask | Accepted |
+| [ADR-CV-116](ADR-CV-116-sessions-start-resume-and-stop-through-one-launcher.md) | Sessions start, resume and stop through one launcher | Accepted |
 
 What is deliberately left undone, and what would make each worth doing, is
 [`deferred.md`](deferred.md). A thing left undone with no trigger is a thing

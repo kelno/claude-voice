@@ -241,6 +241,7 @@ LAYERS = {
     "plugin_tools": 3,  # writes the settings file through settings_edit, for the command line
     "role_up": 3,  # brings an ended role back through role_start's checks, for the command line
     "quiet": 3,  # the silent-manager look, built on idle's episode memory
+    "background_launcher": 3,  # how sessions start, resume and stop, built on jobs and start_blocked
     "tree": 3,  # the session tree, which reads the running sessions through events
     # the project board's sync, which the command line loads when it runs
     "tracker.verdicts": 1,

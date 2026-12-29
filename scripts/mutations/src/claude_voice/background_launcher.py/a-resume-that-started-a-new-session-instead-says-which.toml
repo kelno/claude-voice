@@ -1,0 +1,5 @@
+[[rule]]
+name = "a resume that started a new session instead says which"
+file = "src/claude_voice/background_launcher.py"
+find = 'return Resumed\(said, woken_as if .* else None\)$'
+replace = 'return Resumed(said)'

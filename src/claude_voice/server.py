@@ -135,6 +135,7 @@ from . import beads as beads_store  # the module; fleet_recap's parameter is nam
 from . import board as board_page  # the module; build_server's board is the work board
 from . import compacting as compactions  # the module; the sessions waiting to be compacted are `compacting`
 from . import inbox as inboxes  # the module; build_server's parameter is named inbox
+from .background_launcher import BackgroundLauncher, Launcher, Resumed, StartWatch
 from .grants import Grants
 from .metrics import METRICS
 from .oauth import ACCESS_TTL, MIN_ACCESS_TTL, SCOPE, OAuthProvider, PublicClientMetadata
@@ -1969,9 +1970,12 @@ def build_server(
     # The helpers that run Claude Code are looked up when the bridge is built, not when this
     # module loads, so a stand-in put in their place before then is the one used.
     background_jobs = background_jobs or jobs.background_jobs
-    # Its own jobs_dir, which rename_job and start_blocked read too.
+    # Its own jobs_dir, which the launcher reads too.
     wake_background = wake_background or functools.partial(
         jobs.wake_background, jobs_dir=jobs_dir, projects_dir=projects_dir
+    )
+    launcher: Launcher = BackgroundLauncher(
+        start_background, wake_background, stop_background, background_jobs, jobs_dir
     )
     summarize = summarize or transcripts.summarize
     host: doctor.Host = doctor_host or doctor.RealHost()
@@ -2125,19 +2129,19 @@ def build_server(
 
     async def wake_them(was_live: set[str], taken: dict[str, str]) -> None:
         async def wake_noted(cwd: str, sid: str) -> str | None:
-            said = await wake_background(cwd, sid)
-            copy = jobs.woken_as(said or "")
-            if not copy or copy == sid[:8]:
+            resumed = await launcher.resume(cwd, sid)
+            copy = resumed.copy
+            if not copy:
                 taken.setdefault(sid, wake_at_start.INTERRUPTED)
-                return said
+                return resumed.said
             # Left running, the copy answers to the session's name beside an original that is down.
             try:
                 # RULE: an interrupted session's wake that started a copy has the copy stopped
-                await stop_background(copy)
+                await launcher.stop(copy)
             except Exception as exc:
                 log.warning("could not stop %s, the copy Claude Code started instead of waking %s: %s", copy, sid, exc)
                 copies[sid] = copy  # known from what Claude Code printed, so not waited for
-                return said
+                return resumed.said
             raise RuntimeError(wake_at_start.COPY_STOPPED.format(other=copy))
 
         resumed = await wake_at_start.wake(
@@ -2159,7 +2163,7 @@ def build_server(
         try:
             await wake_interrupted(
                 manager.store,
-                background_jobs,
+                launcher.list,
                 was_live,
                 wake_noted,
                 connectors_reachable,
@@ -3921,13 +3925,13 @@ def build_server(
         wanted = renames.unique(cut or f"{path.name}-{secrets.token_hex(2)}", renames.taken(live_sessions()))
         how, started_in, where_note = how_to_start(str(path), wanted, start_in, remote_control)
         named = lambda d: d.get("name") == wanted  # noqa: E731
-        before = start_blocked.needs_before(jobs_dir, str(path), named)
+        start = launcher.watch(str(path), named)
         try:
             given = {k: v for k, v in options.items() if v is not None}
-            printed = await start_background(str(path), wanted, **given, **how) or ""
+            printed = await launcher.start(str(path), wanted, **given, **how)
         except Exception as exc:
             raise ToolError(folder_access.could_not_start(exc, path)) from None
-        return await once_listed(path, named, wanted, printed, before, started_in, where_note)
+        return await once_listed(path, named, wanted, printed, start, started_in, where_note)
 
     async def wake_listed(path: Path, session_id: str) -> dict[str, Any]:
         """Continue a former background session in place and wait until it is listed. It runs with
@@ -3942,7 +3946,7 @@ def build_server(
         # prompt before it starts, however long ago it was spawned: a wake would leave one more
         # process waiting (2026-11-29; the review of 2026-12-05).
         # RULE: a wake is refused when claude code's listing failed
-        listed = await listed_or_refused(background_jobs, session_id)
+        listed = await listed_or_refused(launcher.list, session_id)
         job = next((j for j in listed if j.get("sessionId") == session_id), None)
         pid = int(job.get("pid") or 0) if job else 0
         started = float(job.get("startedAt") or 0) / 1000 if job else 0.0
@@ -3960,7 +3964,7 @@ def build_server(
             # stopped at a Claude Code prompt before it starts never comes up until the owner answers
             # it, so what its job record says it waits on is named (the review of 2026-12-05).
             # RULE: a session still starting names what its job record says it waits on
-            waits_on = start_blocked.blocked(jobs_dir, session_id[:8])
+            waits_on = launcher.waits_on(session_id)
             # One whose process has run past a start's time, unlisted and waiting on nothing, is
             # stuck: answered as starting, it would be for good (the second review of 2026-12-05).
             # A record without its start can't tell, so it stays an answer as starting.
@@ -3969,19 +3973,18 @@ def build_server(
                 raise ToolError(start_blocked.STUCK.format(sid=session_id, pid=pid))
             raise start_blocked.StillStarting(session_id, session_id, None, waits_on)
         by_id = lambda d: d.get("sessionId") == session_id  # noqa: E731
-        before = start_blocked.needs_before(jobs_dir, str(path), by_id)
+        start = launcher.watch(str(path), by_id)
         since = time.time()
         try:
-            printed = await wake_background(str(path), session_id) or ""
+            resumed = await launcher.resume(str(path), session_id)
         except Exception as exc:
             raise ToolError(folder_access.could_not_start(exc, path)) from None
-        other = jobs.woken_as(printed)
         # RULE: a resume that starts a new session instead is stopped and said
-        if other and other != session_id[:8]:
+        if stray := resumed.copy:
             # Waited for under the old id, it would be answered as starting while the stray ran (F271).
-            raise ToolError(await stray_stopped(other, session_id))
+            raise ToolError(await stray_stopped(stray, session_id))
         try:
-            return await once_listed(path, by_id, session_id, printed, before, session_id=session_id)
+            return await once_listed(path, by_id, session_id, resumed.said, start, session_id=session_id)
         except start_blocked.StillStarting as slow:
             woke_at = jobs.spawned(daemon_log).get(session_id[:8], "")
             # RULE: a wake claude code never started is not answered as starting
@@ -3998,15 +4001,14 @@ def build_server(
         match: Callable[[dict[str, Any]], bool],
         wanted: str,
         printed: str,
-        before: Mapping[str, str | None],
+        start: StartWatch,
         started_in: str = "background",
         where_note: str | None = None,
         session_id: str | None = None,
     ) -> dict[str, Any]:
         """The session just started in `path` once Claude Code lists it, recorded so the bridge may
-        stop it, with what Claude Code printed as notes. `before` is what its job records said it
-        needed before the start (start_blocked.needs_before), and `session_id` the id it runs
-        under, when the start knows it."""
+        stop it, with what Claude Code printed as notes. `start` watches for a question that holds
+        it up, and `session_id` is the id it runs under, when the start knows it."""
         notes = [line.strip() for line in printed.splitlines() if line.strip().startswith("note:")]
 
         def listed(d: dict[str, Any]) -> bool:
@@ -4028,13 +4030,13 @@ def build_server(
                     **({"claude_code_note": " ".join(notes)} if notes else {}),
                 }
             # RULE: a session waiting at a prompt before it starts is reported at once, with the prompt
-            at_prompt = start_blocked.waiting_at_start(jobs_dir, str(path), match, before)
+            at_prompt = start.stuck()
             if at_prompt:
                 record_start(str(at_prompt.get("sessionId")), str(at_prompt.get("name") or wanted), str(path))
                 raise ToolError(start_blocked.refusal(wanted, at_prompt))
             await asyncio.sleep(0.2)
         # RULE: a start still waiting on the need it had before names it
-        waiting = start_blocked.still_waiting(jobs_dir, str(path), match, before)
+        waiting = start.still_waiting()
         raise start_blocked.StillStarting(wanted, session_id, start_seconds, waiting)
 
     async def with_link(out: dict[str, Any], expected: bool) -> dict[str, Any]:
@@ -4514,7 +4516,7 @@ def build_server(
         stopped_by_owner(sid)
         try:
             if target.get("kind") == "bg":
-                await stop_background(sid)
+                await launcher.stop(sid)
             else:  # in a terminal: ending its Claude Code closes a window the bridge opened
                 stop_window(int(target.get("pid") or 0))
         except Exception as exc:
@@ -4974,7 +4976,7 @@ def build_server(
         stop_active_session does."""
         sid = str(d.get("sessionId"))
         stopped_by_owner(sid)
-        await stop_background(sid)
+        await launcher.stop(sid)
 
     def stopped_by_owner(sid: str) -> None:
         """Forget what would bring back a session the owner stops: the mark a stop of the bridge's own
@@ -5036,7 +5038,7 @@ def build_server(
         cwd: str,
         since: str,
         deadline: float,
-        wake: Callable[[str, str], Awaitable[str | None]] | None = None,
+        wake: Callable[[str, str], Awaitable[Resumed]] | None = None,
     ) -> None:
         """Wake a background session stopped at `since` (jobs.stamp) in place: once Claude Code has
         settled the stop, or at `deadline` (time.monotonic). A wake that started a new session instead
@@ -5047,17 +5049,16 @@ def build_server(
             if jobs.settled_since(sid[:8], since, daemon_log):
                 break
             await asyncio.sleep(0.2)
-        printed = await (wake or wake_background)(cwd, sid) or ""
-        other = jobs.woken_as(printed)
+        resumed = await (wake or launcher.resume)(cwd, sid)
         # RULE: a wake that starts a new session instead is stopped and said
-        if other and other != sid[:8]:
-            raise RuntimeError(await stray_stopped(other, sid))
+        if resumed.copy:
+            raise RuntimeError(await stray_stopped(resumed.copy, sid))
 
     async def stray_stopped(other: str, sid: str) -> str:
         """Stop the session, of short id `other`, that Claude Code started instead of resuming `sid`,
         and say what happened, for the error its caller raises."""
         try:
-            await stop_background(other)
+            await launcher.stop(other)
         except Exception as exc:
             # RULE: a copy the bridge couldn't stop is said with its id
             return (
@@ -5077,7 +5078,7 @@ def build_server(
         # RULE: a restart in place tells a compaction waiting on its session when it stopped it
         mark_left_stopped(sid, since)
         try:
-            await stop_background(sid)
+            await launcher.stop(sid)
             deadline = time.monotonic() + start_seconds
             while any(x.get("sessionId") == sid for x in live_sessions()):
                 if time.monotonic() > deadline:
@@ -5114,7 +5115,7 @@ def build_server(
         # Taken for one that never ran in the background, a former background session would be
         # started with flags, and Claude Code then starts a copy of it.
         # RULE: a resume is refused when claude code's listing failed
-        background = {str(j["sessionId"]) for j in await listed_or_refused(background_jobs, claude_session_id)}
+        background = {str(j["sessionId"]) for j in await listed_or_refused(launcher.list, claude_session_id)}
         was_background = claude_session_id in background
         born_in = None if was_background else history.ran_in(claude_session_id, str(path), projects_dir)
         how, target = app_sync.how_to_resume(claude_session_id, was_background, born_in, desktop_copies())
@@ -5747,7 +5748,7 @@ def build_server(
                 return
             stopped_at = jobs.stamp()
             compactions.keep(store, sid, stopped_at=stopped_at, offset=offset, stop_asked=False, left_stopped_at="")
-            await stop_background(sid)
+            await launcher.stop(sid)
             compactions.keep(store, sid, stop_asked=True)
             # RULE: a compaction waits five minutes for its session's stop
             deadline = time.monotonic() + STOP_SECONDS
@@ -5847,7 +5848,7 @@ def build_server(
 
             try:
                 if not woken:
-                    await wake(functools.partial(wake_background, prompt=jobs.compact_prompt(instructions)))
+                    await wake(functools.partial(launcher.resume, prompt=jobs.compact_prompt(instructions)))
                 await compactions.summary_made(transcript, offset, at_work)
             except Exception as exc:
                 log.info("compact_after_turn %s (%s): compaction failed: %s", name, sid, exc)
@@ -5883,7 +5884,7 @@ def build_server(
         async def wake_plainly() -> None:
             """Wake the session on no prompt. When that fails too it is down, so the owner is told."""
             try:
-                await wake(wake_background)
+                await wake(launcher.resume)
             except Exception as exc:
                 # RULE: a session its compaction couldn't wake is recorded for the owner
                 watcher.record(
@@ -5893,7 +5894,7 @@ def build_server(
                 )
                 raise
 
-        async def wake(how: Callable[[str, str], Awaitable[str | None]]) -> None:
+        async def wake(how: Callable[[str, str], Awaitable[Resumed]]) -> None:
             """Wake the stopped session, WAKE_TRIES times at most; raises why the last one failed."""
             failed: Exception = RuntimeError("no wake was tried")
             # RULE: a failed wake of a session stopped to be compacted is tried again
@@ -6344,7 +6345,7 @@ def build_server(
                 " rename replaces it."
             )
         try:
-            jobs.rename_job(sid, new, jobs_dir)
+            launcher.rename(sid, new)
         except OSError as exc:
             return "bridge_only", (
                 f"The new name is the bridge's only, because Claude Code's job record for it couldn't be written"
