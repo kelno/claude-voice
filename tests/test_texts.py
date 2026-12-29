@@ -10,9 +10,10 @@ from fakes import FakeClaude
 from mcp.client import Client
 
 from claude_voice import cli, config, relay_notes, texts
-from claude_voice.server import GUIDE_NOTE, RELAYED_MESSAGE_NOTE, build_server, session_note, unplaced_note
+from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
+from claude_voice.tool_texts import GUIDE_NOTE, RELAYED_MESSAGE_NOTE, session_note, unplaced_note
 
 
 @pytest.fixture

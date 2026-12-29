@@ -219,6 +219,7 @@ LAYERS = {
             "call_times",
             "jobs",
             "handles",
+            "tool_texts",
             "install",
             "setup",
             "shipped",

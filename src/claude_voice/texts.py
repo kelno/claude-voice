@@ -17,15 +17,10 @@ from pathlib import Path
 from typing import Any
 
 from . import config, relay_notes, roles
-from .server import (
-    GUIDE_NOTE,
-    RELAYED_MESSAGE_NOTE,
-    build_server,
-    session_note,
-    unplaced_note,
-)
+from .server import build_server
 from .sessions import SessionManager
 from .store import Store
+from .tool_texts import GUIDE_NOTE, RELAYED_MESSAGE_NOTE, session_note, unplaced_note
 
 SENDER = "<sender>"
 NAME = "<session name>"

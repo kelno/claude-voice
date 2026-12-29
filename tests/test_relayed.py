@@ -10,8 +10,8 @@ from mcp.client import Client
 from test_ask import Target, bridge, call
 from test_news import world  # noqa: F401  # the fixture the harness below needs
 
-from claude_voice.server import RELAYED_MESSAGE_NOTE, unplaced_note
 from claude_voice.store import Store
+from claude_voice.tool_texts import RELAYED_MESSAGE_NOTE, unplaced_note
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def test_the_note_says_who_sees_what_and_where_to_answer():
 
 
 def test_both_notes_are_one_text_but_for_the_sender_and_the_answer():
-    from claude_voice.server import relayed_note
+    from claude_voice.tool_texts import relayed_note
 
     by_session = relayed_note("planner, a Claude Code session", "Answer by SendMessage.")
     shared = RELAYED_MESSAGE_NOTE.split("passes on. ", 1)[0].split(" working", 1)[1]
@@ -120,7 +120,7 @@ async def test_a_sender_renamed_on_the_bridge_alone_is_answered_at_claude_code_s
 def test_a_sender_being_renamed_is_named_both_ways():
     """Renamed in the middle of its turn, a background session has its new name in Claude Code once that
     turn ends, which is most often before the answer comes."""
-    from claude_voice.server import session_note
+    from claude_voice.tool_texts import session_note
 
     note = session_note("planner", False, "Chief of plans")
     assert 'SendMessage to "planner" (or "Chief of plans", its new name, if that isn\'t found), self-contained' in note

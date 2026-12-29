@@ -13,7 +13,7 @@ from mcp.client import Client
 from test_ask import Target, bridge, call
 from test_live import msg
 
-from claude_voice.server import FINAL_CHARS
+from claude_voice.tool_texts import FINAL_CHARS
 
 REPORT = "Report. " + "word " * 1200  # about 6,000 characters
 
