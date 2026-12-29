@@ -1,7 +1,7 @@
 """A session the bridge has stopped to compact, until it runs again (fork feature, compact_after_turn).
 
 Claude Code runs /compact in a background session only when it starts on it, so the bridge stops the
-session and wakes it on /compact (jobs.wake_to_compact). From the stop until the summary is made, the
+session and wakes it on /compact (jobs.compact_prompt). From the stop until the summary is made, the
 session isn't listed, or is listed at work on nothing the owner or the relay gave it (ledger F340).
 
 So the bridge keeps the sessions it stopped to compact, from the stop until their compaction is over

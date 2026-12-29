@@ -42,8 +42,8 @@ def test_a_session_compacts_itself_as_it_is_woken(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "_printed", printed)
     monkeypatch.setattr(jobs, "wake_background", the_real_wake)
     places = {"jobs_dir": tmp_path / "jobs", "projects_dir": tmp_path / "projects"}
-    asyncio.run(jobs.wake_to_compact(str(tmp_path), "sid-1", "Keep the open questions.", **places))
-    asyncio.run(jobs.wake_to_compact(str(tmp_path), "sid-1", **places))
+    for keep in ("Keep the open questions.", None):
+        asyncio.run(jobs.wake_background(str(tmp_path), "sid-1", prompt=jobs.compact_prompt(keep), **places))
     assert given == [
         ["--resume", "sid-1", "--bg", "/compact Keep the open questions."],
         ["--resume", "sid-1", "--bg", "/compact"],
@@ -211,7 +211,9 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
     def listed_woken():
         (live / "7.json").write_text(json.dumps(woken), encoding="utf-8", newline="")
 
-    async def wake(cwd, session_id):
+    async def wake(cwd, session_id, prompt=None):
+        if prompt:
+            return await compact(cwd, session_id, prompt.removeprefix("/compact").strip() or None)
         await waking.wait()
         if wake_fails:
             how = wake_fails.pop(0)
@@ -278,7 +280,6 @@ def compact_bridge(tmp_path, monkeypatch, settle_after=0.0, copy=None, stop_afte
 
     options.setdefault("connectors_reachable", claude_ai_answers)
     options.setdefault("take_up_compactions", True)  # as the served bridge does, which watches its sessions
-    options.setdefault("wake_to_compact", compact)  # None for the bridge's own
     options.setdefault("wake_background", wake)  # None for the bridge's own, Claude Code's wake
 
     def build():
@@ -1857,7 +1858,7 @@ async def test_a_session_woken_from_its_compaction_keeps_the_model_it_last_ran_o
     wakes = [sys.executable, "-c", f"open({str(ran_wake)!r}, 'w').close()"]
     monkeypatch.setattr(jobs, "wake_command", lambda cli, session_id, prompt=None: wakes)
     jobs_dir = tmp_path / "jobs"
-    bridge = compact_bridge(tmp_path, monkeypatch, wake_background=None, wake_to_compact=None, jobs_dir=jobs_dir)
+    bridge = compact_bridge(tmp_path, monkeypatch, wake_background=None, jobs_dir=jobs_dir)
     record = jobs_dir / "sid-7" / "state.json"
     record.parent.mkdir(parents=True)
     started_on = ["--name", "desk", "--effort", "high", "--model", "opus"]

@@ -402,14 +402,18 @@ async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_star
     # and wakes the session itself: a wake at start beside it would be a second (ledger F343).
     # Seen running at the last look, it is one the old bridge had woken before a shutdown, which
     # the wake of interrupted sessions would wake a second time.
-    starter = Starter(tmp_path / "live", register=True)
-    (tmp_path / "live").mkdir()
-    daemon_log = tmp_path / "daemon.log"
     compacted, told = [], []
 
-    async def compact(cwd, sid, instructions=None):
-        await asyncio.sleep(0.3)  # it takes a while, during which the wake at start looks
-        compacted.append(sid)
+    class Compacting(Starter):
+        async def wake(self, cwd, session_id, prompt=None):
+            if prompt is None:
+                return await super().wake(cwd, session_id)
+            await asyncio.sleep(0.3)  # it takes a while, during which the wake at start looks
+            compacted.append(session_id)
+
+    starter = Compacting(tmp_path / "live", register=True)
+    (tmp_path / "live").mkdir()
+    daemon_log = tmp_path / "daemon.log"
 
     async def deliver(name, text):
         told.append(name)
@@ -422,7 +426,6 @@ async def test_a_session_whose_compaction_is_taken_up_again_is_not_woken_at_star
         starter,
         was_live=was_live,
         daemon_log=daemon_log,
-        wake_to_compact=compact,
         deliver=deliver,
         projects_dir=tmp_path / "projects",
     )

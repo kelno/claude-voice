@@ -623,16 +623,10 @@ async def wake_background(
     return await _printed("claude --resume --bg", args, WAKE_SECONDS, cwd=cwd, env=clean_env(os.environ))
 
 
-async def wake_to_compact(
-    cwd: str,
-    session_id: str,
-    instructions: str | None = None,
-    jobs_dir: Path = JOBS_DIR,
-    projects_dir: Path = transcripts.PROJECTS_DIR,
-) -> str:
-    """Wake a stopped session on /compact, as typed in it, with what its summary must keep. The session
-    itself compacts, so a message that reaches it meanwhile waits in it and is answered with its own
-    permissions and tools; a compaction in a `claude -p` run answered it with neither (ledger F607)."""
+def compact_prompt(instructions: str | None = None) -> str:
+    """What a stopped session is woken on to compact it: /compact, as typed in it, with what its
+    summary must keep. The session itself compacts, so a message that reaches it meanwhile waits in it
+    and is answered with its own permissions and tools; a compaction in a `claude -p` run answered it
+    with neither (ledger F607)."""
     # RULE: a session compacts itself as it is woken
-    prompt = f"/compact {instructions or ''}".strip()
-    return await wake_background(cwd, session_id, jobs_dir, projects_dir, prompt)
+    return f"/compact {instructions or ''}".strip()

@@ -1821,11 +1821,10 @@ def build_server(
     take_up_compactions: bool | None = None,
     restart: dict[str, Any] | None = None,
     start_background: Callable[..., Awaitable[str | None]] = transcripts.start_background,
-    wake_background: Callable[[str, str], Awaitable[str | None]] | None = None,
+    wake_background: Callable[..., Awaitable[str | None]] | None = None,
     background_jobs: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None,
     claude_config: Path | None = None,  # Claude Code's config file; None looks it up when written
     stop_background: Callable[[str], Awaitable[None]] = transcripts.stop_background,
-    wake_to_compact: Callable[..., Awaitable[str | None]] | None = None,
     stop_window: Callable[[int], None] = transcripts.stop_window,
     trust_folder: Callable[[Path], Any] | None = None,
     plugin_approvals: Path | None = None,
@@ -1971,9 +1970,6 @@ def build_server(
     # module loads, so a stand-in put in their place before then is the one used.
     background_jobs = background_jobs or jobs.background_jobs
     # Its own jobs_dir, which rename_job and start_blocked read too.
-    wake_to_compact = wake_to_compact or functools.partial(
-        jobs.wake_to_compact, jobs_dir=jobs_dir, projects_dir=projects_dir
-    )
     wake_background = wake_background or functools.partial(
         jobs.wake_background, jobs_dir=jobs_dir, projects_dir=projects_dir
     )
@@ -5851,7 +5847,7 @@ def build_server(
 
             try:
                 if not woken:
-                    await wake(functools.partial(wake_to_compact, instructions=instructions))
+                    await wake(functools.partial(wake_background, prompt=jobs.compact_prompt(instructions)))
                 await compactions.summary_made(transcript, offset, at_work)
             except Exception as exc:
                 log.info("compact_after_turn %s (%s): compaction failed: %s", name, sid, exc)

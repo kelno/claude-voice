@@ -300,7 +300,7 @@ def no_real_claude_code(monkeypatch):
     async def a_fixed_digest(text, question, language=None):
         return "The suite's own digest."
 
-    async def no_real_wake(cwd, session_id, jobs_dir=None, projects_dir=None):
+    async def no_real_wake(cwd, session_id, jobs_dir=None, projects_dir=None, prompt=None):
         raise AssertionError(f"the suite woke a real Claude Code session ({session_id}); pass wake_background")
 
     monkeypatch.setattr(jobs, "background_jobs", no_background_jobs)
