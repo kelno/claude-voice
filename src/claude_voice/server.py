@@ -68,7 +68,6 @@ from . import (
     fleet,
     folder_access,
     following,
-    fork,
     gitstatus,
     given_up_names,
     handles,
@@ -143,6 +142,7 @@ from .oauth import ACCESS_TTL, MIN_ACCESS_TTL, SCOPE, OAuthProvider, PublicClien
 from .presence import Presence
 from .serve import idle_watch as idle_watch_step  # `idle_watch` names a build_server argument
 from .serve import news_watch, refusal_watch
+from .serve import side_sessions as side_session_tools
 from .serve import stalled_watch as stalled_watch_step  # `stalled_watch` names a build_server argument
 from .serve import stuck_watch as stuck_watch_step  # `stuck_watch` names a build_server argument
 from .sessions import SessionManager
@@ -330,9 +330,6 @@ def call_handle() -> str | None:
 RELAY_WRAPPER = re.compile(
     r"^\s*(?:Another Claude session sent a message:\s*(?:<cross-session-message\b[^>]*>)?|<channel\b[^>]*>)"
 )
-# How long a side session may work in the background, and how long its answer is kept.
-FORK_LIFETIME_SECONDS = 300.0
-FORK_KEPT_SECONDS = 3600.0
 # Points to the same step as the result's next_step: upstream's "read_session_output in a
 # moment" left a cold reader torn between the two (2026-11-13).
 SENDING_SAY = (
@@ -6861,84 +6858,9 @@ def build_server(
         answer = await side_answer("\n".join(kept), question, language)
         return {"answer": transcripts.whole_sentences(answer, 300), "considered_turns": len(kept), "cut": bool(skipped)}
 
-    # Side sessions at work or done, by fork id; kept in memory only, so a restart forgets them.
-    forks: dict[str, dict[str, Any]] = {}
-
-    def start_fork(session: str, question: str) -> str:
-        target = find_live(session)
-        now = time.monotonic()
-        for old in [k for k, f in forks.items() if f["task"].done() and now - f["started"] > FORK_KEPT_SECONDS]:
-            del forks[old]
-
-        async def run() -> dict[str, Any]:
-            try:
-                return await fork.ask(
-                    manager.client_factory,
-                    str(target["sessionId"]),
-                    str(target["cwd"]),
-                    question,
-                    FORK_LIFETIME_SECONDS,
-                )
-            except Exception as exc:
-                return {"status": "error", "answer": "", "tools_used": {}, "detail": f"{type(exc).__name__}: {exc}"}
-
-        fork_id = secrets.token_hex(4)
-        forks[fork_id] = {"task": asyncio.create_task(run()), "session": target.get("name"), "started": now}
-        return fork_id
-
-    async def collect_fork(fork_id: str, wait_seconds: float | None) -> dict[str, Any]:
-        entry = forks.get(fork_id)
-        if entry is None:
-            raise ToolError(
-                f"There is no side session {fork_id!r}, since answers are kept for an hour, and forgotten when the"
-                " bridge restarts"
-            )
-        task = entry["task"]
-        await asyncio.wait({task}, timeout=within_budget(wait_seconds))
-        head = {"fork_id": fork_id, "session": entry["session"]}
-        if not task.done():
-            return {**head, "status": "still_working", "answer": ""}
-        return {**head, **task.result()}
-
-    @tool(annotations=READ_ONLY)
-    async def ask_forked_session(
-        session: Annotated[str, Field(description=SESSION_PARAM)],
-        question: Annotated[
-            str, Field(description="What to ask, and each question forks the session anew, from its latest state.")
-        ],
-        wait_seconds: OptionalWait = None,
-    ) -> dict[str, Any]:
-        """Ask the side session, a read-only fork that reads code, and wait for it.
-        The fork can read any file on the PC but those that hold secrets, while the session works on, untouched.
-        status is "answered", "still_working" (wait on with read_forked_session(fork_id)), "timed_out", or
-        "error" with `detail`."""
-        return await collect_fork(start_fork(session, question), wait_seconds)
-
-    @tool(annotations=READ_ONLY)
-    async def message_forked_session(
-        session: Annotated[str, Field(description=SESSION_PARAM)],
-        question: Annotated[
-            str, Field(description="What to ask, and each question forks the session anew, from its latest state.")
-        ],
-    ) -> dict[str, Any]:
-        """Send the side session a question and return, to read with read_forked_session.
-        Like ask_forked_session, but returns at once, and read_forked_session(fork_id) gets the
-        answer."""
-        fork_id = start_fork(session, question)
-        return {"fork_id": fork_id, "session": forks[fork_id]["session"], "status": "started"}
-
-    @tool(annotations=READ_ONLY)
-    async def read_forked_session(
-        fork_id: Annotated[
-            str, Field(description="The fork_id ask_forked_session or message_forked_session returned.")
-        ],
-        wait_seconds: OptionalWait = None,
-    ) -> dict[str, Any]:
-        """Wait for the side session's answer, calling again on still_working.
-        status is "answered", "still_working" (call again), "timed_out" (it worked five minutes and was stopped)
-        or "error" with `detail`.
-        Answers are kept for an hour, and forgotten when the bridge restarts."""
-        return await collect_fork(fork_id, wait_seconds)
+    side_session_tools.register(
+        tool=tool, manager=manager, find_live=find_live, within_budget=within_budget, optional_wait=OptionalWait
+    )
 
     @tool(annotations=READ_ONLY)
     async def digest_session(
