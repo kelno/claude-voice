@@ -13,7 +13,7 @@ from claude_agent_sdk import project_key_for_directory
 from test_news import Desk, bridge, call, conversation, world  # noqa: F401
 from test_relayed import from_a_claude_code_session
 
-from claude_voice import read_ahead, transcripts
+from claude_voice import read_ahead, tool_calls, transcripts
 from claude_voice import server as server_module
 from claude_voice.store import Store
 
@@ -142,8 +142,8 @@ async def test_a_caller_is_looked_for_once_and_its_call_is_not_held_up_for_it(tm
     """Claude Code writes most calls into its transcript only with their result, so the second spent
     looking again, in every tool, found next to nothing."""
     looks, posted = [], []
-    find, note_for = transcripts.session_of_tool_use, server_module.unplaced_note
-    monkeypatch.setattr(server_module.transcripts, "session_of_tool_use", lambda *a: (looks.append(a[0]), find(*a))[1])
+    find, note_for = tool_calls.session_of_tool_use, server_module.unplaced_note
+    monkeypatch.setattr(server_module.tool_calls, "session_of_tool_use", lambda *a: (looks.append(a[0]), find(*a))[1])
     # The note is written just before the message is posted.
     monkeypatch.setattr(server_module, "unplaced_note", lambda *a: (posted.append(len(looks)), note_for(*a))[1])
     unplaced = {"claudecode/toolUseId": "toolu_in_no_transcript_yet"}

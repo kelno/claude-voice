@@ -121,6 +121,7 @@ from . import (
     tailnet,
     temp_disk,
     titles,
+    tool_calls,
     transcripts,
     updater,
     usage,
@@ -1018,7 +1019,7 @@ def result_notes(
         if path is None:
             return None
         key = f"transcript:{path}"
-        size, compacted = transcripts.compacted_since(path, guided.get(key))
+        size, compacted = tool_calls.compacted_since(path, guided.get(key))
         # RULE: a Claude Code session gets the guide on its first call, and again after a compaction
         fresh = key not in guided or compacted
         guided[key] = size
@@ -2337,7 +2338,7 @@ def build_server(
             sid = None
             for _ in range(PLACE_TRIES):
                 await asyncio.sleep(PLACE_EVERY)
-                sid = transcripts.session_of_tool_use(tool_use, live_sessions(), projects_dir)
+                sid = tool_calls.session_of_tool_use(tool_use, live_sessions(), projects_dir)
                 if sid:
                     break
             if not sid:
@@ -2397,7 +2398,7 @@ def build_server(
             return None
         running_now = live_sessions()
         # RULE: a caller is looked for once and its call is not held up for it
-        sid = transcripts.session_of_tool_use(tool_use, running_now, projects_dir)
+        sid = tool_calls.session_of_tool_use(tool_use, running_now, projects_dir)
         return next((d for d in running_now if str(d.get("sessionId")) == sid), None) if sid else None
 
     def calling_session_name() -> tuple[str, str | None] | None:
@@ -4973,7 +4974,7 @@ def build_server(
     def calling_transcript() -> Path | None:
         """The transcript of the Claude Code session on this PC that made this call, if one did."""
         tool_use = confirm.current_caller.get().tool_use_id
-        found = tool_use and transcripts.transcript_of_tool_use(tool_use, live_sessions(), projects_dir)
+        found = tool_use and tool_calls.transcript_of_tool_use(tool_use, live_sessions(), projects_dir)
         return found[1] if found else None
 
     async def asking_session(tool: str, arguments: str, receipt: str | None = None) -> dict[str, Any]:
@@ -5017,10 +5018,10 @@ def build_server(
         began = confirm.FIND_CLOCK()
         while True:  # a retry's session may still be writing it
             running_now = live_sessions()
-            sid = transcripts.session_of_tool_use(look_for, running_now, projects_dir)
+            sid = tool_calls.session_of_tool_use(look_for, running_now, projects_dir)
             # A retry's own call, where it is on disk, must be in the receipt's call's transcript alone:
             # every transcript recording it, so one in two can't pass as in none.
-            recording = transcripts.transcripts_recording(tool_use, running_now, projects_dir) if held else []
+            recording = tool_calls.transcripts_recording(tool_use, running_now, projects_dir) if held else []
             own = sorted({s for s, _ in recording})
             took = confirm.FIND_CLOCK() - began
             # RULE: a retry seen in another session's transcript than its receipt's call is refused
@@ -5368,7 +5369,7 @@ def build_server(
             nonlocal stopped_at, offset
             # Marked before anything awaits, so a message sent from here on is refused, not caught by the stop.
             under_way.stopping(sid, name, cwd)
-            offset, _ = transcripts.compacted_since(transcript, None)
+            offset, _ = tool_calls.compacted_since(transcript, None)
             # RULE: a session the bridge left stopped is compacted and woken from that stop
             since = left_stopped()
             if since and listed() is None and jobs.settled_since(sid[:8], since, daemon_log):
@@ -5610,7 +5611,7 @@ def build_server(
             if now is None and archived_meanwhile():
                 return "ended"
             # RULE: a compaction taken up after a restart compacts only a conversation not compacted yet
-            if transcripts.compacted_since(transcript, offset)[1]:
+            if tool_calls.compacted_since(transcript, offset)[1]:
                 if now is None:
                     await wake_plainly()
                 return "compacted"

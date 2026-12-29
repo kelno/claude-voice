@@ -139,6 +139,7 @@ LAYERS = {
     **dict.fromkeys(
         (
             "transcripts",
+            "tool_calls",
             "sessions",
             "gitstatus",
             "doctor",

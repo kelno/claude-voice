@@ -1,5 +1,5 @@
 [[rule]]
 name = "a request belongs to the session whose transcript holds the call"
-file = "src/claude_voice/transcripts.py"
+file = "src/claude_voice/tool_calls.py"
 find = 'if recorded:'
 replace = 'if True:'

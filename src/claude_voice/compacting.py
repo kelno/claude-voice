@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .transcripts import added_since
+from .tool_calls import added_since
 
 if TYPE_CHECKING:
     from .store import Store

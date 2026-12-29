@@ -1,5 +1,5 @@
 [[rule]]
 name = "a call two running transcripts record belongs to neither"
-file = "src/claude_voice/transcripts.py"
+file = "src/claude_voice/tool_calls.py"
 find = 'if len\(found\) > 1:'
 replace = 'if False:'

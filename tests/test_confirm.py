@@ -15,7 +15,7 @@ from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
 from softkey import SoftKey
 
-from claude_voice import api, confirm, jobs, passkeys, procs, transcripts
+from claude_voice import api, confirm, jobs, passkeys, procs, tool_calls
 from claude_voice import server as server_module
 from claude_voice.oauth import OAuthProvider
 from claude_voice.server import build_app, build_server
@@ -142,8 +142,8 @@ def test_a_request_belongs_to_the_session_whose_transcript_holds_the_call(tmp_pa
     transcript(projects, tmp_path / "a", "sid-a", "toolu_A")
     transcript(projects, tmp_path / "b", "sid-b", "toolu_B")
     sessions = [{"sessionId": "sid-a", "cwd": str(tmp_path / "a")}, {"sessionId": "sid-b", "cwd": str(tmp_path / "b")}]
-    assert transcripts.session_of_tool_use("toolu_B", sessions, projects) == "sid-b"
-    assert transcripts.session_of_tool_use("toolu_C", sessions, projects) is None
+    assert tool_calls.session_of_tool_use("toolu_B", sessions, projects) == "sid-b"
+    assert tool_calls.session_of_tool_use("toolu_C", sessions, projects) is None
 
 
 def test_only_claude_code_s_own_record_of_a_call_counts_not_a_quote_of_its_id(tmp_path):
@@ -162,12 +162,12 @@ def test_only_claude_code_s_own_record_of_a_call_counts_not_a_quote_of_its_id(tm
     ]
     (folder / "sid-b.jsonl").write_text("".join(json.dumps(x) + "\n" for x in quoting), encoding="utf-8", newline="")
     sessions = [{"sessionId": "sid-b", "cwd": str(tmp_path / "b")}]
-    assert transcripts.session_of_tool_use("toolu_A", sessions, projects) is None
-    assert transcripts.session_of_tool_use("toolu_B", sessions, projects) == "sid-b"
+    assert tool_calls.session_of_tool_use("toolu_A", sessions, projects) is None
+    assert tool_calls.session_of_tool_use("toolu_B", sessions, projects) == "sid-b"
     flow = {"type": "data-flow-records", "records": [{"tool_name": "x", "tool_use_id": "toolu_F"}]}
     with (folder / "sid-b.jsonl").open("a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(flow) + "\n")
-    assert transcripts.session_of_tool_use("toolu_F", sessions, projects) == "sid-b"
+    assert tool_calls.session_of_tool_use("toolu_F", sessions, projects) == "sid-b"
 
 
 def test_a_call_two_running_transcripts_record_belongs_to_neither(tmp_path):
@@ -176,7 +176,7 @@ def test_a_call_two_running_transcripts_record_belongs_to_neither(tmp_path):
     transcript(projects, tmp_path / "a", "sid-a", "toolu_A")
     transcript(projects, tmp_path / "b", "sid-b", "toolu_A")
     sessions = [{"sessionId": "sid-a", "cwd": str(tmp_path / "a")}, {"sessionId": "sid-b", "cwd": str(tmp_path / "b")}]
-    assert transcripts.session_of_tool_use("toolu_A", sessions, projects) is None
+    assert tool_calls.session_of_tool_use("toolu_A", sessions, projects) is None
 
 
 def test_a_session_listed_twice_in_the_registry_is_still_found(tmp_path):
@@ -184,7 +184,7 @@ def test_a_session_listed_twice_in_the_registry_is_still_found(tmp_path):
     projects = tmp_path / "projects"
     transcript(projects, tmp_path / "a", "sid-a", "toolu_A")
     listed = {"sessionId": "sid-a", "cwd": str(tmp_path / "a")}
-    assert transcripts.session_of_tool_use("toolu_A", [listed, dict(listed, kind="desktop")], projects) == "sid-a"
+    assert tool_calls.session_of_tool_use("toolu_A", [listed, dict(listed, kind="desktop")], projects) == "sid-a"
 
 
 # -- through the bridge, as the callers reach it -----------------------------------------
@@ -576,7 +576,7 @@ def never_written(bridge, monkeypatch, round_takes: float) -> list[float]:
         searching[0] = True
         return clock[0]
 
-    monkeypatch.setattr(transcripts, "session_of_tool_use", look)
+    monkeypatch.setattr(tool_calls, "session_of_tool_use", look)
     monkeypatch.setattr(confirm, "FIND_CLOCK", now)
     monkeypatch.setattr(confirm, "FIND_PAUSE", 0.001)
     return rounds
@@ -663,7 +663,7 @@ async def test_two_retries_at_once_with_one_receipt_act_once(bridge, monkeypatch
         first = outcome(await call(app, "confirm_ask", {"summary": "Allow it"}, tool_use_id="toolu_held"))
         retried = {"summary": "Allow it", "receipt": first["receipt"]}
         # The first call lands once both retries look for it, or half a second after the first one does.
-        find, asking, began = transcripts.session_of_tool_use, set(), []
+        find, asking, began = tool_calls.session_of_tool_use, set(), []
 
         def look(tool_use_id, sessions, projects_dir):
             if tool_use_id == "toolu_held":
@@ -673,7 +673,7 @@ async def test_two_retries_at_once_with_one_receipt_act_once(bridge, monkeypatch
                     lands_with_its_answer(bridge, "toolu_held")
             return find(tool_use_id, sessions, projects_dir)
 
-        monkeypatch.setattr(transcripts, "session_of_tool_use", look)
+        monkeypatch.setattr(tool_calls, "session_of_tool_use", look)
         one, other = await asyncio.gather(
             call(app, "confirm_ask", retried, tool_use_id="toolu_r1"),
             call(app, "confirm_ask", retried, tool_use_id="toolu_r2"),
