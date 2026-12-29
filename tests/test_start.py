@@ -126,11 +126,11 @@ async def test_a_chosen_model_comes_with_a_note_that_it_is_only_checked_at_the_f
 OLD = "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
 
 
-async def no_background_sessions():
-    return set()
+async def no_background_jobs():
+    return []
 
 
-def resuming(tmp_path, world, starter, grant=None, background_sessions=no_background_sessions, **options):
+def resuming(tmp_path, world, starter, grant=None, background_jobs=no_background_jobs, **options):
     from test_server import FakeConversations, conversation
 
     from claude_voice.session_modes import Grant
@@ -150,7 +150,7 @@ def resuming(tmp_path, world, starter, grant=None, background_sessions=no_backgr
         start_background=starter,
         wake_background=starter.wake,
         start_seconds=1.0,
-        background_sessions=background_sessions,
+        background_jobs=background_jobs,
         **options,
     )
 
@@ -158,10 +158,10 @@ def resuming(tmp_path, world, starter, grant=None, background_sessions=no_backgr
 async def test_a_former_background_session_is_woken_in_place_with_its_saved_options(tmp_path, world):
     # Given any other flag, Claude Code would start a copy of it rather than continue it.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     starter = Starter(world[1], note="note: woke session 0f1e2d3c with its saved options (--name).")
-    async with Client(resuming(tmp_path, world, starter, background_sessions=known)) as c:
+    async with Client(resuming(tmp_path, world, starter, background_jobs=known)) as c:
         out = (await c.call_tool("attach_conversation", {"claude_session_id": OLD})).structured_content
     assert starter.woken == [(str(world[0] / "billing"), OLD)] and starter.options == []
     assert out["name"] == "Prompt test" and out["claude_session_id"] == OLD and "copied_from" not in out
@@ -250,7 +250,7 @@ async def test_a_resume_is_refused_when_claude_code_s_listing_failed(tmp_path, w
         raise RuntimeError("claude agents --json --all exited 1: daemon unavailable")
 
     starter = Starter(world[1])
-    async with Client(resuming(tmp_path, world, starter, background_sessions=broken)) as c:
+    async with Client(resuming(tmp_path, world, starter, background_jobs=broken)) as c:
         out = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert out.is_error and starter.calls == [] and starter.woken == []
     assert "exited 1: daemon unavailable" in out.content[0].text and "wasn't resumed" in out.content[0].text
@@ -259,14 +259,16 @@ async def test_a_resume_is_refused_when_claude_code_s_listing_failed(tmp_path, w
 async def test_a_wake_is_refused_when_claude_code_s_listing_failed(tmp_path, world):
     # The wake lists the background sessions itself, to see whether one still runs unlisted. That
     # listing failing after the resume's own had worked, the answer gave no reason at all.
-    async def known():
-        return {OLD}
+    asked = []
 
-    async def broken():
-        raise RuntimeError("claude agents --json --all exited 1: daemon unavailable")
+    async def broken_the_second_time():
+        asked.append(1)
+        if len(asked) > 1:
+            raise RuntimeError("claude agents --json --all exited 1: daemon unavailable")
+        return [{"sessionId": OLD}]
 
     starter = Starter(world[1])
-    srv = resuming(tmp_path, world, starter, background_sessions=known, background_jobs=broken)
+    srv = resuming(tmp_path, world, starter, background_jobs=broken_the_second_time)
     async with Client(srv) as c:
         out = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert out.is_error and starter.calls == [] and starter.woken == []
@@ -284,7 +286,7 @@ async def test_a_conversation_is_resumed_however_many_are_newer(tmp_path, world)
     starter = Starter(world[1])
 
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     server = build_server(
         m,
@@ -293,7 +295,7 @@ async def test_a_conversation_is_resumed_however_many_are_newer(tmp_path, world)
         start_background=starter,
         wake_background=starter.wake,
         start_seconds=1.0,
-        background_sessions=known,
+        background_jobs=known,
     )
     async with Client(server) as c:
         out = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
@@ -305,7 +307,7 @@ async def test_a_conversation_still_running_is_not_started_again(tmp_path, world
     # Seen 2026-11-13: an archived session still ran in the background; waking it made Claude Code
     # start a copy under the same name, and messages to that name then reached neither.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     root, live = world
     live_session(
@@ -320,7 +322,7 @@ async def test_a_conversation_still_running_is_not_started_again(tmp_path, world
         },
     )
     starter = Starter(live)
-    async with Client(resuming(tmp_path, world, starter, background_sessions=known)) as c:
+    async with Client(resuming(tmp_path, world, starter, background_jobs=known)) as c:
         out = (await c.call_tool("attach_conversation", {"claude_session_id": OLD})).structured_content
     assert starter.calls == []
     assert out["already_running"] is True and out["name"] == "Old one" and out["claude_session_id"] == OLD
@@ -330,7 +332,7 @@ async def test_a_conversation_still_running_is_not_started_again(tmp_path, world
 async def test_a_message_to_a_session_claude_code_closed_for_low_memory_resumes_it_first(tmp_path, world):
     # Seen 2026-11-13: Claude Code closed eight idle sessions to free memory; their conversations stay.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     delivered = []
 
@@ -346,7 +348,7 @@ async def test_a_message_to_a_session_claude_code_closed_for_low_memory_resumes_
         newline="",
     )
     starter = Starter(live)
-    server = resuming(tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log)
+    server = resuming(tmp_path, world, starter, background_jobs=known, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
     async with Client(server) as c:
         out = (
@@ -362,7 +364,7 @@ async def test_a_session_not_running_is_found_by_its_name_the_way_a_running_one_
     # memory, messaged by its name, got "No running
     # session"; its id resumed it. Said aloud, the capitals may differ too.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     delivered = []
 
@@ -380,9 +382,7 @@ async def test_a_session_not_running_is_found_by_its_name_the_way_a_running_one_
     starter = Starter(live)
     jobs = tmp_path / "jobs"  # not this PC's own
     jobs.mkdir()
-    server = resuming(
-        tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log, jobs_dir=jobs
-    )
+    server = resuming(tmp_path, world, starter, background_jobs=known, deliver=deliver, daemon_log=log, jobs_dir=jobs)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
     async with Client(server) as c:
         out = (
@@ -396,7 +396,7 @@ async def test_a_message_to_a_session_claude_code_closed_while_idle_resumes_it_t
     # Seen 2026-11-14: Claude Code closes a Remote Control session 8 hours after it last worked,
     # memory or not, and the log line then has no "[low memory]".
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     async def deliver(name, text):
         return {"delivered": True, "detail": ""}
@@ -407,7 +407,7 @@ async def test_a_message_to_a_session_claude_code_closed_while_idle_resumes_it_t
         f"[2026-11-15T10:54:58.513Z] [bg] bg retire {OLD[:8]}: settled, idle 10h\n", encoding="utf-8", newline=""
     )
     starter = Starter(live)
-    server = resuming(tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log)
+    server = resuming(tmp_path, world, starter, background_jobs=known, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
     async with Client(server) as c:
         out = (
@@ -422,7 +422,7 @@ async def test_a_message_to_a_stopped_session_resumes_it_first(tmp_path, world):
     # bridge got "not running", and only attach_conversation brought it back. A stop loses nothing
     # now that the bridge no longer parks (owner, 2026-12-15).
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     delivered = []
 
@@ -434,7 +434,7 @@ async def test_a_message_to_a_stopped_session_resumes_it_first(tmp_path, world):
     log = tmp_path / "daemon.log"
     log.write_text(f"[2026-12-15T10:11:04.398Z] [bg] bg settled {OLD[:8]} (killed)\n", encoding="utf-8", newline="")
     starter = Starter(live)
-    server = resuming(tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log)
+    server = resuming(tmp_path, world, starter, background_jobs=known, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
     async with Client(server) as c:
         out = (
@@ -448,7 +448,7 @@ async def test_a_message_to_a_stopped_session_resumes_it_first(tmp_path, world):
 async def test_a_background_session_the_owner_started_is_known_from_its_job_record_too(tmp_path, world):
     # The owner started it, so the bridge has no record of it: Claude Code's job record names it.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     async def deliver(name, text):
         return {"delivered": True, "detail": ""}
@@ -468,9 +468,7 @@ async def test_a_background_session_the_owner_started_is_known_from_its_job_reco
     }
     (jobs / OLD[:8] / "state.json").write_text(json.dumps(record), encoding="utf-8", newline="")
     starter = Starter(live)
-    server = resuming(
-        tmp_path, world, starter, background_sessions=known, deliver=deliver, daemon_log=log, jobs_dir=jobs
-    )
+    server = resuming(tmp_path, world, starter, background_jobs=known, deliver=deliver, daemon_log=log, jobs_dir=jobs)
     async with Client(server) as c:
         out = (
             await c.call_tool("message_active_session", {"session": "Owner's own", "message": "Hi"})
@@ -481,11 +479,11 @@ async def test_a_background_session_the_owner_started_is_known_from_its_job_reco
 
 async def test_a_message_to_a_session_stopped_on_purpose_does_not_bring_it_back(tmp_path, world):
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     root, live = world
     starter = Starter(live)
-    server = resuming(tmp_path, world, starter, background_sessions=known, daemon_log=tmp_path / "none.log")
+    server = resuming(tmp_path, world, starter, background_jobs=known, daemon_log=tmp_path / "none.log")
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
     async with Client(server) as c:
         out = await c.call_tool("message_active_session", {"session": "Prompt test", "message": "Hi"})
@@ -544,12 +542,12 @@ async def test_a_resumed_session_slow_to_be_listed_is_answered_as_starting(tmp_p
     # Seen 2026-11-30 (F285): a conversation closed three days earlier was listed 20 to 25 s after
     # its wake, past the wait, and the tool answered with a failure the next listing contradicted.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     log = tmp_path / "daemon.log"
     log.write_text("", encoding="utf-8", newline="")
     waker = SlowWaker(world[1], log)
-    async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
+    async with Client(resuming(tmp_path, world, waker, background_jobs=known, daemon_log=log)) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert not res.is_error, res.content[0].text
     out = res.structured_content
@@ -560,12 +558,12 @@ async def test_a_resumed_session_slow_to_be_listed_is_answered_as_starting(tmp_p
 async def test_a_session_still_starting_is_not_woken_again(tmp_path, world):
     # Waking it a second time while Claude Code is still bringing it up could start a second copy.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     log = tmp_path / "daemon.log"
     log.write_text("", encoding="utf-8", newline="")
     waker = SlowWaker(world[1], log)
-    async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
+    async with Client(resuming(tmp_path, world, waker, background_jobs=known, daemon_log=log)) as c:
         await c.call_tool("attach_conversation", {"claude_session_id": OLD})
         again = (await c.call_tool("attach_conversation", {"claude_session_id": OLD})).structured_content
     assert len(waker.woken) == 1
@@ -576,7 +574,7 @@ async def test_a_resume_that_starts_a_new_session_instead_is_stopped_and_said(tm
     # A wake that comes too soon after a stop makes Claude Code start a new, empty session (F271).
     # Answered "starting" under the old id, it would leave that stray running and the old one down.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     class StrayWaker(Starter):
         async def wake(self, cwd, session_id):
@@ -589,7 +587,7 @@ async def test_a_resume_that_starts_a_new_session_instead_is_stopped_and_said(tm
         stopped.append(session_id)
 
     waker = StrayWaker(world[1], register=False)
-    srv = resuming(tmp_path, world, waker, background_sessions=known, stop_background=stop)
+    srv = resuming(tmp_path, world, waker, background_jobs=known, stop_background=stop)
     async with Client(srv) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert res.is_error and "deadbeef" in res.content[0].text
@@ -600,7 +598,7 @@ async def test_a_copy_the_bridge_couldn_t_stop_is_said_with_its_id(tmp_path, wor
     # Only the failed stop was said ("claude stop exited 1"): not that a copy exists, nor its id,
     # while the copy still ran.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     class StrayWaker(Starter):
         async def wake(self, cwd, session_id):
@@ -611,7 +609,7 @@ async def test_a_copy_the_bridge_couldn_t_stop_is_said_with_its_id(tmp_path, wor
         raise RuntimeError("claude stop exited 1")
 
     waker = StrayWaker(world[1], register=False)
-    srv = resuming(tmp_path, world, waker, background_sessions=known, stop_background=stop)
+    srv = resuming(tmp_path, world, waker, background_jobs=known, stop_background=stop)
     async with Client(srv) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     said = res.content[0].text
@@ -631,12 +629,12 @@ async def test_a_wake_claude_code_never_started_is_not_answered_as_starting(tmp_
     # The wake returned, but Claude Code's daemon logged no start: told it is starting, the agent
     # would wait for a session that never comes.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     log = tmp_path / "daemon.log"
     log.write_text("", encoding="utf-8", newline="")
     waker = Starter(world[1], register=False)  # wakes nothing and logs nothing
-    async with Client(resuming(tmp_path, world, waker, background_sessions=known, daemon_log=log)) as c:
+    async with Client(resuming(tmp_path, world, waker, background_jobs=known, daemon_log=log)) as c:
         res = await c.call_tool("attach_conversation", {"claude_session_id": OLD})
     assert res.is_error and "no start" in res.content[0].text
 
@@ -644,7 +642,7 @@ async def test_a_wake_claude_code_never_started_is_not_answered_as_starting(tmp_
 async def test_a_message_to_a_closed_session_slow_to_come_back_says_it_was_not_sent(tmp_path, world):
     # The relay was sending a message, not starting anything, so it must hear the message is lost.
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     delivered = []
 
@@ -660,7 +658,7 @@ async def test_a_message_to_a_closed_session_slow_to_come_back_says_it_was_not_s
         newline="",
     )
     waker = SlowWaker(live, log)
-    server = resuming(tmp_path, world, waker, background_sessions=known, deliver=deliver, daemon_log=log)
+    server = resuming(tmp_path, world, waker, background_jobs=known, deliver=deliver, daemon_log=log)
     Store(tmp_path / "b.db").record_started(OLD, "Prompt test", str(root / "billing"))
     async with Client(server) as c:
         res = await c.call_tool("message_active_session", {"session": "Prompt test", "message": "Hi"})
@@ -709,13 +707,13 @@ PROMPT = "approve 1 new project MCP server (vam) — attach to respond"
 
 def asking(tmp_path, world, prompt=None, question=QUESTION, spawn_log=None, at_rest=False, **options):
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     root, _ = world
     jobs = tmp_path / "jobs"
     jobs.mkdir()
     waker = AskingWaker(world[1], jobs, str((root / "billing").resolve()), question, prompt, spawn_log, at_rest)
-    return waker, resuming(tmp_path, world, waker, background_sessions=known, jobs_dir=jobs, **options)
+    return waker, resuming(tmp_path, world, waker, jobs_dir=jobs, **{"background_jobs": known, **options})
 
 
 async def test_a_question_the_session_asked_before_its_start_is_not_taken_for_a_start_prompt(tmp_path, world):

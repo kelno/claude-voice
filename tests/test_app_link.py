@@ -133,10 +133,10 @@ async def test_a_link_that_never_comes_leaves_the_start_without_one_after_the_wa
 
 async def test_a_resumed_conversation_comes_back_with_its_link(tmp_path, world):
     async def known():
-        return {OLD}
+        return [{"sessionId": OLD}]
 
     starter = Starter(world[1], entry={"bridgeSessionId": REMOTE})
-    async with Client(resuming(tmp_path, world, starter, background_sessions=known)) as c:
+    async with Client(resuming(tmp_path, world, starter, background_jobs=known)) as c:
         out = (await c.call_tool("attach_conversation", {"claude_session_id": OLD})).structured_content
     assert out["claude_session_id"] == OLD and out["app_url"] == LINK
 

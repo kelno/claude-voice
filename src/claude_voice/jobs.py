@@ -576,11 +576,6 @@ async def _background_jobs() -> list[dict[str, Any]]:
     return [j for j in jobs if isinstance(j, dict) and j.get("sessionId")]
 
 
-async def background_sessions() -> set[str]:
-    """The ids of every conversation Claude Code has run as a background session, finished ones too."""
-    return {str(j["sessionId"]) for j in await background_jobs()}
-
-
 # The relay channel the bridge once started its sessions with (ADR-CV-110), dropped from saved flags.
 RELAY_PLUGIN = "relay-channel@claude-voice"
 WAKE_SECONDS = 60  # how long Claude Code may take to hand a woken session to the background

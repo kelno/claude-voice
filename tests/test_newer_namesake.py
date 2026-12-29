@@ -48,7 +48,7 @@ def server_for(tmp_path, world, closed_when, running_when):  # noqa: F811
         tmp_path,
         world,
         starter,
-        background_sessions=background,
+        background_jobs=background,
         deliver=deliver,
         daemon_log=log,
         jobs_dir=jobs,

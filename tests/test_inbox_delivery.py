@@ -263,12 +263,9 @@ def restarting_bridge(
     async def none():
         return []
 
-    async def no_ids():
-        return set()
-
     monkeypatch.setattr(connectors, "missing", lambda cache, d: not any(step == "wake" for step, _ in done))
     m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
-    options = {"background_jobs": none, "background_sessions": no_ids} | options
+    options = {"background_jobs": none} | options
     srv = build_server(
         m,
         conversations=lambda directory=None, limit=None: [],
@@ -385,10 +382,10 @@ async def test_a_session_being_restarted_in_place_is_not_woken_again(world, monk
     stopped = asyncio.Event()
 
     async def background():
-        return {sid}
+        return [{"sessionId": sid}]
 
     srv, done = restarting_bridge(
-        world, monkeypatch, settles_after=0.3, sid=sid, stopped=stopped, background_sessions=background
+        world, monkeypatch, settles_after=0.3, sid=sid, stopped=stopped, background_jobs=background
     )
     async with Client(srv) as c:
         await stopped.wait()

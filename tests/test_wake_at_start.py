@@ -311,9 +311,6 @@ def served(
     async def jobs():
         return jobs_listed(work)
 
-    async def background():
-        return {j["sessionId"] for j in jobs_listed(work)}
-
     async def up():
         return True
 
@@ -323,7 +320,6 @@ def served(
         watch_interval=60.0,
         wake_background=starter.wake,
         background_jobs=extra.pop("background_jobs", jobs),
-        background_sessions=background,
         connectors_reachable=up,
         jobs_dir=jobs_dir,
         repo_config=config.load(
@@ -813,22 +809,22 @@ async def test_a_named_session_that_came_up_is_told_when_the_other_wakes_broke_o
 
     asked = []
 
-    async def works_once():
+    async def works_twice():  # for the named session's own resume
         asked.append(1)
-        if len(asked) > 1:
+        if len(asked) > 2:
             raise RuntimeError("claude agents --json --all exited 1: daemon unavailable")
         return ended(tmp_path / "vault")
 
     starter = LateUp(tmp_path / "live", register=True)
     (tmp_path / "live").mkdir()
     srv, _, _ = served(
-        tmp_path, monkeypatch, ended, starter, deliver=deliver, daemon_log=log, background_jobs=works_once
+        tmp_path, monkeypatch, ended, starter, deliver=deliver, daemon_log=log, background_jobs=works_twice
     )
     async with Client(srv) as c:
         await until(lambda: told(sent))
         await asyncio.sleep(0.5)  # room for a wrong report
         await c.list_tools()
-    assert len(asked) == 2 and len(starter.woken) == 1
+    assert len(asked) == 3 and len(starter.woken) == 1
     assert told(sent) == [("Prompt test", wake_at_start.TOLD)]
     assert not_woken(tmp_path) == []
 

@@ -371,7 +371,7 @@ async def test_a_confirmed_request_resumes_the_session_that_asked_for_it(bridge,
     woken = []
 
     async def known():
-        return {"sid-7"}
+        return [{"sessionId": "sid-7"}]
 
     async def wake(cwd, session_id):
         woken.append(session_id)
@@ -380,7 +380,7 @@ async def test_a_confirmed_request_resumes_the_session_that_asked_for_it(bridge,
     monkeypatch.setattr(jobs, "stopped", lambda log: {} if woken else {"sid-7": jobs.Closed("", "", "", "stopped")})
     bridge["store"].record_started("sid-7", "desk", str(bridge["cwd"]))
     bridge["between"] = listed.unlink
-    async with reached(bridge["build"](wake_background=wake, background_sessions=known)) as app:
+    async with reached(bridge["build"](wake_background=wake, background_jobs=known)) as app:
         code = await confirmed_for_desk(bridge, app)
         await until(lambda: bridge["sent"])
     assert woken == ["sid-7"] and code in bridge["sent"][-1][1]
@@ -397,7 +397,7 @@ async def test_a_resume_refused_before_any_wake_is_tried_again_for_a_confirmatio
         asked.append(1)
         if len(asked) == 1:
             raise RuntimeError("claude agents exited 1")
-        return {"sid-7"}
+        return [{"sessionId": "sid-7"}]
 
     async def wake(cwd, session_id):
         woken.append(session_id)
@@ -406,7 +406,7 @@ async def test_a_resume_refused_before_any_wake_is_tried_again_for_a_confirmatio
     monkeypatch.setattr(jobs, "stopped", lambda log: {} if woken else {"sid-7": jobs.Closed("", "", "", "stopped")})
     bridge["store"].record_started("sid-7", "desk", str(bridge["cwd"]))
     bridge["between"] = listed.unlink
-    async with reached(bridge["build"](wake_background=wake, background_sessions=known)) as app:
+    async with reached(bridge["build"](wake_background=wake, background_jobs=known)) as app:
         await confirmed_for_desk(bridge, app)
         await until(lambda: bridge["sent"])
     assert woken == ["sid-7"]

@@ -127,7 +127,7 @@ def world(tmp_path):
 
 
 async def background():
-    return {OLD}
+    return [{"sessionId": OLD}]
 
 
 async def test_a_name_reaches_the_running_session_when_it_was_active_after_a_closed_one(tmp_path, world):
@@ -139,7 +139,7 @@ async def test_a_name_reaches_the_running_session_when_it_was_active_after_a_clo
         tmp_path,
         world,
         starter,
-        background_sessions=background,
+        background_jobs=background,
         deliver=deliver,
         daemon_log=log,
         jobs_dir=jobs,
@@ -159,7 +159,7 @@ async def test_a_name_reaches_a_session_not_running_when_it_was_active_after_eve
         tmp_path,
         world,
         starter,
-        background_sessions=background,
+        background_jobs=background,
         deliver=deliver,
         daemon_log=log,
         jobs_dir=jobs,
@@ -176,7 +176,7 @@ async def test_a_name_that_means_a_session_not_running_names_the_older_one_still
     projects, jobs, log = two_shamans(tmp_path, world, closed_when=NOW, running_when=NOW - DAY)
     starter = Starter(world[1])
     server = resuming(
-        tmp_path, world, starter, background_sessions=background, daemon_log=log, jobs_dir=jobs, projects_dir=projects
+        tmp_path, world, starter, background_jobs=background, daemon_log=log, jobs_dir=jobs, projects_dir=projects
     )
     async with Client(server) as c:
         read = await c.call_tool("read_session_output", {"session": "Shaman*"})

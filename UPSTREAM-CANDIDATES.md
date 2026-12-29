@@ -271,7 +271,7 @@ In the order they'd best be offered. Each fork commit already follows upstream's
 ### 11. A suite that keeps away from the owner's Claude Code — fork "Keep the owner's own Claude Code out of the suite"
 
 - Status: an idea; nothing prepared, no branch.
-- What: `build_server` looks up `jobs.background_sessions`, `jobs.background_jobs` and `transcripts.summarize` when it is built, not when `server.py` loads, and `tests/conftest.py` puts fakes there, as it already does for GitHub and the side-question reader.
+- What: `build_server` looks up `jobs.background_jobs` and `transcripts.summarize` when it is built, not when `server.py` loads, and `tests/conftest.py` puts fakes there, as it already does for GitHub and the side-question reader.
 - Why upstream should want it: every watched bridge in the suite ran the developer's real `claude agents` listing, and the `digest_session` case of `tests/test_api.py` made a real Haiku call on their account in every run (no login in CI, so it fails quietly there).
 - Expect pushback: little; three defaults become `None`, as `side_answer` already is.
 - Test first: `tests/test_wake.py` and `tests/test_digest.py` (a bridge given no helper uses the one in place when built).

@@ -304,14 +304,14 @@ async def test_a_conversation_attached_again_keeps_the_model_it_last_ran_on(tmp_
     ran_on(conversation(tmp_path / "projects", folder), "claude-fable-5-2")
 
     async def known():
-        return {SID}
+        return [{"sessionId": SID}]
 
     srv = build_server(
         SessionManager(Store(tmp_path / "b.db"), project_root=tmp_path / "home", client_factory=FakeClaude()),
         conversations=FakeConversations([listed_conversation(SID, str(folder), "Desk work")]),
         live_dir=live,
         start_seconds=0.2,
-        background_sessions=known,
+        background_jobs=known,
         daemon_log=tmp_path / "daemon.log",
         jobs_dir=tmp_path / "jobs",
         projects_dir=tmp_path / "projects",

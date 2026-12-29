@@ -1070,16 +1070,12 @@ def mended_bridge(tmp_path, monkeypatch, claude_ai_answers, **more):
     async def none():
         return []
 
-    async def no_ids():
-        return set()
-
     bridge = compact_bridge(
         tmp_path,
         monkeypatch,
         watch_interval=0.1,
         repo_config=config.load(settings, env={"HOME": str(tmp_path)}),
         background_jobs=none,
-        background_sessions=no_ids,
         jobs_dir=tmp_path / "jobs",
         connectors_reachable=claude_ai_answers,
         **more,

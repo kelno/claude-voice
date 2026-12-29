@@ -1822,7 +1822,6 @@ def build_server(
     restart: dict[str, Any] | None = None,
     start_background: Callable[..., Awaitable[str | None]] = transcripts.start_background,
     wake_background: Callable[[str, str], Awaitable[str | None]] | None = None,
-    background_sessions: Callable[[], Awaitable[set[str]]] | None = None,
     background_jobs: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None,
     claude_config: Path | None = None,  # Claude Code's config file; None looks it up when written
     stop_background: Callable[[str], Awaitable[None]] = transcripts.stop_background,
@@ -1970,7 +1969,6 @@ def build_server(
     side_answer = side_answer or transcripts.shared_reader()
     # The helpers that run Claude Code are looked up when the bridge is built, not when this
     # module loads, so a stand-in put in their place before then is the one used.
-    background_sessions = background_sessions or jobs.background_sessions
     background_jobs = background_jobs or jobs.background_jobs
     # Its own jobs_dir, which rename_job and start_blocked read too.
     wake_to_compact = wake_to_compact or functools.partial(
@@ -5120,7 +5118,7 @@ def build_server(
         # Taken for one that never ran in the background, a former background session would be
         # started with flags, and Claude Code then starts a copy of it.
         # RULE: a resume is refused when claude code's listing failed
-        background = await listed_or_refused(background_sessions, claude_session_id)
+        background = {str(j["sessionId"]) for j in await listed_or_refused(background_jobs, claude_session_id)}
         was_background = claude_session_id in background
         born_in = None if was_background else history.ran_in(claude_session_id, str(path), projects_dir)
         how, target = app_sync.how_to_resume(claude_session_id, was_background, born_in, desktop_copies())
