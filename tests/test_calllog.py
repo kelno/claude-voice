@@ -203,7 +203,7 @@ def test_old_lines_and_lines_beyond_the_cap_are_pruned_through_a_rename(tmp_path
 
 def test_a_log_over_its_size_is_pruned_well_under_it(tmp_path, store, clock, monkeypatch):
     """Pruned by its lines alone, a file whose lines are long stayed over its size, so every later
-    call rewrote the whole of it (0.1 s each on the owner's PC)."""
+    call rewrote the whole of it (0.1 s each on a Windows PC)."""
     monkeypatch.setattr(calllog, "MAX_BYTES", 4000)
     log = opened(tmp_path, store, clock)
     rewrites = []

@@ -57,6 +57,8 @@ decision nobody writes down.
 | [ADR-CV-023](ADR-CV-023-the-mutation-run-and-ratchet-run-once-per-batch.md) | The mutation run and the ratchet run once per batch | Proposed |
 | [ADR-CV-025](ADR-CV-025-a-tap-on-the-phone-lets-one-refused-call-run-once.md) | A tap on the phone lets one refused call run once | Proposed |
 | [ADR-CV-026](ADR-CV-026-the-server-builder-is-split-by-moves-one-step-at-a-time.md) | The server builder is split by moves, one step at a time, each proven to change nothing | Proposed |
+| [ADR-CV-027](ADR-CV-027-sign-up-closes-once-the-owners-app-is-in.md) | Sign-up closes once the owner's app is in, and the owner opens it from this computer | Proposed |
+| [ADR-CV-029](ADR-CV-029-an-owner-switches-parts-of-the-bridge-off-in-the-settings.md) | An owner switches parts of the bridge off in the settings, never by changing the code, and never a safeguard | Proposed |
 | [ADR-CV-101](ADR-CV-101-folders-outside-the-root-are-opened-by-the-owner.md) | Folders outside the root are opened one at a time, by the owner | Accepted, amended by ADR-CV-102 |
 | [ADR-CV-102](ADR-CV-102-desktop-scratch-folders-open-and-clearer-access-names.md) | Desktop scratch folders can be opened, and access is named for what is missing | Accepted |
 | [ADR-CV-103](ADR-CV-103-the-side-session-is-a-read-only-fork.md) | The side session is a read-only fork, made anew for each question | Accepted, amended by ADR-CV-104 |

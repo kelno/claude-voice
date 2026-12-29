@@ -124,7 +124,7 @@ def test_measured_levels_are_written_for_main_to_keep(tmp_path):
 
 def test_mains_kept_levels_are_the_base_when_they_are_there(tmp_path):
     kept = tmp_path / "levels.json"
-    kept.write_text(json.dumps(BASE), encoding="utf-8")
+    kept.write_text(json.dumps(BASE), encoding="utf-8", newline="")
     asked = []
     assert ratchet.base_levels(kept, lambda: asked.append(1) or {}) == BASE
     assert asked == []
@@ -132,7 +132,7 @@ def test_mains_kept_levels_are_the_base_when_they_are_there(tmp_path):
 
 def test_when_main_s_levels_are_missing_the_base_is_measured(tmp_path):
     for kept in (None, tmp_path / "missing.json", tmp_path / "broken.json"):
-        (tmp_path / "broken.json").write_text("{not json", encoding="utf-8")
+        (tmp_path / "broken.json").write_text("{not json", encoding="utf-8", newline="")
         assert ratchet.base_levels(kept, lambda: BASE) == BASE
 
 
@@ -155,18 +155,18 @@ def test_complexity_is_counted_per_function_and_a_nested_function_counts_on_its_
             return 0
         """
     )
-    (tmp_path / "m.py").write_text(source, encoding="utf-8")
+    (tmp_path / "m.py").write_text(source, encoding="utf-8", newline="")
     assert ratchet.complexity(tmp_path) == {"m.py": 4}  # inner: 1 + for + if + and
 
 
 def test_a_cycle_among_the_modules_is_counted_and_a_lazy_import_is_not(tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
-    (pkg / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "a.py").write_text("from . import b\n", encoding="utf-8")
-    (pkg / "b.py").write_text("from .a import thing\n", encoding="utf-8")
-    (pkg / "c.py").write_text("def later():\n    from . import a\n", encoding="utf-8")
-    (pkg / "d.py").write_text("from . import c\n", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8", newline="")
+    (pkg / "a.py").write_text("from . import b\n", encoding="utf-8", newline="")
+    (pkg / "b.py").write_text("from .a import thing\n", encoding="utf-8", newline="")
+    (pkg / "c.py").write_text("def later():\n    from . import a\n", encoding="utf-8", newline="")
+    (pkg / "d.py").write_text("from . import c\n", encoding="utf-8", newline="")
     assert ratchet.cycles(pkg) == 1
 
 
@@ -176,10 +176,10 @@ def test_a_cycle_among_the_modules_is_counted_and_a_lazy_import_is_not(tmp_path)
 def test_a_module_that_imports_from_a_higher_layer_is_a_breach(tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
-    (pkg / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "low.py").write_text("from . import high\n", encoding="utf-8")
-    (pkg / "high.py").write_text("from . import low\n", encoding="utf-8")
-    (pkg / "loose.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8", newline="")
+    (pkg / "low.py").write_text("from . import high\n", encoding="utf-8", newline="")
+    (pkg / "high.py").write_text("from . import low\n", encoding="utf-8", newline="")
+    (pkg / "loose.py").write_text("", encoding="utf-8", newline="")
     found = ratchet.layer_breaches(pkg, {"low": 0, "high": 1})
     assert set(found) == {"low (layer 0) imports high (layer 1)", "loose has no layer"}
 
@@ -188,11 +188,11 @@ def _package_with_a_part(tmp_path, part_source: str):
     """A package with two top modules and a sub-package `serve` holding one module."""
     pkg = tmp_path / "pkg"
     (pkg / "serve").mkdir(parents=True)
-    (pkg / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "serve" / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "low.py").write_text("", encoding="utf-8")
-    (pkg / "server.py").write_text("from .serve import part\n", encoding="utf-8")
-    (pkg / "serve" / "part.py").write_text(part_source, encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8", newline="")
+    (pkg / "serve" / "__init__.py").write_text("", encoding="utf-8", newline="")
+    (pkg / "low.py").write_text("", encoding="utf-8", newline="")
+    (pkg / "server.py").write_text("from .serve import part\n", encoding="utf-8", newline="")
+    (pkg / "serve" / "part.py").write_text(part_source, encoding="utf-8", newline="")
     return pkg
 
 
@@ -231,16 +231,32 @@ def test_a_cycle_through_a_sub_package_is_counted(tmp_path):
 def test_a_tracker_or_workflow_module_that_imports_server_is_a_breach(tmp_path):
     """The sub-package entries sit low, so none of them lets a module reach up to server."""
     pkg = tmp_path / "claude_voice"
-    for folder in (pkg, pkg / "tracker", pkg / "workflow", pkg / "workflow" / "core"):
+    for folder in (pkg, pkg / "tracker", pkg / "workflow", pkg / "workflow" / "core", pkg / "harness"):
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "server.py").write_text("", encoding="utf-8")
+        (folder / "__init__.py").write_text("", encoding="utf-8", newline="")
+    (pkg / "server.py").write_text("", encoding="utf-8", newline="")
     inner = [name for name in ratchet.LAYERS if "." in name]
     for name in inner:
-        (pkg / (name.replace(".", "/") + ".py")).write_text("from claude_voice import server\n", encoding="utf-8")
+        (pkg / (name.replace(".", "/") + ".py")).write_text(
+            "from claude_voice import server\n", encoding="utf-8", newline=""
+        )
     found = ratchet.layer_breaches(pkg, ratchet.LAYERS)
     server = ratchet.LAYERS["server"]
     assert sorted(found) == sorted(f"{n} (layer {ratchet.LAYERS[n]}) imports server (layer {server})" for n in inner)
+
+
+def test_the_harness_contract_sits_below_every_harness_adapter(tmp_path):
+    """An adapter may use the contract, but the contract may never reach up into an adapter."""
+    pkg = tmp_path / "claude_voice"
+    for folder in (pkg, pkg / "harness"):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "__init__.py").write_text("", encoding="utf-8", newline="")
+    (pkg / "harness" / "base.py").write_text("from . import claude_code\n", encoding="utf-8", newline="")
+    (pkg / "harness" / "claude_code.py").write_text("from . import base\n", encoding="utf-8", newline="")
+    layers = {"harness.base": ratchet.LAYERS["harness.base"], "harness": ratchet.LAYERS["harness"]}
+    assert ratchet.layer_breaches(pkg, layers) == [
+        f"harness.base (layer {layers['harness.base']}) imports harness.claude_code (layer {layers['harness']})"
+    ]
 
 
 def test_each_sub_package_entry_sits_below_every_module_that_loads_it():
@@ -258,9 +274,11 @@ def test_the_bridge_keeps_to_its_layers():
 def test_duplicated_code_is_the_share_of_lines_in_blocks_that_appear_twice(tmp_path):
     block = "\n".join(f"x{i} = compute({i})" for i in range(6))
     (tmp_path / "a.py").write_text(
-        block + "\n\nunique_a = 1\n" + "\n".join(f"y{i} = {i}" for i in range(3)) + "\n", encoding="utf-8"
+        block + "\n\nunique_a = 1\n" + "\n".join(f"y{i} = {i}" for i in range(3)) + "\n", encoding="utf-8", newline=""
     )
-    (tmp_path / "b.py").write_text("    " + block.replace("\n", "\n    ") + "\nunique_b = 2\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text(
+        "    " + block.replace("\n", "\n    ") + "\nunique_b = 2\n", encoding="utf-8", newline=""
+    )
     assert ratchet.duplication(tmp_path) == round(100 * 12 / 17, 2)  # 12 of 17 non-blank lines
 
 
@@ -356,7 +374,7 @@ def test_a_stopped_ratchet_still_removes_its_copy_of_main(tmp_path):
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     script = tmp_path / "stopped.py"
-    script.write_text(STOPPED_RATCHET, encoding="utf-8")
+    script.write_text(STOPPED_RATCHET, encoding="utf-8", newline="")
     where = str(pathlib.Path(ratchet.__file__).parent)
     run = subprocess.Popen([sys.executable, str(script), where, str(scratch)], stdout=subprocess.PIPE, text=True)
     try:
@@ -415,7 +433,7 @@ def test_a_quick_check_measures_the_base_without_its_mutation_run(monkeypatch, t
     def run(*args, **kwargs):
         if "measure" in args:
             asked.append(args)
-            pathlib.Path(args[args.index("--out") + 1]).write_text(json.dumps(BASE), encoding="utf-8")
+            pathlib.Path(args[args.index("--out") + 1]).write_text(json.dumps(BASE), encoding="utf-8", newline="")
         return ratchet.subprocess.CompletedProcess(args, 0, "abc123\n", "")
 
     monkeypatch.setattr(ratchet, "_run", run)
@@ -437,7 +455,7 @@ def test_a_check_given_merged_figures_runs_no_mutation_and_fails_when_they_are_m
     ran = []
     monkeypatch.setattr(ratchet, "_run", lambda *args, **kwargs: ran.append(args))
     merged = tmp_path / "mutations.json"
-    merged.write_text(json.dumps({"killed": 4, "total": 4, "rules": []}), encoding="utf-8")
+    merged.write_text(json.dumps({"killed": 4, "total": 4, "rules": []}), encoding="utf-8", newline="")
     assert ratchet.mutation_figures(False, None, merged, "base", merged=True) == {"killed": 4, "total": 4}
     gone = tmp_path / "none.json"
     assert ratchet.mutation_figures(False, None, gone, "base", merged=True) == {"killed": 0, "total": 1}
@@ -629,7 +647,7 @@ def test_measuring_never_needs_the_held_folder_module():
 
 def test_the_ratchet_s_git_never_reaches_the_repository_git_s_own_variables_name(monkeypatch, tmp_path):
     """`git rebase --exec` in a worktree hands its command GIT_DIR, and the copy's git init, fetch and
-    checkout then worked in the caller's repository (ledger F358)."""
+    checkout then worked in the caller's repository."""
     who = ("-c", "user.name=t", "-c", "user.email=t@example.com")
     here, caller = tmp_path / "clone", tmp_path / "caller"
     for repo, message in ((here, "base"), (caller, "the caller's")):
@@ -655,7 +673,7 @@ def test_the_base_may_be_a_commit_no_branch_points_at(monkeypatch, tmp_path):
     git's newer protocol fetches such a commit by its id; the older one refuses it, so the test
     sets the older one, as an old git or a person's own settings would."""
     settings = tmp_path / "gitconfig"
-    settings.write_text("[protocol]\n\tversion = 0\n", encoding="utf-8")
+    settings.write_text("[protocol]\n\tversion = 0\n", encoding="utf-8", newline="")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(settings))
     here = tmp_path / "clone"
     here.mkdir()
@@ -686,7 +704,7 @@ def red_check(monkeypatch, tmp_path, *extra):
         "test_budget": None,
     }
     kept = tmp_path / "levels.json"
-    kept.write_text(json.dumps(base), encoding="utf-8")
+    kept.write_text(json.dumps(base), encoding="utf-8", newline="")
     ran = []
 
     def run(*args, **kwargs):

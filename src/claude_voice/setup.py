@@ -83,7 +83,12 @@ def _bridge(found: list[dict[str, Any]]) -> list[Step]:
     ]
     if login is not None:
         steps.append(_yours("signed_in", login["ok"], login["detail"], login["fix"]))
-    return steps
+    return steps + _on_path(found)
+
+
+def _on_path(found: list[dict[str, Any]]) -> list[Step]:
+    """The check's note on the bare command, as an optional step, or nothing when it has none."""
+    return [_have("on_path", c["ok"], c["detail"], c["fix"], optional=True) for c in found if c["name"] == "on_path"]
 
 
 def _service_installed(home: Path) -> tuple[bool, Path]:

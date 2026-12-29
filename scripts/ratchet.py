@@ -243,6 +243,8 @@ LAYERS = {
     "quiet": 3,  # the silent-manager look, built on idle's episode memory
     "background_launcher": 3,  # how sessions start, resume and stop, built on jobs and start_blocked
     "tree": 3,  # the session tree, which reads the running sessions through events
+    "harness.base": 1,  # the harness contract: what every coding harness's adapter gives
+    "harness": 3,  # every other module in harness/: one coding harness behind the contract
     # the project board's sync, which the command line loads when it runs
     "tracker.verdicts": 1,
     "tracker.flow": 2,
@@ -759,7 +761,7 @@ ANY_COMMIT = ("git", "-c", "protocol.version=2", "-c", "uploadpack.allowAnySHA1I
 def forget_the_callers_repository() -> None:
     """Drop git's variables for one repository, as git itself lists them, for this process and all
     it starts. `git rebase --exec` in a worktree hands its command GIT_DIR, and git in a folder of
-    this script's own would then work in the caller's repository (ledger F358, as F336 for the tests)."""
+    this script's own would then work in the caller's repository, as the tests once did."""
     listed = subprocess.run(  # noqa: S603
         ["git", "rev-parse", "--local-env-vars"],  # noqa: S607
         capture_output=True,
@@ -891,8 +893,8 @@ def _measure_here(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
-    forget_the_callers_repository()
     _refuse_contradictions(parser, args)
+    forget_the_callers_repository()
     stop_cleanly()
     if args.action == "measure":
         return _measure_here(args)

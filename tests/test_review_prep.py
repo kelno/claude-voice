@@ -144,7 +144,7 @@ def test_terms_are_counted_never_shown(repo, tmp_path, terms):
 
 
 def test_terms_are_counted_with_no_grep_on_the_path(tmp_path, monkeypatch):
-    # PowerShell on the owner's PC has no grep, and the count failed there (ledger F379).
+    # PowerShell on Windows has no grep, and the count failed there.
     monkeypatch.setenv("PATH", "")
     terms = tmp_path / "terms"
     terms.write_text("Plommeby\n\nkelda\n", encoding="utf-8", newline="")

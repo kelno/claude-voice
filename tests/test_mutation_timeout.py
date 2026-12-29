@@ -51,9 +51,9 @@ def test_a_row_whose_tests_hang_is_stopped_and_counted_red(tmp_path, monkeypatch
         HANGS.format(helper_pid=str(helper_pid)), encoding="utf-8", newline=""
     )
     started = time.monotonic()
-    count, failed = mutate.run_suite()
+    count, failed, errored = mutate.run_suite()
     assert time.monotonic() - started < 60
-    assert (count, failed) == (2, ["test_it_fails_first", "test_it_hangs"])
+    assert (count, failed, errored) == (2, ["test_it_fails_first", "test_it_hangs"], [])
     assert list(mutate.MUTATE_TMP.iterdir()) == []
 
 
@@ -71,17 +71,34 @@ def test_a_row_whose_tests_hang_is_stopped_with_everything_it_started(tmp_path, 
         time.sleep(0.1)
 
 
-def test_a_coloured_failure_line_is_still_attributed(tmp_path, monkeypatch):
-    # Upstream's test of this rule stands in for subprocess.run; here pytest writes into a file.
-    mutate = _mutate(tmp_path, monkeypatch)
-    coloured = "\x1b[31mFAILED\x1b[0m tests/test_x.py::test_it[a] - assert\n\x1b[31m1 failed\x1b[0m in 0.1s\n"
+def _printing(mutate, monkeypatch, printed):
+    """Have the suite print this. Upstream's tests of these rules stand in for subprocess.run; here
+    pytest writes into a file."""
 
     def pytest(targets, temporary, output, env):
-        output.write_text(coloured, encoding="utf-8", newline="")
+        output.write_text(printed, encoding="utf-8", newline="")
         return False
 
     monkeypatch.setattr(mutate, "_pytest", pytest)
-    assert mutate.run_suite() == (1, ["test_it"])
+
+
+def test_a_coloured_failure_line_is_still_attributed(tmp_path, monkeypatch):
+    mutate = _mutate(tmp_path, monkeypatch)
+    coloured = "\x1b[31mFAILED\x1b[0m tests/test_x.py::test_it[a] - assert\n\x1b[31m1 failed\x1b[0m in 0.1s\n"
+    _printing(mutate, monkeypatch, coloured)
+    assert mutate.run_suite() == (1, ["test_it"], [])
+
+
+def test_failures_and_errors_both_count_as_tests_gone_red(tmp_path, monkeypatch):
+    mutate = _mutate(tmp_path, monkeypatch)
+    printed = (
+        "FAILED tests/test_x.py::test_it - assert 1 failed\n"
+        "ERROR tests/test_x.py::test_other - teardown\n"
+        "ERROR tests/test_y.py - ImportError\n"
+        "========= 1 failed, 1 passed, 2 errors in 0.1s =========\n"
+    )
+    _printing(mutate, monkeypatch, printed)
+    assert mutate.run_suite() == (3, ["test_it"], ["tests/test_x.py::test_other", "tests/test_y.py"])
 
 
 def _running(pid: int) -> bool:

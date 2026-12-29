@@ -19,7 +19,7 @@ pytest_plugins = ["crash_guard", "pytester"]
 #: The variables git reads to work in one repository rather than the one around its folder, as
 #: `git rev-parse --local-env-vars` lists them. `git rebase --exec` in a worktree hands its command
 #: GIT_DIR, and every test that drove git in a folder of its own then worked in the real checkout:
-#: a stray commit on the worktree, core.bare=true on the checkout the bridge runs from (ledger F336).
+#: a stray commit on the worktree, core.bare=true on the checkout the bridge runs from.
 #: So they go before any test, fixture or collection runs, for this process and all it starts.
 #: Its test is test_a_test_that_drives_git_never_reaches_the_repository_git_s_own_variables_name.
 GIT_REPOSITORY_VARIABLES = (
@@ -44,7 +44,7 @@ for _name in GIT_REPOSITORY_VARIABLES:
 
 #: Any other git variable in the caller's shell, such as GIT_ASKPASS from an editor's terminal,
 #: makes the guard refuse every push as not plain (its rule "a git variable in the hook environment
-#: fails the plain shape"), so its tests failed in such a shell whatever the change (ledger F379).
+#: fails the plain shape"), so its tests failed in such a shell whatever the change.
 #: Only those the guard counts harmless stay. Its test is
 #: test_the_suite_judges_a_push_the_same_whatever_git_variables_the_shell_holds.
 for _name in [n for n in os.environ if n.startswith("GIT_") and n not in HARMLESS_GIT]:

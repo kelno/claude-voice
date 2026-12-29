@@ -86,8 +86,8 @@ class Clone:
 
 def count_terms(text: str, terms: pathlib.Path) -> int | None:
     """How many lines hold a personal term, whatever its case; None without the terms file. Never
-    what matched. Counted here rather than by grep, which a Windows shell may not have (ledger
-    F379). A blank line in the file is no term."""
+    what matched. Counted here rather than by grep, which a Windows shell may not have. A blank
+    line in the file is no term."""
     if not terms.is_file():
         return None
     words = [w.casefold() for w in terms.read_text(encoding="utf-8", errors="replace").splitlines() if w.strip()]

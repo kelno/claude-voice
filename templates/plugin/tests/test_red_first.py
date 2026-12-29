@@ -210,18 +210,18 @@ def test_the_before_tree_has_the_branch_s_tests_and_the_base_s_code(tmp_path):
 
 def test_red_first_s_git_never_reaches_the_repository_git_s_own_variables_name(tmp_path, monkeypatch):
     # `git rebase --exec` in a worktree hands its command GIT_DIR, and red-first's git would then
-    # work in the caller's repository, not the one it was pointed at (ledger F358).
+    # work in the caller's repository, not the one it was pointed at.
     repo, caller = tmp_path / "repo", tmp_path / "caller"
     for folder in (repo, caller):
         (folder / "tests").mkdir(parents=True)
         git(folder, "init", "-q", "-b", "main")
         git(folder, "config", "user.email", "a@b.c")
         git(folder, "config", "user.name", "A")
-        (folder / "tests/test_code.py").write_text("def test_old():\n    pass\n")
+        (folder / "tests/test_code.py").write_text("def test_old():\n    pass\n", encoding="utf-8")
         git(folder, "add", ".")
         git(folder, "commit", "-q", "-m", "base")
     base = git(repo, "rev-parse", "HEAD").strip()
-    (repo / "tests/test_code.py").write_text("def test_new():\n    pass\n")
+    (repo / "tests/test_code.py").write_text("def test_new():\n    pass\n", encoding="utf-8")
     git(repo, "commit", "-q", "-am", "head")
     head = git(repo, "rev-parse", "HEAD").strip()
     monkeypatch.setenv("GIT_DIR", str(caller / ".git"))
@@ -231,7 +231,7 @@ def test_red_first_s_git_never_reaches_the_repository_git_s_own_variables_name(t
         red_first.before_tree(base, head, before, cwd=repo)
     finally:
         monkeypatch.delenv("GIT_DIR", raising=False)
-    assert "test_new" in (before / "tests/test_code.py").read_text()
+    assert "test_new" in (before / "tests/test_code.py").read_text(encoding="utf-8")
     assert git(caller, "worktree", "list").count("\n") == 1  # none added to the caller's
     git(repo, "worktree", "remove", "--force", str(before))
 

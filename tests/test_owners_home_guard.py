@@ -62,7 +62,7 @@ def test_reading_the_owners_home_and_writing_in_the_checkout_or_temp_still_work(
 def test_uv_s_cache_is_open_where_uv_itself_keeps_it():
     # On Windows uv keeps it in %LOCALAPPDATA%\uv\cache, not ~/.cache/uv. The packages that
     # `uv run --with` adds live there and are compiled there at import, which failed every run
-    # that added one, such as the 8-worker suite (ledger F253).
+    # that added one, such as the 8-worker suite.
     import shutil
     import subprocess
 

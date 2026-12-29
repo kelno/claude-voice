@@ -201,7 +201,9 @@ def test_a_started_session_does_not_inherit_the_identity_of_the_session_that_sta
 
 def test_a_started_session_does_not_get_the_bridge_s_own_settings():
     own = {"CLAUDE_VOICE_TOKEN": "x", "CLAUDE_VOICE_DB": "/live.db", "INVOCATION_ID": "1"}
-    assert transcripts.clean_env({"HOME": "/home/x", **own}) == {"HOME": "/home/x"}
+    # What the phone hook and the commands a session runs read stays: no secret is among them.
+    shared = {"CLAUDE_VOICE_PORT": "8811", "CLAUDE_VOICE_ROOT": "/src", "CLAUDE_VOICE_CONFIG": "/c.toml"}
+    assert transcripts.clean_env({"HOME": "/home/x", **own, **shared}) == {"HOME": "/home/x", **shared}
 
 
 def test_a_window_runs_claude_code_through_the_owners_login_shell():

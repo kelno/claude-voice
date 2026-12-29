@@ -64,6 +64,7 @@ NOT_HERE = {
     "tests/test_ask.py::test_a_closed_bridge_record_never_stands_in_for_a_session_running_now": NO_BRIDGE_RECORDS,
     "tests/test_answers.py::test_the_voice_never_answers_a_box_a_terminal_sessions_hook_holds": NO_BROKER,
     "tests/test_mutate_own_rules.py::test_a_coloured_failure_line_is_still_attributed": POPEN_SUITE,
+    "tests/test_mutate_own_rules.py::test_failures_and_errors_both_count_as_tests_gone_red": POPEN_SUITE,
     "tests/test_refused_api.py::test_no_voice_tool_reaches_the_owner_s_yes": SAME_NAMES,
     "tests/test_local_port.py::test_the_local_port_is_8812_unless_set": LOCAL_PORT_OFF,
     ("tests/test_hook_trust.py::test_systemd_is_asked_with_an_environment_built_here_never_the_session_s"): NO_PATH_ENV,

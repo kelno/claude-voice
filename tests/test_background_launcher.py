@@ -99,8 +99,7 @@ def test_a_start_stuck_at_a_claude_code_prompt_is_told_from_a_question_the_sessi
 
 def test_the_server_reaches_background_sessions_only_through_the_launcher():
     """A way round it is one more place to change when a session runs some other way, a function handed
-    on by its name as much as one called. Each name below is there to build the one launcher, but for
-    the second `start_background`: the start of a role, upstream's code and switched off here."""
+    on by its name as much as one called. Each name below is there to build the one launcher."""
     tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
     build = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_server")
     looks = {"needs_before", "waiting_at_start", "still_waiting", "blocked"}
@@ -117,5 +116,5 @@ def test_the_server_reaches_background_sessions_only_through_the_launcher():
         "jobs.wake_background": 1,
         "BackgroundLauncher": 1,
         "stop_background": 1,
-        "start_background": 2,
+        "start_background": 1,
     }

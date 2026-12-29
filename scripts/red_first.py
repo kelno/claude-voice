@@ -242,7 +242,7 @@ def _show(rev: str, path: str, cwd: pathlib.Path | str | None) -> str | None:
 def forget_the_callers_repository() -> None:
     """Drop git's variables for one repository, as git itself lists them, for this process and all
     it starts. `git rebase --exec` in a worktree hands its command GIT_DIR, and git in a folder of
-    this script's own would then work in the caller's repository (ledger F358, as F336 for the tests)."""
+    this script's own would then work in the caller's repository, as the tests once did."""
     listed = subprocess.run(  # noqa: S603
         ["git", "rev-parse", "--local-env-vars"],  # noqa: S607
         capture_output=True,

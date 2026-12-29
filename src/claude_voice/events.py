@@ -75,6 +75,29 @@ def read_live(live_dir: Path, alive: Callable[[int], bool] | None = None) -> lis
     return [d for d in read_registry(live_dir) if running(int(d["pid"]))]
 
 
+#: A running session as the watcher keeps it, under its id: its status, name and folder.
+Running = tuple[str | None, str, str]
+#: One change: the session's name, what happened, its status now and its folder.
+Change = tuple[str, str, str | None, str | None]
+
+
+def _changes(before: dict[str, tuple[str | None, str]], now: dict[str, Running]) -> list[Change]:
+    """What changed between the last look `before` and `now`, both by session id: each session that
+    is gone, then starts and status moves in `now`'s order."""
+    changes: list[Change] = []
+    # RULE: a session that comes back under a new id is said ended then started
+    for sid in before.keys() - now.keys():
+        changes.append((before[sid][1], "ended", None, None))
+    for sid, (status, name, folder) in now.items():
+        if sid not in before:
+            changes.append((name, "started", status, folder))
+        elif before[sid][0] != status:
+            kind = _transition(before[sid][0], status)
+            if kind:
+                changes.append((name, kind, status, folder))
+    return changes
+
+
 class LiveWatcher:
     def __init__(
         self,
@@ -108,32 +131,28 @@ class LiveWatcher:
 
     def check(self) -> list[dict[str, Any]]:
         """Diff the running sessions against the last look; record and return the changes."""
-        # By session id: by name, of two running sessions with one name only one was kept, and after
-        # a shutdown the other was neither woken nor reported as left down.
+        now = self._running()
+        rows = self.db.execute("SELECT name, status, session_id FROM live_snapshot").fetchall()
+        before = {r[2]: (r[1], r[0]) for r in rows}
+        baselined = self.db.execute("SELECT 1 FROM meta WHERE key='baselined'").fetchone()
+        changes = _changes(before, now) if baselined else []
+        seqs = self._save(now, changes)
+        return self.feed_after(min(seqs) - 1) if seqs else []
+
+    def _running(self) -> dict[str, Running]:
+        """The named sessions running now in a folder open to the bridge, by session id: by name, of two
+        running sessions with one name only one was kept, and after a shutdown the other was neither
+        woken nor reported as left down."""
         now = {}
         for d in read_live(self.live_dir):
             folder = self._folder(d.get("cwd"))
             # RULE: two running sessions with one name are both kept in the last look
             if folder is not None and d.get("name") and d.get("sessionId"):
-                now[str(d["sessionId"])] = (d.get("status"), d["name"], folder)
+                now[str(d["sessionId"])] = (d.get("status"), str(d["name"]), folder)
+        return now
 
-        rows = self.db.execute("SELECT name, status, session_id FROM live_snapshot").fetchall()
-        before = {r[2]: (r[1], r[0]) for r in rows}
-        baselined = self.db.execute("SELECT 1 FROM meta WHERE key='baselined'").fetchone()
-
-        changes: list[tuple[str, str, str | None, str | None]] = []
-        if baselined:
-            # RULE: a session that comes back under a new id is said ended then started
-            for sid in before.keys() - now.keys():
-                changes.append((before[sid][1], "ended", None, None))
-            for sid, (status, name, folder) in now.items():
-                if sid not in before:
-                    changes.append((name, "started", status, folder))
-                elif before[sid][0] != status:
-                    kind = _transition(before[sid][0], status)
-                    if kind:
-                        changes.append((name, kind, status, folder))
-
+    def _save(self, now: dict[str, Running], changes: list[Change]) -> list[int]:
+        """Keep `now` as the last look and add one news item per change; their feed numbers."""
         ts = self.clock()
         with self.db:
             self.db.execute("DELETE FROM live_snapshot")
@@ -149,7 +168,7 @@ class LiveWatcher:
                     (ts, name, kind, _live_sentence(name, kind, folder), folder),
                 )
                 seqs.append(cur.lastrowid or 0)
-        return self.feed_after(min(seqs) - 1) if seqs else []
+        return seqs
 
     def record(self, session: str, kind: str, text: str | None) -> None:
         """Add a news item the watcher did not see itself, e.g. the tree changing shape."""

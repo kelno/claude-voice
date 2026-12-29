@@ -137,6 +137,7 @@ from . import compacting as compactions  # the module; the sessions waiting to b
 from . import inbox as inboxes  # the module; build_server's parameter is named inbox
 from .background_launcher import BackgroundLauncher, Launcher, Resumed, StartWatch
 from .grants import Grants
+from .harness.claude_code import ClaudeCode
 from .metrics import METRICS
 from .oauth import ACCESS_TTL, MIN_ACCESS_TTL, SCOPE, OAuthProvider, PublicClientMetadata
 from .presence import Presence
@@ -1713,6 +1714,14 @@ def updater_command(python: str, folder: Path, log: Path, port: int) -> list[str
     return [python, "-I", "-m", "claude_voice.updater", "--repo", str(folder), "--log", str(log), "--port", str(port)]
 
 
+def _summarizer(
+    given: Callable[[str, str | None, str | None], Awaitable[str]] | None,
+) -> Callable[[str, str | None, str | None], Awaitable[str]]:
+    """The summarizer a test hands in, or the one that runs Claude Code. That one is looked up
+    when the bridge is built, not when this module loads, so a stand-in put there first is used."""
+    return given or transcripts.summarize
+
+
 def _repos(given: config.Config | None, proof: bool) -> config.Config:
     """The settings a test hands in, or the settings file's; with no plugins on a proof bridge."""
     repos = given or config.load(config.FILE, own_clone=roles.own_clone())
@@ -1916,6 +1925,29 @@ def build_server(
         def read_transcript(sid: str, directory: str | None) -> list[Any]:
             return transcripts.read_raw_transcript(sid, directory or "", projects_dir)
 
+    # The helpers that run Claude Code are looked up when the bridge is built, not when this
+    # module loads, so a stand-in put in their place before then is the one used.
+    background_jobs = background_jobs or jobs.background_jobs
+    # Its own jobs_dir, which the launcher reads too.
+    wake_background = wake_background or functools.partial(
+        jobs.wake_background, jobs_dir=jobs_dir, projects_dir=projects_dir
+    )
+    launcher: Launcher = BackgroundLauncher(
+        start_background, wake_background, stop_background, background_jobs, jobs_dir
+    )
+    # Claude Code, behind the harness contract: the tools below reach it through this adapter, which
+    # is one level above the launcher, so what it starts and stops goes through there (ADR-CV-116).
+    begin: Callable[..., Awaitable[Any]] = launcher.start  # what it printed is the launcher's callers' only
+    claude = ClaudeCode(
+        live_dir=live_dir,
+        start_background=begin,
+        stop_background=launcher.stop,
+        stop_window=stop_window,
+        deliver=deliver,
+        read_transcript=read_transcript,
+    )
+    deliver = claude.send
+    read_transcript = claude.transcript
     # under_root is defined further down; looked up when called, so granted folders count.
     watcher = events.LiveWatcher(
         manager.store, live_dir, manager.root, clock=manager.clock, folder_of=lambda cwd: under_root(cwd)
@@ -1967,17 +1999,7 @@ def build_server(
         rename=renamed,
     )
     side_answer = side_answer or transcripts.shared_reader()
-    # The helpers that run Claude Code are looked up when the bridge is built, not when this
-    # module loads, so a stand-in put in their place before then is the one used.
-    background_jobs = background_jobs or jobs.background_jobs
-    # Its own jobs_dir, which the launcher reads too.
-    wake_background = wake_background or functools.partial(
-        jobs.wake_background, jobs_dir=jobs_dir, projects_dir=projects_dir
-    )
-    launcher: Launcher = BackgroundLauncher(
-        start_background, wake_background, stop_background, background_jobs, jobs_dir
-    )
-    summarize = summarize or transcripts.summarize
+    summarize = _summarizer(summarize)
     host: doctor.Host = doctor_host or doctor.RealHost()
     repos = _repos(repo_config, proof)
 
@@ -2029,7 +2051,7 @@ def build_server(
 
     def question_is_news(prompt: dict[str, Any]) -> None:
         """Tell whats_new about a question a hook now waits on, so the voice can read it out."""
-        item = answers.news(prompt, events.read_live(live_dir))
+        item = answers.news(prompt, claude.rows())
         if not item:
             return
 
@@ -4156,7 +4178,7 @@ def build_server(
         mode = start.mode  # checked with the rest of the start: only dontAsk, or none
         how, _, _ = how_to_start(str(folder), name, None, None)
         try:
-            await start_background(
+            await claude.start(
                 str(folder),
                 name,
                 # RULE: a launched role starts on the bridge model
@@ -4514,10 +4536,7 @@ def build_server(
             return {"name": name, "status": "reply_unread", "unread_by": list(waiting), "read_from": unread_from}
         stopped_by_owner(sid)
         try:
-            if target.get("kind") == "bg":
-                await launcher.stop(sid)
-            else:  # in a terminal: ending its Claude Code closes a window the bridge opened
-                stop_window(int(target.get("pid") or 0))
+            await claude.stop(target)
         except Exception as exc:
             raise ToolError(f"Claude Code could not stop {name}: {exc}") from None
         deadline = time.monotonic() + start_seconds
@@ -4611,7 +4630,7 @@ def build_server(
 
     def listed_live() -> list[dict[str, Any]]:
         """Claude Code's live records as it wrote them."""
-        return renamed(events.read_live(live_dir))
+        return renamed(claude.rows())
 
     def live_sessions() -> list[dict[str, Any]]:
         return [refused_calls.at_work(d) for d in listed_live()]
@@ -7437,7 +7456,7 @@ def build_server(
         session_name, tool and input, then say it is answered on the screen or the phone page.
         A box with on_screen true shows on the laptop's screen: read it, then its 'say'.
         Never approve or deny a box. session_id narrows every list to one session."""
-        live = events.read_live(live_dir)
+        live = claude.rows()
         questions = answers.waiting(prompt_book, live, session_id)
         boxes = answers.boxes_waiting(prompt_book, live, session_id)
         # The fork retired the approval broker for sessions run inside the bridge: no tool calls here.
@@ -7942,20 +7961,19 @@ def _served_page_secret(path: Path) -> page_secret.PageSecret | None:
 
 
 DAEMON_HOLDS = (
-    "Claude Code's background daemon was started with the bridge's own settings in its environment ({names}), so every"
-    " background session it starts gets them, until the daemon is started again: at the next boot, or once"
+    "Claude Code's background daemon was started with the bridge's own settings in its environment ({names}), so"
+    " every background session it starts gets them, until the daemon is started again: at the next boot, or once"
     " `claude daemon stop --any` has stopped it with every background session."
 )
 
 
 def drop_own_settings() -> None:
-    """Take the bridge's settings out of its own environment, once it is built from them. The SDK gives its
-    helpers and the side sessions a copy of it, which it can add to and not take from. The settings
-    file's place stays, since the bridge reads that file again as it runs."""
-    for name in [n for n in os.environ if n.startswith("CLAUDE_VOICE_") and n != "CLAUDE_VOICE_CONFIG"]:
+    """Take the bridge's own settings out of its environment, once it is built from them. The SDK gives
+    its helpers and the side sessions a copy of it, which it can add to and not take from. The shared
+    ones stay, since the bridge and its sessions read them again as they run."""
+    for name in [n for n in os.environ if transcripts.bridge_only(n)]:
         # RULE: the programs the bridge runs do not get its settings
         del os.environ[name]
-    os.environ.pop("INVOCATION_ID", None)  # systemd's mark of the bridge's own start
 
 
 def serve_forever(cfg: Config) -> None:
@@ -8011,7 +8029,7 @@ def serve_forever(cfg: Config) -> None:
     configure_logging(cfg.db.parent / LOG_FILE)
     envfile.warn(log)
     # RULE: a daemon holding the bridge's settings is said at the bridge's start
-    if held := jobs.daemon_settings():
+    if held := transcripts.daemon_settings():
         log.warning(DAEMON_HOLDS.format(names=", ".join(held)))
     if cfg.local_port is not None:
         warn_forwarded_local_port(cfg.local_port)

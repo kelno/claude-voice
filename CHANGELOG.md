@@ -8,6 +8,12 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- When a new app signs up to the bridge while another app is still signed in, the log says so.
+  It names the app and where its sign-in returns. Nothing is refused yet: this is the report
+  step before the bridge closes sign-up once the owner's app is in (#624).
+- `claude-voice check` and `setup --check` say when typing `claude-voice` in a shell would not
+  run the program being checked: either nothing answers to the name, or another copy does.
+  The note gives the `ln -sf` that links it into `~/.local/bin`. It never fails either check.
 - Both safety hooks now start through one small start file that loads the hook inside a try.
   A hook whose own file cannot be loaded refuses every command, says to tell the manager, and
   leaves a box log line the doctor counts. Run `claude-voice permissions` once to write the
@@ -119,6 +125,9 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   added or changed since that commit, so a batch finds a weak test before it is pushed.
 - When the quality check's mutation run is not clean, its log names each rule whose
   test never failed, instead of only the totals.
+- A rule its own test did not kill now shows, under its verdict, the tests that failed
+  and each ERROR line of its run. A rule's own test that fails only at setup or teardown
+  kills it, marked as such, and is never taken for another test's kill (#685).
 - The mutation runner's own rules have rows, run last, so its tests are proven too.
   A run killed while one of its own lines was off puts it back at the next start.
 - The settings file takes `[voice] dispatcher`, true by default, and refuses any
@@ -179,6 +188,14 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A clone checked out with CRLF line endings, as Git for Windows does by default, no longer
+  reads to an update as full of local changes. Every text file now checks out with LF, set in
+  the repository's own `.gitattributes` (#691).
+- An update on a branch that follows no project branch now stops and says so. Before, it went on
+  to the start file's checks with no version to check, and stopped naming the wrong cause (#687).
+- The quality job's merge of the mutation shards checks the plan by itself. The plan must be
+  for the merge's own commit, and its fingerprint and row count are worked out again from its
+  rows; any difference fails the merge (#688).
 - A phone page secret file written by hand in a Windows editor, ending in "\r\n", now matches.
   Its one line end is taken off whole, as a bare "\n" already was (#669).
 - `phone-hook install` no longer refuses a clean Windows clone whose hook is checked out

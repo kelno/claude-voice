@@ -275,7 +275,7 @@ def test_the_before_tree_has_the_branch_s_tests_and_the_base_s_code(tmp_path):
 
 def test_red_first_s_git_never_reaches_the_repository_git_s_own_variables_name(tmp_path, monkeypatch):
     # `git rebase --exec` in a worktree hands its command GIT_DIR, and red-first's git would then
-    # work in the caller's repository, not the one it was pointed at (ledger F358).
+    # work in the caller's repository, not the one it was pointed at.
     repo, caller = tmp_path / "repo", tmp_path / "caller"
     for folder in (repo, caller):
         (folder / "tests").mkdir(parents=True)

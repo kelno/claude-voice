@@ -1,11 +1,10 @@
 """Tests that drive git never reach the repository the suite runs from.
 
-On 2026-12-05 the suite ran under `git rebase --exec` in a worktree of the fork, and git hands
-the command it runs there `GIT_DIR`, the worktree's own folder in the main checkout's `.git`.
-A test that made a repository of its own in a temporary folder made it there instead: a commit
-"Add a" landed on the worktree, and `core.bare=true` on the main checkout, which the bridge runs
-from (ledger F336). So the suite drops every variable git reads to find a repository before any
-test runs.
+Once the suite ran under `git rebase --exec` in a worktree, and git hands the command it runs
+there `GIT_DIR`, the worktree's own folder in the main checkout's `.git`. A test that made a
+repository of its own in a temporary folder made it there instead: a commit "Add a" landed on
+the worktree, and `core.bare=true` on the main checkout, which the bridge runs from. So the
+suite drops every variable git reads to find a repository before any test runs.
 """
 
 import os
@@ -45,7 +44,7 @@ def test_a_push_to_the_users_own_fork_is_let_through():
 
 def test_the_suite_judges_a_push_the_same_whatever_git_variables_the_shell_holds(tmp_path):
     # An editor's terminal sets GIT_ASKPASS; the guard then refused every push as not plain, and
-    # 45 of its tests failed in such a shell whatever the change (ledger F379).
+    # 45 of its tests failed in such a shell whatever the change.
     suite = tmp_path / "suite"
     suite.mkdir()
     (suite / "test_judges_a_push.py").write_text(JUDGES_A_PUSH, encoding="utf-8", newline="")
@@ -72,7 +71,7 @@ def _git(where: Path, *args: str) -> str:
 
 @pytest.mark.parametrize("names", [("GIT_DIR",), ("GIT_WORK_TREE",), ("GIT_DIR", "GIT_WORK_TREE")])
 def test_a_test_that_drives_git_never_reaches_the_repository_git_s_own_variables_name(tmp_path, names):
-    # A checkout and a worktree of it, standing for the fork's main checkout and a digger's worktree.
+    # A checkout and a worktree of it, standing for the main checkout and a session's worktree.
     real, worktree = tmp_path / "real", tmp_path / "worktree"
     real.mkdir()
     _git(real, "init", "-q")

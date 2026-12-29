@@ -14,7 +14,7 @@ from fakes import FakeClaude
 from mcp.client import Client
 from test_plugins import GARAGE, stand_in
 
-from claude_voice import config, jobs, plugins, server
+from claude_voice import config, plugins, server, transcripts
 from claude_voice.server import build_server, load_config, serve_forever
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -121,18 +121,21 @@ def test_a_bridge_served_with_the_proof_mark_is_built_as_a_proof_bridge(tmp_path
 
 def test_the_programs_the_bridge_runs_do_not_get_its_settings(tmp_path, monkeypatch):
     """Its helpers, its side sessions and Claude Code's daemon took the bridge's whole environment, the
-    token included."""
+    token included. The shared settings stay, for the phone hook and the commands a session runs."""
     served = []
 
     class Built:
         def run(self, transport):
             served.append({n for n in os.environ if n.startswith("CLAUDE_VOICE_") or n == "INVOCATION_ID"})
 
-    for name in ("CLAUDE_VOICE_TOKEN", "CLAUDE_VOICE_DB", "CLAUDE_VOICE_CONFIG", "INVOCATION_ID"):
+    for name in ("CLAUDE_VOICE_TOKEN", "CLAUDE_VOICE_DB", "CLAUDE_VOICE_CONFIG", "CLAUDE_VOICE_PORT", "INVOCATION_ID"):
         monkeypatch.setenv(name, "x" * 40)
+    for name in [n for n in os.environ if n.startswith("CLAUDE_VOICE_") and n not in transcripts.SHARED_SETTINGS]:
+        monkeypatch.setenv(name, "x")  # so the end of the test puts back what the bridge drops
     monkeypatch.setattr(server, "build_server", lambda manager, **kwargs: Built())
     serve_forever(load_config(settings(tmp_path, CLAUDE_VOICE_PROOF="1"), "stdio"))
-    assert served == [{"CLAUDE_VOICE_CONFIG"}]
+    assert served == [{n for n in os.environ if n in transcripts.SHARED_SETTINGS}]
+    assert {"CLAUDE_VOICE_CONFIG", "CLAUDE_VOICE_PORT"} <= served[0]
 
 
 def test_a_daemon_holding_the_bridge_s_settings_is_said_at_the_bridge_s_start(tmp_path, monkeypatch, caplog):
@@ -140,10 +143,11 @@ def test_a_daemon_holding_the_bridge_s_settings_is_said_at_the_bridge_s_start(tm
     lock, held = tmp_path / "daemon.lock", tmp_path / "proc" / "41"
     held.mkdir(parents=True)
     lock.write_text('{"pid": 41}', encoding="utf-8", newline="")
-    (held / "environ").write_bytes(b"HOME=/home/x\0CLAUDE_VOICE_TOKEN=never-said\0CLAUDE_VOICE_DB=/live.db\0")
-    names = jobs.daemon_settings(lock, tmp_path / "proc")
+    environ = b"HOME=/home/x\0CLAUDE_VOICE_TOKEN=never-said\0CLAUDE_VOICE_DB=/live.db\0CLAUDE_VOICE_ROOT=/src\0"
+    (held / "environ").write_bytes(environ)
+    names = transcripts.daemon_settings(lock, tmp_path / "proc")
     assert names == ["CLAUDE_VOICE_DB", "CLAUDE_VOICE_TOKEN"]
-    assert jobs.daemon_settings(tmp_path / "gone.lock") == []
+    assert transcripts.daemon_settings(tmp_path / "gone.lock") == []
 
     class Stop(Exception):
         pass
@@ -153,7 +157,9 @@ def test_a_daemon_holding_the_bridge_s_settings_is_said_at_the_bridge_s_start(tm
 
     monkeypatch.setattr(config, "STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(server.restarts, "restart_info", lambda *a, **k: {})
-    monkeypatch.setattr(server.jobs, "daemon_settings", lambda: names)
+    for name in [n for n in os.environ if n.startswith("CLAUDE_VOICE_") and n not in transcripts.SHARED_SETTINGS]:
+        monkeypatch.setenv(name, "x")  # so the end of the test puts back what the bridge drops
+    monkeypatch.setattr(server.transcripts, "daemon_settings", lambda: names)
     monkeypatch.setattr(server, "configure_logging", lambda file: None)
     monkeypatch.setattr(server, "web_server", stop)
     monkeypatch.setattr(server, "build_server", lambda *a, **k: types.SimpleNamespace(machine_names=()))
