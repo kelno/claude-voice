@@ -1308,17 +1308,6 @@ async def test_a_name_already_taken_elsewhere_gets_a_suffix_rather_than_a_clash(
     assert out["name"].startswith("invoices-") and starter.calls == [(str(root / "billing"), out["name"])]
 
 
-async def test_an_unknown_place_to_start_in_is_refused_before_anything_starts(tmp_path, world):
-    starter = Starter(world[1])
-    async with Client(bridge(tmp_path, world, starter)) as c:
-        bad = await c.call_tool("start_active_session", {"folder": "billing", "start_in": "moon"})
-    assert (
-        bad.is_error
-        and bad.content[0].text.endswith("start_in is one of: terminal, background")
-        and starter.calls == []
-    )
-
-
 async def test_a_start_claude_code_refuses_is_reported_with_its_reason(tmp_path, world):
     async def refuses(cwd, name, **how):
         raise OSError("claude not found")

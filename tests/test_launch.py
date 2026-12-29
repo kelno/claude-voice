@@ -137,23 +137,17 @@ async def test_a_started_session_runs_in_the_background_with_remote_control_by_d
     assert out["started_in"] == "background"
 
 
-async def test_one_start_can_open_in_a_window_without_changing_the_setting(world):
-    starter = Starter(world / "live")
-    async with Client(bridge(world, starter)) as c:
-        once = (
-            await c.call_tool("start_active_session", {"folder": "billing", "name": "a", "start_in": "terminal"})
-        ).structured_content
-        after = (await c.call_tool("start_active_session", {"folder": "billing", "name": "b"})).structured_content
-    assert starter.calls[0]["terminal"][0] == "gnome-terminal" and once["started_in"] == "window"
-    assert after["started_in"] == "background"
+async def test_a_start_offers_no_window(world):
+    async with Client(bridge(world, Starter(world / "live"))) as c:
+        tool = next(t for t in (await c.list_tools()).tools if t.name == "start_active_session")
+    assert "folder" in tool.input_schema["properties"] and "start_in" not in tool.input_schema["properties"]
 
 
 async def test_with_no_terminal_to_open_the_session_starts_in_the_background_and_says_so(world):
     starter = Starter(world / "live")
-    async with Client(bridge(world, starter, find=finder())) as c:
-        out = (
-            await c.call_tool("start_active_session", {"folder": "billing", "name": "inv", "start_in": "terminal"})
-        ).structured_content
+    in_a_window = config.Sessions(launch="terminal")
+    async with Client(bridge(world, starter, sessions=in_a_window, find=finder())) as c:
+        out = (await c.call_tool("start_active_session", {"folder": "billing", "name": "inv"})).structured_content
     assert starter.calls[0]["terminal"] is None and out["started_in"] == "background"
     assert "terminal" in out["note"]
 

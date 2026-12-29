@@ -423,8 +423,8 @@ no `gnome-terminal`.
 A session the bridge starts (`start_active_session`, a role) runs in the
 background, or in a terminal window on the desktop (tmux when no desktop is
 reachable), and with Remote Control, so it can be opened in the Claude app; this
-page changes that for every new session, and `start_active_session` takes `start_in` and `remote_control` to
-change it for one start. Its reply says `started_in` (`window`, `tmux` or
+page changes that for every new session, and `start_active_session` takes `remote_control` to
+change that part for one start. Its reply says `started_in` (`window`, `tmux` or
 `background`). The defaults, and which terminal opens, are the settings file's
 `[sessions]` section; the terminal command is never set from here. The stream
 carries `settings` with the whole object after each change.

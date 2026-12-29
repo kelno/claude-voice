@@ -3853,13 +3853,6 @@ def build_server(
         effort: Annotated[
             str | None, Field(description="low, medium, high, xhigh or max, and Claude Code's default when left out.")
         ] = None,
-        start_in: Annotated[
-            str | None,
-            Field(
-                description='"terminal" opens a window on the PC for this one session, and when it is left out, '
-                "the settings decide."
-            ),
-        ] = None,
         remote_control: Annotated[
             bool | None,
             Field(description="True or false overrides the settings on Remote Control for this one session."),
@@ -3905,7 +3898,12 @@ def build_server(
                 **app_links.field(app_url(same.get("bridgeSessionId"))),
             }
         out = await start_listed(
-            path, name, start_in, remote_control, model=model or DEFAULT_MODEL, effort=effort, chrome=chrome or None
+            path,
+            name,
+            remote_control=remote_control,
+            model=model or DEFAULT_MODEL,
+            effort=effort,
+            chrome=chrome or None,
         )
         remote = start_settings.get()["remote_control"] if remote_control is None else remote_control
         out = await with_link(out, expected=bool(remote))
@@ -3927,8 +3925,6 @@ def build_server(
         asks otherwise, and wait until it is listed."""
         cut = renames.shortened((name or "").strip(), START_LONGEST)
         wanted = renames.unique(cut or f"{path.name}-{secrets.token_hex(2)}", renames.taken(live_sessions()))
-        if start_in is not None and start_in not in config.LAUNCHES:
-            raise ToolError(f"start_in is one of: {', '.join(config.LAUNCHES)}")
         how, started_in, where_note = how_to_start(str(path), wanted, start_in, remote_control)
         named = lambda d: d.get("name") == wanted  # noqa: E731
         before = start_blocked.needs_before(jobs_dir, str(path), named)
