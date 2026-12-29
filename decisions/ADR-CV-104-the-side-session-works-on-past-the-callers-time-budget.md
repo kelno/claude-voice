@@ -45,4 +45,4 @@ Accepted by the owner of the kelno/claude-voice fork, 2026-10-29. Amends ADR-CV-
 
 ## Related
 
-`src/claude_voice/server.py`, `src/claude_voice/fork.py`, `src/claude_voice/config.py` (the budgets), ADR-CV-103.
+`src/claude_voice/serve/side_sessions.py`, `src/claude_voice/server.py`, `src/claude_voice/fork.py`, `src/claude_voice/config.py` (the budgets), ADR-CV-103.

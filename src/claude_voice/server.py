@@ -140,6 +140,7 @@ from .harness.claude_code import ClaudeCode
 from .metrics import METRICS
 from .oauth import ACCESS_TTL, MIN_ACCESS_TTL, SCOPE, OAuthProvider, PublicClientMetadata
 from .presence import Presence
+from .serve import folder_list as folder_list_tool
 from .serve import idle_watch as idle_watch_step  # `idle_watch` names a build_server argument
 from .serve import news_watch, refusal_watch
 from .serve import side_sessions as side_session_tools
@@ -235,7 +236,7 @@ from .tool_texts import (
     session_note,
     unplaced_note,
 )
-from .transcript_files import PROJECTS_DIR, project_folder, transcript_path
+from .transcript_files import PROJECTS_DIR, transcript_path
 from .tree import SessionTree, session_kind
 
 MIN_TOKEN_CHARS = 32
@@ -3035,22 +3036,6 @@ def build_server(
             return session
         return store.session_by_number(int(match.group(1))) or session
 
-    def history_folder(conversations_dir: Path, by_key: dict[str, Path]) -> Path | None:
-        """The real folder of one of Claude Code's history folders, which are named by a lossy
-        key: a folder under the root by its key, otherwise the working folder a conversation records."""
-        if conversations_dir.name in by_key:
-            return by_key[conversations_dir.name]
-        for f in sorted(conversations_dir.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)[:3]:
-            try:
-                with f.open(encoding="utf-8") as lines:
-                    for _, line in zip(range(20), lines, strict=False):
-                        cwd = json.loads(line).get("cwd")
-                        if cwd:
-                            return Path(cwd)
-            except (OSError, ValueError, AttributeError):
-                continue
-        return None
-
     @tool(annotations=READ_ONLY)
     def guide() -> dict[str, Any]:
         """Read this first, since it holds the relay's rules for using this bridge.
@@ -3058,48 +3043,10 @@ def build_server(
         again when unsure how a role or a rule works."""
         return {"guide": own_rules}
 
-    @tool(annotations=READ_ONLY)
-    def list_folders(
-        query: Annotated[
-            str | None,
-            Field(description="A word from a folder's name, which also finds folders under the root never used."),
-        ] = None,
-    ) -> dict[str, Any]:
-        """Folders to start a session in, used by Claude Code lately or found by a word.
-        The folders Claude Code was used in during the last 30 days, anywhere on this machine,
-        newest first, from its own history, and at most 20. `root` is the folder open to the bridge
-        without asking, with everything under it. A folder's name is relative to the root when
-        under it, else its full path, and its access is as list_active_sessions says."""
-        children = [p for p in manager.root.iterdir() if p.is_dir() and not p.name.startswith(".")]
-        by_key = {project_folder(projects_dir, p).name: p for p in children}
-        found: dict[Path, tuple[float, int]] = {p.resolve(): (0.0, 0) for p in children}
-        for d in projects_dir.iterdir() if projects_dir.is_dir() else []:
-            used = [f.stat().st_mtime for f in d.glob("*.jsonl")] if d.is_dir() else []
-            path = history_folder(d, by_key) if used else None
-            if path is None or transcripts.is_courier_name(Path(path).name):
-                continue
-            key = Path(path).resolve()
-            newest, count = found.get(key, (0.0, 0))
-            found[key] = (max(newest, *used), count + len(used))
-        rows = []
-        for path, (newest, count) in found.items():
-            if not path.is_dir():
-                continue  # deleted since; its history outlives it
-            if query and query.lower() not in path.name.lower():
-                continue
-            if not query and newest < time.time() - 30 * 24 * 3600:
-                continue
-            name = under_root(str(path))
-            row: dict[str, Any] = {
-                "name": name if name is not None else str(path),
-                "last_used": datetime.fromtimestamp(newest, UTC).isoformat(timespec="minutes") if newest else None,
-                "sessions": count,
-            }
-            if name is None:
-                row["access"] = f"folder_{manager.access.state(path)}"
-            rows.append((newest, row))
-        rows.sort(key=lambda r: (-r[0], r[1]["name"]))
-        return {"root": str(manager.root), "folders": [row for _, row in rows[:20]]}
+    # under_root is defined further down; looked up when called, so granted folders count.
+    folder_list_tool.register(
+        tool=tool, manager=manager, projects_dir=projects_dir, under_root=lambda cwd: under_root(cwd)
+    )
 
     state_seen: dict[str, tuple[str, str]] = {}  # session id -> (state, since)
 
