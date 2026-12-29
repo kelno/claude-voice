@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import renames
+from . import session_names
 
 if TYPE_CHECKING:
     from .store import Store
@@ -21,13 +21,13 @@ if TYPE_CHECKING:
 def take(store: Store, sid: str, name: str) -> None:
     """Session `sid` is called `name` now, so no other session answers to it as a name it had, whatever
     its capitals and asterisk, as names are looked up (renames.find)."""
-    wanted = renames.bare(name).casefold()
+    wanted = session_names.bare(name).casefold()
     gone = [
         old
         for holder, names in store.old_names().items()
         if holder != sid
         for old in names
-        if renames.bare(old).casefold() == wanted
+        if session_names.bare(old).casefold() == wanted
     ]
     with store.db:
         # RULE: a session no longer answers to an old name another session has taken

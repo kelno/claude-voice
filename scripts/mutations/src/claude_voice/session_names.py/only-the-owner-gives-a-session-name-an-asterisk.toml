@@ -1,5 +1,5 @@
 [[rule]]
 name = "only the owner gives a session name an asterisk"
-file = "src/claude_voice/renames.py"
+file = "src/claude_voice/session_names.py"
 find = 'if is_marked\(new\) and not is_marked\(old\):'
 replace = 'if False:'

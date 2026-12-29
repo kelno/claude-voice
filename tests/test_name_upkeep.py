@@ -14,7 +14,7 @@ from mcp.client import Client
 from test_launch import Starter, bridge
 from test_rename import Recorder, call, names, own_pid, write
 
-from claude_voice import every_session, renames
+from claude_voice import every_session, renames, session_names
 from claude_voice.server import build_server
 from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
@@ -225,9 +225,9 @@ async def test_only_the_owner_starts_a_session_under_a_name_with_an_asterisk(wor
 
 
 def test_a_name_cut_short_keeps_its_asterisk():
-    assert renames.clean("x" * 70 + "*") == "x" * 63 + "*"
-    assert renames.shortened("Billing exports" + " x" * 30 + "*", 20) == "Billing exports x x*"
-    assert renames.clean("x" * 70) == "x" * 64
+    assert session_names.clean("x" * 70 + "*") == "x" * 63 + "*"
+    assert session_names.shortened("Billing exports" + " x" * 30 + "*", 20) == "Billing exports x x*"
+    assert session_names.clean("x" * 70) == "x" * 64
 
 
 async def test_a_start_keeps_the_asterisk_of_a_long_name(world):

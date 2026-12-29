@@ -19,7 +19,7 @@ FORKS_OWN = {
     ("api.py", "decide", "self"),
     ("server.py", "decide", "confirmations"),
     ("server.py", "grant", "manager.access"),
-    ("server.py", "refused", "renames"),
+    ("server.py", "refused", "session_names"),
 }
 
 

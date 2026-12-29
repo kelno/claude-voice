@@ -133,6 +133,8 @@ LAYERS = {
             "auto_mode",
             # the secret places routing.py's list adds to upstream's
             "secret_places",
+            # the rules for a session's name
+            "session_names",
         ),
         0,
     ),

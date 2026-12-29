@@ -111,6 +111,7 @@ from . import (
     roster,
     routing,
     session_modes,
+    session_names,
     side_reading,
     sign_in,
     slow_reads,
@@ -3471,7 +3472,7 @@ def build_server(
         """The running session with this name in this folder, if there is one: the name as given, or cut
         as a start cuts a long one."""
         # RULE: a retried start with a long name opens no second session
-        names = {name.strip(), renames.shortened(name.strip(), START_LONGEST)} if name else set()
+        names = {name.strip(), session_names.shortened(name.strip(), START_LONGEST)} if name else set()
         return next((d for d in live_sessions() if d.get("name") in names and d.get("cwd") == str(path)), None)
 
     @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
@@ -3518,7 +3519,7 @@ def build_server(
             path = manager.resolve_folder(folder)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
-        name = renames.clean(name or "") or None
+        name = session_names.clean(name or "") or None
         if name and not owner_chose:
             refuse_name("", name)
         same = running_already(name, path)
@@ -3560,7 +3561,7 @@ def build_server(
     ) -> dict[str, Any]:
         """Start a session in `path` under a free name, where the settings say unless this start
         asks otherwise, and wait until it is listed."""
-        cut = renames.shortened((name or "").strip(), START_LONGEST)
+        cut = session_names.shortened((name or "").strip(), START_LONGEST)
         wanted = renames.unique(cut or f"{path.name}-{secrets.token_hex(2)}", renames.taken(live_sessions()))
         how, started_in, where_note = how_to_start(str(path), wanted, start_in, remote_control)
         named = lambda d: d.get("name") == wanted  # noqa: E731
@@ -4520,9 +4521,9 @@ def build_server(
         if label is not None and not owner_chose:
             # RULE: an agent cannot resume the owner's session under another name
             was = name_before(claude_session_id, listed.get(claude_session_id))
-            if renames.refused(was, renames.clean(label)) == "owners":
+            if session_names.refused(was, session_names.clean(label)) == "owners":
                 raise ToolError(OWNERS_LABEL_REFUSAL.format(name=was))
-            refuse_name(was, renames.clean(label))
+            refuse_name(was, session_names.clean(label))
         original = claude_session_id
         claude_session_id = app_sync.resumed_id(original, desktop_copies())
         if claude_session_id != original:
@@ -5913,7 +5914,7 @@ def build_server(
         show it within seconds, but for one in a window, only the bridge's lists know the new name.
         claude_code is renamed, pending (mid-turn, so the bridge renames it in Claude Code by itself
         once idle), bridge_only, or already (Claude Code had that name), and note says more."""
-        new_name = renames.clean(new_name)
+        new_name = session_names.clean(new_name)
         if not renames.valid(new_name):
             raise ToolError("A session name needs at least one visible character.")
         rows = [d for d in live_sessions() if under_root(d.get("cwd"))]
@@ -5927,7 +5928,7 @@ def build_server(
         if renames.in_use(new_name, rows, but=sid):
             holder = next((d for d in rows if str(d["sessionId"]) != sid and renames.in_use(new_name, [d])), {})
             theirs = str(holder.get("deliver_to") or "")
-            waits = renames.bare(theirs) == renames.bare(new_name)
+            waits = session_names.bare(theirs) == session_names.bare(new_name)
             still = f", {holder['name']!r}, which Claude Code still calls that" if waits else ""
             raise ToolError(f"{new_name!r} is already in use by another session{still}")
         claude_name = address(target)
@@ -5948,11 +5949,11 @@ def build_server(
         names.append(found["name"] if found else None)
         names.append(talk.custom_title if talk else None)
         given = [str(n) for n in names if n]
-        return next((n for n in given if renames.is_marked(n)), given[0] if given else "")
+        return next((n for n in given if session_names.is_marked(n)), given[0] if given else "")
 
     def refuse_name(old: str, new: str) -> None:
-        """Refuse a name an agent may not give without the owner's say (renames.refused)."""
-        why = renames.refused(old, new)
+        """Refuse a name an agent may not give without the owner's say (session_names.refused)."""
+        why = session_names.refused(old, new)
         if why == "asterisk":
             raise ToolError(ASTERISK_REFUSAL.format(name=new))
         if why == "owners":
@@ -6024,7 +6025,7 @@ def build_server(
         For a name without an asterisk, use rename_session instead. The proposal shows on the session's
         row in list_active_sessions and once in each relay's news, for a day or until it is renamed,
         and a later proposal replaces it."""
-        new_name = renames.clean(new_name)
+        new_name = session_names.clean(new_name)
         if not renames.valid(new_name):
             raise ToolError("A session name needs at least one visible character.")
         rows = [d for d in live_sessions() if under_root(d.get("cwd"))]

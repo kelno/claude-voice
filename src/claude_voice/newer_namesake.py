@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from . import renames
+from . import renames, session_names
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -48,7 +48,7 @@ def newer(
     if given is None or not given.get("name"):
         return None
     # RULE: a session given by id answers to its name without its status
-    name = renames.STATUS.sub("", str(given["name"]))
+    name = session_names.STATUS.sub("", str(given["name"]))
     reached = renames.find(rows, name, last_active)
     # RULE: a call by id names a newer session that shares its name
     if reached is None or reached is given:

@@ -10,7 +10,7 @@ The fork's own; it lives apart from upstream's files so a merge from upstream do
 
 from __future__ import annotations
 
-from . import renames
+from . import session_names
 
 # The note under every message relayed into a running session, the one home of what a receiving
 # session needs about it: who sent it, that the owner sees
@@ -120,7 +120,7 @@ ATTACH_OWNER_CHOSE_PARAM = (
 )
 # A start leaves room in Claude Code's 64 characters for the suffix ("-" and 4 hex digits) that
 # keeps its name unique.
-START_LONGEST = renames.LONGEST - 5
+START_LONGEST = session_names.LONGEST - 5
 NAME_CUT = (
     "A session's name is cut to {longest} characters, and this one has the same first {longest} as the name you gave. "
     "If it isn't the session you meant, start yours under a name that differs earlier."
