@@ -1,4 +1,4 @@
-"""Each session's link that opens it in the Claude app, given wherever a session is named to a relay.
+"""Each session's link that opens it, given wherever a session is named to a relay.
 
 Agents kept building the link by hand from Claude Code's job records, and new sessions had to be taught
 how (owner, 2026-11-19: "if sessions need to be explained, that's an issue in general"). So the bridge

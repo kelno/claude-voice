@@ -749,14 +749,14 @@ Sessions
   with its history (copied_to on the original names the copy), so give work
   to the copy. A session the owner archives in the Claude app is stopped by
   the bridge at once, because archiving is how the owner stops one.
-- Sessions the bridge starts or resumes are on Remote Control and in the
-  desktop app's sidebar, so the owner can open them on the phone or at the PC
-  and take over. A session on Remote Control carries app_url, the link that
-  opens it in the Claude app in one tap (list_active_sessions,
-  start_active_session, attach_conversation). When you name a session to the
-  owner, give that link as text in the chat, and in voice say aloud only that
-  it's there. Never build one yourself, because a session without app_url has
-  no link yet, or none at all when it isn't on Remote Control.
+- Sessions the bridge starts or resumes are on Remote Control, so the owner
+  can open them on the phone or at the PC and take over. A session on Remote
+  Control carries app_url, the link that opens it in one tap
+  (list_active_sessions, start_active_session, attach_conversation). When you
+  name a session to the owner, give that link as text in the chat, and in
+  voice say aloud only that it's there. Never build one yourself, because a
+  session without app_url has no link yet, or none at all when it isn't on
+  Remote Control.
 - side_chat marks a "btw: ..." aside the owner opened from a desktop session,
   so give it no work unless asked.
 - A session name with an asterisk, such as Billing*, is the owner's, which
@@ -3870,9 +3870,8 @@ def build_server(
     ) -> dict[str, Any]:
         """Start new work as a session in a folder, on Remote Control on phone and PC.
         It is listed at once, so ask_active_session reaches it, and has no window unless the
-        settings say otherwise. app_url is the link that opens it in the Claude app, and when Remote
-        Control is slow to give it one, it is missing here and list_active_sessions has it a few
-        seconds later."""
+        settings say otherwise. app_url is the link that opens it, and when Remote Control is slow to
+        give it one, it is missing here and list_active_sessions has it a few seconds later."""
         checked_model_and_effort(model, effort)
         folder_created = made_folder(folder) if create_folder else False
         try:
@@ -4683,8 +4682,7 @@ def build_server(
         "terminal" or "background" (no window).
         side_chat marks a desktop aside.
         number is the short number any tool taking a session also takes.
-        app_url, on a session on Remote Control (offline_in_app ones too), is the link that opens it in the
-        Claude app.
+        app_url, on a session on Remote Control (offline_in_app ones too), is the link that opens it.
         A session outside the folders open to the bridge (the root and what's under it, and those opened with
         open_folder, while being open in an app doesn't count) shows only its name, folder, status and app_url,
         with access "folder_not_open" (open_folder opens it once the owner confirms) or "folder_closed" (inside
@@ -4877,7 +4875,7 @@ def build_server(
         to it once the bridge runs it, and one the bridge copied already resumes that copy.
         In those cases, or should Claude Code start a copy itself, copied_from names the original, which you say
         to the owner.
-        claude_code_note is Claude Code's own remark, and app_url is the link that opens it in the Claude app."""
+        claude_code_note is Claude Code's own remark, and app_url is the link that opens it."""
         # All of them, since one of any age can be resumed, and off the event loop: reading them takes
         # over half a second for the 2,100 on the owner's PC.
         # RULE: a conversation is resumed however many are newer

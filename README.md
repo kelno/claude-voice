@@ -552,14 +552,14 @@ voice_app = 120
 default = 60
 ```
 
-A session the bridge starts runs in the background with Remote Control, so the
-Claude app on your phone and the desktop app's sidebar can open it, with no
-terminal needed. With `launch = "terminal"` it opens in a terminal window on
-your desktop instead, so you can watch it and type into it; without a desktop
-that is tmux (`tmux attach` reaches it), and with no terminal at all it falls
-back to the background. The companion app's settings page changes
-`remote_control` and where sessions start, and one start can ask otherwise for
-`remote_control` only; the terminal command is set only here.
+A session the bridge starts runs in the background with Remote Control, so you
+can open it on your phone or at the PC, with no terminal needed. With
+`launch = "terminal"` it opens in a terminal window on your desktop instead, so
+you can watch it and type into it; without a desktop that is tmux (`tmux attach`
+reaches it), and with no terminal at all it falls back to the background. The
+companion app's settings page changes `remote_control` and where sessions start,
+and one start can ask otherwise for `remote_control` only; the terminal command
+is set only here.
 
 Each kind of client is answered within its own time budget, set in a `[budgets]`
 section. The Claude app drops a tool call after about 30 seconds, and its clock
