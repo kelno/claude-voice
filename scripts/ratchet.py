@@ -220,6 +220,8 @@ LAYERS = {
             "jobs",
             "handles",
             "tool_texts",
+            # the Unix socket the permission hook reaches the bridge on
+            "hook_socket",
             "install",
             "setup",
             "shipped",

@@ -18,7 +18,6 @@ import hmac
 import ipaddress
 import json
 import logging
-import re
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
@@ -30,6 +29,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import answers, boxes, calllog, prompts
+from .hook_socket import HOOK_ROUTES, over_unix_socket
 from .page_secret import PageSecret
 
 COOKIE = "cv_ui"
@@ -54,9 +54,6 @@ SESSION_TOOLS = TALK_TOOLS | LOOK_TOOLS
 
 TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 PRIVATE_PATHS = ("/api/", "/ui")
-# What the permission hook asks the bridge over its socket (phone_hook.HttpBridge): open a prompt,
-# wait on it, close it.
-HOOK_ROUTES = re.compile(r"POST /api/v1/prompts|GET /api/v1/prompts/[^/]+/wait|POST /api/v1/prompts/[^/]+/close")
 
 
 def caller_address(scope: Scope) -> str:
@@ -79,15 +76,6 @@ def caller_address(scope: Scope) -> str:
             if last:
                 return last
     return peer
-
-
-def over_unix_socket(scope: Scope) -> bool:
-    """Whether a request came over a Unix socket, which has no peer address and no port."""
-    return (
-        scope.get("type") in ("http", "websocket")
-        and scope.get("client") is None
-        and (scope.get("server") or ("", 0))[1] is None
-    )
 
 
 def from_tailnet_or_here(address: str) -> bool:

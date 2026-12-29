@@ -14,7 +14,6 @@ import os
 import re
 import secrets
 import socket
-import stat
 import sys
 import threading
 import time
@@ -111,7 +110,6 @@ from . import (
     roles,
     roster,
     routing,
-    safefile,
     session_modes,
     side_reading,
     sign_in,
@@ -137,6 +135,7 @@ from . import inbox as inboxes  # the module; build_server's parameter is named 
 from .background_launcher import BackgroundLauncher, Launcher, Resumed, StartWatch
 from .grants import Grants
 from .harness.claude_code import ClaudeCode
+from .hook_socket import hook_listener
 from .metrics import METRICS
 from .oauth import ACCESS_TTL, MIN_ACCESS_TTL, SCOPE, OAuthProvider, PublicClientMetadata
 from .presence import Presence
@@ -7682,46 +7681,6 @@ def web_server(
     )
     if hook_socket is not None:
         # The bridge's own port is bound first: a second bridge on it stops there, before the hook's socket.
-        hook = _hook_listener(hook_socket)
+        hook = hook_listener(hook_socket)
         sockets += [hook] if hook is not None else []
     return WebServer(uvicorn.Server(config), sockets)
-
-
-def _hook_listener(path: Path) -> socket.socket | None:
-    """The bound Unix socket the permission hook reaches the bridge on, in a folder only the owner
-    can open (ADR-CV-113). None when it can't be had, which is logged: the hook then can't reach the
-    bridge, and Claude Code shows its own box."""
-    try:
-        # RULE: the bridge serves the hook on a socket only the owner can open
-        safefile.private_folder(path.parent)
-        if path.exists() or path.is_symlink():
-            # A second bridge, a test run or a dev one, would take every hook from the live bridge,
-            # and leave them a dead socket once stopped (the review of 2026-12-18).
-            # RULE: a bridge leaves a hook socket another bridge serves alone
-            if not _left_by_a_stopped_bridge(path):
-                raise FileExistsError(f"{path} is served by another bridge, or isn't a socket")
-            path.unlink()
-        bound = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            bound.bind(str(path))
-            path.chmod(0o600)
-        except OSError:
-            bound.close()
-            raise
-        return bound
-    # RULE: the bridge starts even when the hook's socket can't be set up
-    except OSError as missing:
-        log.error("no socket for the permission hook, so no background prompt is answered: %s", missing)
-        return None
-
-
-def _left_by_a_stopped_bridge(path: Path) -> bool:
-    """Whether `path` is a socket nothing listens on any more."""
-    if not stat.S_ISSOCK(path.lstat().st_mode):
-        return False
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        try:
-            probe.connect(str(path))
-        except ConnectionRefusedError:
-            return True
-    return False
