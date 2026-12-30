@@ -197,6 +197,7 @@ async def test_a_result_that_took_a_while_says_where_a_late_one_comes_from(tmp_p
     _, srv = bridge(tmp_path, root, live, FakeClaude(), target=target)
     async with Client(srv) as c:
         slow = await c.call_tool("wait_for_session", {"session": "billing-ab", "wait_seconds": 60})
+        monkeypatch.setattr(bridge_server, "LATE_SECONDS", 60)  # a listing can take over 0.1 s on a busy PC
         quick = await call(c, "list_active_sessions")
     assert "_deferred_result_for" in slow.structured_content["late"]
     assert "_deferred_result_for" in slow.content[0].text
