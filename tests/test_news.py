@@ -75,10 +75,11 @@ def world(tmp_path):
 
 
 @contextlib.asynccontextmanager
-async def bridge(tmp_path, desk, store, *others, lands=True, budget=0.3, read=None, **options):
+async def bridge(tmp_path, desk, store, *others, lands=True, budget=5, read=None, **options):
     """The bridge over HTTP, as the Claude app reaches it, for one desk session or more; with
     `lands` false, a message said delivered never shows in the session's conversation; `budget`
-    is how long a call may wait; `read` replaces how a conversation is read."""
+    is how long a call may wait, its delivery included, so short only where a wait has to run out;
+    `read` replaces how a conversation is read."""
     root = Path(desk.cwd).parent
     desks = {d.sid: d for d in (desk, *others)}
 
@@ -125,6 +126,15 @@ async def served(tmp_path, world):
     root, live = world
     desk = Desk(live, str(root / "billing"))
     async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db")) as url:
+        yield url, desk
+
+
+@pytest.fixture
+async def short_waits(tmp_path, world):
+    """The bridge with one desk session, for a wait that has to run out."""
+    root, live = world
+    desk = Desk(live, str(root / "billing"))
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), budget=0.3) as url:
         yield url, desk
 
 
@@ -250,8 +260,8 @@ async def test_progress_while_the_session_works_is_not_news(served):
     assert done["news"] == "[Juniper] billing-ab (idle): reply to you, read with after=1"
 
 
-async def test_a_question_still_unanswered_when_ask_returns_is_a_reply_later(served):
-    url, desk = served
+async def test_a_question_still_unanswered_when_ask_returns_is_a_reply_later(short_waits):
+    url, desk = short_waits
     http, client = conversation(url)
     async with http, client as c:
         asked = await call(c, "ask_active_session", session="billing-ab", message="Is the export done?")
@@ -261,11 +271,11 @@ async def test_a_question_still_unanswered_when_ask_returns_is_a_reply_later(ser
     assert out["news"] == f"[Juniper] billing-ab (idle): reply to you, read with after={asked['next_after']}"
 
 
-async def test_a_question_follows_its_session_from_its_delivery(served):
+async def test_a_question_follows_its_session_from_its_delivery(short_waits):
     # A question may now wait up to the caller's limit, in the Claude app in the background; a wait
     # with no session named, made meanwhile, answered "nothing_to_wait_for", so the relay could tell
     # the owner nothing was pending while the session was answering (the branch's review, 2026-11-14).
-    url, desk = served
+    url, desk = short_waits
     http, client = conversation(url)
     async with http, client as c:
         desk.set("busy")
@@ -760,7 +770,7 @@ async def test_a_wait_by_name_and_the_news_agree_on_a_turn_that_ended_silent(tmp
     monkeypatch.setattr(following, "SILENT_SECONDS", 1.5)
     root, live = world
     desk = Desk(live, str(root / "billing"))
-    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), budget=5) as url:
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db")) as url:
         http, client = conversation(url)
         async with http, client as c:
             sent = await call(c, "message_active_session", session="billing-ab", message="Run the export.")
@@ -775,7 +785,7 @@ async def test_a_wait_by_name_without_after_waits_for_the_reply_a_follow_expects
     monkeypatch.setattr(following, "SILENT_SECONDS", 1.5)
     root, live = world
     desk = Desk(live, str(root / "billing"))
-    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), budget=5) as url:
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db")) as url:
         http, client = conversation(url)
         async with http, client as c:
             await call(c, "message_active_session", session="billing-ab", message="Run the export.")
@@ -784,10 +794,10 @@ async def test_a_wait_by_name_without_after_waits_for_the_reply_a_follow_expects
 
 
 @pytest.mark.parametrize("given", [False, True])
-async def test_a_wait_by_name_does_not_end_on_a_message_older_than_the_relay_s(served, given):
+async def test_a_wait_by_name_does_not_end_on_a_message_older_than_the_relay_s(short_waits, given):
     """The end of the turn before came back as the final reply to a message the session had just been
     sent, beside a next step to wait for its reply."""
-    url, desk = served
+    url, desk = short_waits
     http, client = conversation(url)
     async with http, client as c:
         first = await call(c, "message_active_session", session="billing-ab", message="First.")
@@ -838,8 +848,8 @@ async def test_a_session_handed_over_that_ends_silent_is_read_before_the_owner_i
     assert "your message" not in out["next_step"]
 
 
-async def test_a_session_at_rest_a_moment_before_its_reply_is_still_waited_for(served):
-    url, _desk = served
+async def test_a_session_at_rest_a_moment_before_its_reply_is_still_waited_for(short_waits):
+    url, _desk = short_waits
     http, client = conversation(url)
     async with http, client as c:
         await call(c, "message_active_session", session="billing-ab", message="Run the export.")
@@ -862,10 +872,10 @@ async def test_the_result_where_following_ends_says_there_is_nothing_left_to_fol
     assert "next_step" not in later
 
 
-async def test_a_follow_that_ends_on_a_session_still_working_says_more_may_come(served):
+async def test_a_follow_that_ends_on_a_session_still_working_says_more_may_come(short_waits):
     # The reply to the relay is read, but the owner typed in the session meanwhile and it is on
     # that turn now: "nothing left to follow" made the relay stop reading what came next (F123).
-    url, desk = served
+    url, desk = short_waits
     http, client = conversation(url)
     async with http, client as c:
         sent = await call(c, "message_active_session", session="billing-ab", message="Run the export.")
@@ -1108,7 +1118,7 @@ async def test_a_question_not_in_view_shows_what_the_session_wrote_before_its_fi
     # review of 2026-12-05).
     root, live = world
     desk = Desk(live, str(root / "billing"))
-    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), lands=False, budget=5) as url:
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), lands=False) as url:
         http, client = conversation(url)
         async with http, client as c:
             desk.set("busy")
@@ -1128,7 +1138,7 @@ async def test_a_question_not_in_view_cuts_what_came_before_its_final_words_like
     # second review of 2026-12-05): only the final words come whole.
     root, live = world
     desk = Desk(live, str(root / "billing"))
-    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), lands=False, budget=5) as url:
+    async with bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), lands=False) as url:
         http, client = conversation(url)
         async with http, client as c:
             desk.set("busy")
@@ -1247,8 +1257,8 @@ async def test_a_reply_written_between_the_relay_s_last_read_and_its_next_send_h
     assert refused["status"] == "reply_unread" and refused["read_from"] == 3 and stopped == []
 
 
-async def test_a_wait_on_all_followed_sessions_runs_out_while_they_work(served):
-    url, desk = served
+async def test_a_wait_on_all_followed_sessions_runs_out_while_they_work(short_waits):
+    url, desk = short_waits
     http, client = conversation(url)
     async with http, client as c:
         await call(c, "message_active_session", session="billing-ab", message="Run the export.")
@@ -1282,10 +1292,10 @@ async def test_a_session_paused_on_the_owner_wakes_a_wait_once(served):
     assert "billing-ab waits on the owner's answer" in second["next_step"]
 
 
-async def test_a_wait_with_no_length_given_runs_to_the_caller_s_limit(served):
+async def test_a_wait_with_no_length_given_runs_to_the_caller_s_limit(short_waits):
     # The long wait is the plan in the Claude app: it goes to the background and its result wakes
     # the relay, so the relay shouldn't have to pick a length (owner, 2026-11-11).
-    url, desk = served
+    url, desk = short_waits
     http, client = conversation(url)
     async with http, client as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
@@ -1298,10 +1308,10 @@ async def test_a_wait_with_no_length_given_runs_to_the_caller_s_limit(served):
     assert out["status"] == "still_working" and took >= 0.3  # the test bridge's limit is 0.3 s
 
 
-async def test_a_question_with_no_length_given_waits_to_the_caller_s_limit(served):
+async def test_a_question_with_no_length_given_waits_to_the_caller_s_limit(short_waits):
     # As a wait does: in the Claude app a short one crossed the app's ~10 s mark anyway, then woke
     # the relay with "still_working" only for it to wait again (bridge log, 2026-11-06 to 11-14).
-    url, desk = served
+    url, desk = short_waits
     http, client = conversation(url)
     async with http, client as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}

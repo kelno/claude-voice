@@ -55,7 +55,7 @@ async def reached(tmp_path, world, slow=0.0, **options):  # noqa: F811
         return list(desk.transcript)
 
     async with (
-        bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), read=read, budget=5, **options) as url,
+        bridge(tmp_path, desk, Store(tmp_path / "bridge.db"), read=read, **options) as url,
         httpx.AsyncClient(base_url=url, timeout=10) as app,
     ):
         yield app, desk
