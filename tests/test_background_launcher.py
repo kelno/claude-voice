@@ -99,7 +99,8 @@ def test_a_start_stuck_at_a_claude_code_prompt_is_told_from_a_question_the_sessi
 
 def test_the_server_reaches_background_sessions_only_through_the_launcher():
     """A way round it is one more place to change when a session runs some other way, a function handed
-    on by its name as much as one called. Each name below is there to build the one launcher."""
+    on by its name as much as one called. Each name below is there to build the one launcher; the tools
+    in serve/ would be handed it, so they add none."""
     tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
     build = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_server")
     looks = {"needs_before", "waiting_at_start", "still_waiting", "blocked"}
@@ -107,7 +108,9 @@ def test_the_server_reaches_background_sessions_only_through_the_launcher():
     ways = {f"start_blocked.{look}" for look in looks} | {"jobs.rename_job", "BackgroundLauncher", "JobWatch"}
     for way in ("start_background", "stop_background", "wake_background", "background_jobs"):
         ways |= {way, f"jobs.{way}", f"transcripts.{way}"}
-    names = (n for line in build.body for n in ast.walk(line) if isinstance(n, ast.Name | ast.Attribute))
+    tools = [ast.parse(f.read_text(encoding="utf-8")) for f in (Path(server.__file__).parent / "serve").glob("*.py")]
+    assert tools
+    names = (n for code in [*build.body, *tools] for n in ast.walk(code) if isinstance(n, ast.Name | ast.Attribute))
     used = Counter(ast.unparse(n) for n in names if isinstance(n.ctx, ast.Load) and ast.unparse(n) in ways)
     assert used == {
         "background_jobs": 2,
