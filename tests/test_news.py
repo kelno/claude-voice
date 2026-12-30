@@ -16,6 +16,7 @@ import contextlib
 import json
 import os
 import re
+import socket
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,7 +30,7 @@ from live_files import live_session, session_pid
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
-from test_server import TOKEN, free_port
+from test_server import TOKEN
 
 from claude_voice import config, following
 from claude_voice.oauth import OAuthProvider
@@ -92,7 +93,8 @@ async def bridge(tmp_path, desk, store, *others, lands=True, budget=5, read=None
     if store.get_setting("relay_handles") is None:
         # The handles the tests pass, as if the bridge had handed them out.
         store.set_setting("relay_handles", {h: {"used": time.time(), "sessions": {}} for h in KNOWN})
-    port = free_port()
+    listener = socket.create_server(("127.0.0.1", 0))  # held from here, so no other test takes its port
+    port = listener.getsockname()[1]
     oauth = OAuthProvider(store, TOKEN, f"http://127.0.0.1:{port}", static_token=TOKEN)
     m = SessionManager(store, project_root=root, client_factory=FakeClaude())
     server = build_server(
@@ -109,8 +111,8 @@ async def bridge(tmp_path, desk, store, *others, lands=True, budget=5, read=None
         ),
         **options,
     )
-    uv = uvicorn.Server(uvicorn.Config(build_app(server), port=port, log_level="warning"))
-    task = asyncio.create_task(uv.serve())
+    uv = uvicorn.Server(uvicorn.Config(build_app(server), log_level="warning"))
+    task = asyncio.create_task(uv.serve(sockets=[listener]))
     while not uv.started:  # noqa: ASYNC110 - uvicorn exposes no event
         await asyncio.sleep(0.01)
     try:
