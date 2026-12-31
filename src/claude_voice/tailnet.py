@@ -11,6 +11,18 @@ TAILNET = ipaddress.ip_network("100.64.0.0/10")
 PING_SECONDS = 2
 
 
+def ip_of(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """`address` as an IP address, an IPv4 one mapped into IPv6 by its IPv4 form, or None. A
+    dual-stack listener hands IPv4 calls over mapped, as ::ffff:127.0.0.1; older Python releases
+    do not count that as loopback, and none places a mapped tailnet address in the tailnet."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return None
+    # RULE: an IPv4 address mapped into IPv6 is judged by its IPv4 form
+    return ip.ipv4_mapped or ip if isinstance(ip, ipaddress.IPv6Address) else ip
+
+
 def on_tailnet(address: str) -> bool:
     """Whether `address` is a tailnet address (100.64.0.0/10)."""
     try:
@@ -31,6 +43,18 @@ def whois(address: str) -> tuple[str, str] | None:
         return str(node["StableID"]), str(node.get("ComputedName") or node["Name"].split(".")[0])
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         return None
+
+
+def own_name() -> str | None:
+    """This machine's full name on the tailnet, as Tailscale gives it, or None when it gives none."""
+    try:
+        out = subprocess.run(
+            ["tailscale", "status", "--json"], check=True, capture_output=True, text=True, timeout=5
+        ).stdout
+        name = str(json.loads(out)["Self"]["DNSName"]).rstrip(".")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    return name or None
 
 
 def ping(address: str) -> bool:

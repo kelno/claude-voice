@@ -1,0 +1,168 @@
+# The groups of the bridge an owner can switch off with `[features] off = [...]`
+# in the settings file (ADR-CV-029, docs/features.md).
+#
+# Each group is written here once: its tools, its lines in the voice's default
+# rules (by rule name), its web routes, its sockets and its background watchers.
+# A group that is off is gone whole: no older setting brings a part of it back.
+#
+# Every tool the bridge registers is in exactly one group or in [core]; a test
+# fails when a new tool is in neither. The safeguards are not here: they are a
+# closed list in features.py, and no group may hold one of their parts.
+
+[core]
+# Tools no setting switches off.
+tools = [
+    "ask_active_session",
+    "ask_forked_session",
+    "check_dependencies",
+    "digest_session",
+    "fleet_recap",
+    "guide",
+    "hand_to_desktop",
+    "health",
+    "list_active_sessions",
+    "list_claude_conversations",
+    "list_projects",
+    "message_active_session",
+    "message_forked_session",
+    "peek_session",
+    "read_forked_session",
+    "read_session_output",
+    "refresh_session_summary",
+    "rename_session",
+    "request_access",
+    "revoke_access",
+    "search_session_history",
+    "session_tree",
+    "side_question",
+    "start_active_session",
+    "stop_active_session",
+    "update_bridge",
+    "update_changes",
+    "update_status",
+    "wait_for_session",
+    "whats_new",
+]
+
+[groups.inner_sessions]
+about = "the sessions run inside the bridge: started, given tasks, recapped, approved and closed by voice"
+# With this group off no session runs inside the bridge: none is started, attached
+# or given a task, and the voice is not told the flow for them. Sessions in a
+# terminal or the desktop app are not this group; they are still listed, read,
+# messaged and asked as before.
+tools = [
+    "approve",
+    "attach_conversation",
+    "cancel",
+    "close_session",
+    "create_session",
+    "deny",
+    "list_sessions",
+    "send_task",
+    "session_recap",
+]
+rules = ["inner_flow", "approve_pending"]
+routes = []
+sockets = []
+watchers = []
+
+[groups.chosen_session]
+about = "the chosen session: the one session the owner picks to talk to, by voice or on the phone page"
+# With this group off no choice is read or made: the tools are not offered, the
+# page's list of sessions names none, and its route for the choice answers that
+# it is switched off, once the caller has signed in.
+tools = [
+    "get_active_session",
+    "set_active_session",
+]
+rules = []
+routes = ["/api/v1/active"]
+sockets = []
+watchers = []
+
+[groups.refused]
+about = "the refused-call queue: calls the permission rules refused, offered to the owner for a yes"
+# With this group off no queue is kept: the hook's record socket never opens,
+# the page's routes for the queue answer that it is switched off, and a refused
+# call stays refused. The permission rules that refuse it are a safeguard.
+tools = []
+rules = []
+routes = ["/api/v1/refused", "/api/v1/refused/{row}"]
+sockets = ["records"]
+watchers = ["refusal queue"]
+
+[groups.mailbox]
+about = "the mailbox: replies sessions send back to the voice, kept until they are read out"
+# With this group off no reply is kept and list_replies is not offered; a reply
+# still shows on the phone page's stream, but the voice's tools carry none.
+tools = ["list_replies"]
+rules = []
+routes = []
+sockets = []
+watchers = []
+
+[groups.questions]
+about = "the questions: a session's question to the owner, read and answered by voice or on the phone"
+# With this group off the voice is not offered these tools nor told how to answer,
+# and the bridge holds no question, so the hook steps aside and the terminal asks.
+# The spoken yes before a risky action is a safeguard and stays.
+tools = [
+    "answer_question",
+    "list_pending_approvals",
+]
+rules = ["answer_questions"]
+routes = []
+sockets = []
+watchers = []
+
+[groups.roles]
+about = "the roles: sessions the bridge starts for a programme's roles, and their claims"
+# With this group off no role starts by any path: not by start_role, the phone
+# page, cv up, nor a resume. The claims door never opens, the watchers of roles
+# do not run, and no session placed as a manager is told anything. A session
+# started by hand or with create_session is not a role, and still starts.
+tools = [
+    "claims_list",
+    "start_role",
+]
+rules = []
+routes = [
+    "/api/v1/roles",
+    "/api/v1/roles/{role}/start",
+]
+sockets = ["claims"]
+watchers = ["role stall", "builders with no record"]
+
+[groups.org]
+about = "the org chart: the voice's and the phone page's view of who handles what"
+# With this group off the voice has no org_chart tool, is not told to read it,
+# and the phone page's org routes answer that they are switched off. The bridge
+# still reads the programme files, since the roles place their sessions by them.
+tools = ["org_chart"]
+rules = ["who_handles_what"]
+routes = [
+    "/api/v1/org",
+    "/api/v1/org/{programme}",
+]
+sockets = []
+watchers = []
+
+[groups.plugins]
+about = "the plugins: other MCP servers whose approved tools the voice calls through the bridge"
+# With this group off no plugin starts, whatever the settings file lists, and
+# none of these tools is offered. Approving a plugin by typing its name in a
+# terminal is a safeguard and stays.
+tools = [
+    "developer_mode_confirm",
+    "developer_mode_off",
+    "developer_mode_request",
+    "plugin_approve_confirm",
+    "plugin_approve_request",
+    "plugin_restart",
+    "plugins_status",
+    "use_read_tool",
+]
+rules = []
+routes = []
+sockets = []
+watchers = []

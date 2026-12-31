@@ -20,7 +20,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -281,22 +281,31 @@ def pending_tool(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -
     if tail is None:
         return None
     asked: dict[str, str] = {}
-    for line in tail:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if entry.get("isSidechain"):
-            continue
-        for block in (entry.get("message") or {}).get("content") or []:
-            if not isinstance(block, dict):
-                continue
+    for entry in _main_turns(tail):
+        for block in _blocks(entry):
             if block.get("type") == "tool_use":
                 asked[str(block.get("id"))] = str(block.get("name"))
             elif block.get("type") == "tool_result":
                 asked.pop(str(block.get("tool_use_id")), None)
     pending = [name for name in asked.values() if name != "AskUserQuestion"]
     return pending[-1] if pending else None
+
+
+def _main_turns(lines: Iterable[str]) -> Iterator[Any]:
+    """Each line that reads as JSON, in the order given, leaving out helper agents' lines."""
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("isSidechain"):
+            continue
+        yield entry
+
+
+def _blocks(entry: Any) -> list[dict[str, Any]]:
+    """The content blocks of one transcript entry's message."""
+    return [b for b in (entry.get("message") or {}).get("content") or [] if isinstance(b, dict)]
 
 
 def first_sentence(text: str, max_chars: int = 160) -> str:
@@ -327,18 +336,10 @@ def doing_line(session_id: str, cwd: str, projects_dir: Path = PROJECTS_DIR) -> 
     tail = _tail(transcript_path(projects_dir, cwd, session_id))
     if tail is None:
         return ""
-    for line in reversed(tail):
-        try:
-            entry = json.loads(line)
-        except ValueError:
+    for entry in _main_turns(reversed(tail)):
+        if entry.get("type") != "assistant":
             continue
-        if entry.get("type") != "assistant" or entry.get("isSidechain"):
-            continue
-        texts = [
-            b.get("text", "")
-            for b in (entry.get("message") or {}).get("content") or []
-            if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip()
-        ]
+        texts = [b.get("text", "") for b in _blocks(entry) if b.get("type") == "text" and b.get("text", "").strip()]
         if texts:
             return first_sentence(texts[-1])
     return ""
@@ -468,19 +469,9 @@ def _lean(raw: bytes) -> Any:
     if entry.get("isMeta") and (entry.get("origin") or {}).get("kind") not in ("peer", "channel"):
         return None
     message = entry.get("message") or {}
-    content = message.get("content")
-    # RULE: a transcript keeps only what a person reads not tool output
-    if isinstance(content, list):
-        content = [
-            {"type": "text", "text": b.get("text", "")}
-            if b.get("type") == "text"
-            else {"type": "tool_use", "name": b.get("name", "?")}
-            for b in content
-            if isinstance(b, dict) and b.get("type") in ("text", "tool_use")
-        ]
     return SimpleNamespace(
         type=entry["type"],
-        message={"role": message.get("role"), "content": content},
+        message={"role": message.get("role"), "content": _readable(message)},
         stop=message.get("stop_reason"),  # Claude's: "tool_use" mid-turn, "end_turn" at its end
         error=entry.get("error"),
         # Claude Code records no origin on a compaction's summary, which it writes as a user turn itself.
@@ -492,6 +483,21 @@ def _lean(raw: bytes) -> Any:
         at=entry.get("timestamp"),
         ended=ended,
     )
+
+
+def _readable(message: dict[str, Any]) -> Any:
+    """A message's content as a person reads it: its text, and the names of the tools used."""
+    content = message.get("content")
+    # RULE: a transcript keeps only what a person reads not tool output
+    if isinstance(content, list):
+        content = [
+            {"type": "text", "text": b.get("text", "")}
+            if b.get("type") == "text"
+            else {"type": "tool_use", "name": b.get("name", "?")}
+            for b in content
+            if isinstance(b, dict) and b.get("type") in ("text", "tool_use")
+        ]
+    return content
 
 
 def _completion_note(entry: dict[str, Any]) -> list[str]:

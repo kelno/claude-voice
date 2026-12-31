@@ -11,9 +11,57 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - When a new app signs up to the bridge while another app is still signed in, the log says so.
   It names the app and where its sign-in returns. Nothing is refused yet: this is the report
   step before the bridge closes sign-up once the owner's app is in (#624).
+- The settings' `[connect]` names the apps that may sign in from outside (ADR-CV-030,
+  docs/connect.md). With none, the one app is the Claude app, with its documented return
+  address. An app is judged by its return address, character for character. `loopback` is off
+  unless named, and counts only for a sign-up from this computer. A bad `[connect]` stops the
+  bridge at start with the reason. For now a sign-up or sign-in the list would refuse is only
+  logged, with the app's name cut short and the host it returns to.
 - `claude-voice check` and `setup --check` say when typing `claude-voice` in a shell would not
   run the program being checked: either nothing answers to the name, or another copy does.
   The note gives the `ln -sf` that links it into `~/.local/bin`. It never fails either check.
+- The phone page can sign in with a link that works once and for ten minutes (ADR-CV-028).
+  The link is keyed by a key drawn from the current page secret, so a kept copy of it signs
+  nothing in later. Two sign-ins with one link at once let only one in. A wrong link counts
+  against the same five tries as a wrong secret.
+- `claude-voice page-secret new` draws that link as a QR code on the terminal, above the text
+  secret, and wipes both from the screen and its scrollback after Enter. Inside tmux or GNU
+  screen it warns first and shows only the code, never the secret. With no tailnet name from
+  Tailscale, it shows only the secret and says why; inside tmux or screen it then makes no
+  new secret. A forged or late link never takes up the real link's number.
+- An owner can switch parts of the bridge off in the settings, with `[features] off = [...]`
+  (ADR-CV-029, docs/features.md). The first group is `plugins`: with it off, no plugin starts
+  and none of the plugin tools is offered. That holds even when the settings list a plugin or
+  set `[voice] dispatcher = true`. An unknown name, another key, or a value that is not a list
+  of names stops the bridge at start with the reason. The safeguards, such as signing in and
+  the spoken yes, are a closed list that no setting can switch off. `health` and
+  `check_dependencies` name the groups that are off.
+- A second group, `chosen_session`, can be switched off. Then the voice has no tool to read or
+  pick the chosen session, and a choice kept from before is never used. The phone page's
+  `/api/v1/active` answers that it is switched off. A route of any group that is off answers so
+  only after sign-in, and each refusal leaves one line in the call log.
+- A third group, `refused`, can be switched off. Then the bridge keeps no queue of refused
+  calls and opens no socket for the hook's records, and the page's `/api/v1/refused` routes
+  answer that they are switched off. A refused call stays refused.
+- A fourth group, `mailbox`, can be switched off. Then no reply a session sends back is kept
+  for the voice, and `list_replies` is not offered. The phone page still shows each reply.
+- A fifth group, `questions`, can be switched off. Then the voice has no tool to list or
+  answer a session's question, nor its rule for answering one. The bridge holds no question,
+  so the terminal asks it. Approvals still reach the phone, and the spoken yes stays.
+- A sixth group, `roles`, can be switched off. Then no role starts by any path: not by
+  `start_role`, the phone page, a resume or `cv up`. The claims tool is gone, the claims door
+  never opens, and the watchers of roles tell no one. No session placed as a manager is told
+  of a waiting question; the voice still is. Other sessions still start. `[sessions]
+  max_workers` limits only builder roles, so with roles off it has no effect.
+- A seventh group, `org`, can be switched off: then the voice has no `org_chart` tool and no
+  rule to call it, and the page's org chart routes answer that they are switched off. A role is
+  placed by the chart, so `roles` goes off with it, however the settings are built. Roles off
+  alone keep the chart.
+- An eighth group, `inner_sessions`, can be switched off. Then no session runs inside the
+  bridge: the tools that start, attach, task, recap, approve and close one are gone, and so are
+  the voice's lines on how to use them. Sessions in a terminal are listed and messaged as before.
+- The voice's rule on handing a task to another session no longer names the tools to use, and
+  the `whats_new` description no longer names `list_pending_approvals`, since either can be off.
 - Both safety hooks now start through one small start file that loads the hook inside a try.
   A hook whose own file cannot be loaded refuses every command, says to tell the manager, and
   leaves a box log line the doctor counts. Run `claude-voice permissions` once to write the
@@ -188,6 +236,16 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `claude-voice check --transport http` run inside a session the bridge started fails the secret
+  check, since such a session is given no secret. Its fix now says so, and names the env file the
+  bridge and the phone hook read the secret from.
+- Behind a listener that takes IPv4 and IPv6 alike, an IPv4 call arrives mapped, as
+  `::ffff:127.0.0.1`. Older Python releases do not count that as loopback, and none places a
+  mapped tailnet address in the tailnet, so the bridge refused such a call as another machine's.
+  An IPv4 address mapped into IPv6 is now judged by its IPv4 form, for this computer and the
+  tailnet alike. The usage page labels such a call from this computer the same way.
+- A call that auto mode's classifier refuses now reaches the owner's queue of refusals, as a
+  refusal in dontAsk mode already did (#411). The classifier's reason is never kept.
 - A clone checked out with CRLF line endings, as Git for Windows does by default, no longer
   reads to an update as full of local changes. Every text file now checks out with LF, set in
   the repository's own `.gitattributes` (#691).
@@ -279,6 +337,9 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- Every page the bridge serves, the sign-in page and the phone page among them, tells the
+  browser never to show it inside another site's page. Such a site could lay its own buttons
+  over the page and have the owner click or type into it unseen.
 - An internal error in the session hook or the push guard is answered with a refusal.
   The refusal names the kind of error and says what to do: run the command in a simpler
   form, or tell the manager. This holds for every command, removals and issues included.

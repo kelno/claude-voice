@@ -54,6 +54,10 @@ runs from, so the file is only needed to change something:
     [voice]                                     # the voice call's own tools (#405)
     dispatcher = true                           # false drops use_read_tool from the list
 
+    [features]                                  # groups of the bridge switched off (ADR-CV-029)
+    off = ["plugins"]                           # default: none; off wins over every key above,
+                                                # and a safeguard cannot be named here
+
     [refused]                                   # a refused call, run once (docs/event-api.md)
     yes_from_phone = false                      # whether the page's yes is taken; on only once the
                                                 # phone app shows every field of the call
@@ -71,6 +75,8 @@ from logging import getLogger
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from . import connect, features
 
 log = getLogger(__name__)
 FILE = Path("~/.config/claude-voice/config.toml")
@@ -299,6 +305,34 @@ def _voice(raw: dict[str, Any] | None) -> Voice:
     return Voice(dispatcher)
 
 
+def _features_off(raw: Any) -> frozenset[str]:
+    """[features] off: the groups the owner switched off (ADR-CV-029). Only switching off can
+    be written here, so anything else stops the bridge at start with the reason."""
+    if raw is None:
+        return frozenset()
+    if not isinstance(raw, dict):
+        raise ConfigError("[features] is not a table; write [features] and off = [...] under it")
+    # RULE: features takes only the key off
+    for key in raw.keys() - {"off"}:
+        raise ConfigError(f"[features] {key} is not a setting; the only key is off, a list of groups to switch off")
+    off = raw.get("off", [])
+    # RULE: features off is a list of names
+    if not isinstance(off, list) or not all(isinstance(name, str) for name in off):
+        raise ConfigError(f"[features] off = {off!r} is not a list of group names")
+    known = features.groups()
+    for name in off:
+        # RULE: a safeguard named in features off stops the bridge
+        if name in features.SAFEGUARDS:
+            raise ConfigError(
+                f"[features] off names {name!r}, {features.SAFEGUARDS[name]}: "
+                "it is a safeguard and cannot be switched off"
+            )
+        # RULE: an unknown group in features off stops the bridge naming the known ones
+        if name not in known:
+            raise ConfigError(f"[features] off names {name!r}, which is not a group; the groups are {', '.join(known)}")
+    return frozenset(off)  # Config adds the groups these take with them
+
+
 def _refused_yes(raw: Any) -> bool:
     """[refused] yes_from_phone: whether the page's yes for a refused call is taken. Off unless
     the owner turns it on, since a yes is fair only from a screen that shows the whole call."""
@@ -330,6 +364,14 @@ class Config:
     voice: Voice = field(default_factory=Voice)
     refused_yes: bool = False  # [refused] yes_from_phone: whether the page's yes is taken
     recovery: Recovery = field(default_factory=lambda: Recovery())  # [recovery]: cv up --all (#627)
+    features_off: frozenset[str] = frozenset()  # [features] off: groups switched off (ADR-CV-029)
+    connect: connect.Connect = field(default_factory=connect.Connect)  # [connect]: outside apps (ADR-CV-030)
+
+    def __post_init__(self) -> None:
+        # A role is placed by the org chart, so the roles go with it (ADR-CV-029's table). Done
+        # here, where the groups are kept, so a Config built in code gets it as one read from file.
+        # RULE: with the org chart off the roles are off too
+        self.features_off = features.with_those_it_takes(self.features_off)
 
 
 @dataclass(frozen=True)
@@ -407,7 +449,16 @@ def load(path: Path | None = FILE, own_clone: Path | None = None, env: Mapping[s
         _voice(raw.get("voice")),
         _refused_yes(raw.get("refused")),
         _recovery(raw.get("recovery")),
+        _features_off(raw.get("features")),
+        _connect(raw.get("connect")),
     )
+
+
+def _connect(raw: Any) -> connect.Connect:
+    try:
+        return connect.parse(raw)
+    except connect.ConnectError as exc:
+        raise ConfigError(str(exc)) from None
 
 
 def _board_url(raw: Any) -> str | None:

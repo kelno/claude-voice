@@ -357,6 +357,21 @@ async def test_another_machine_cannot_claim_to_be_here_or_on_the_tailnet(bridge,
     assert api.status_code == 403 and ui.status_code == 403
 
 
+def test_an_ipv4_address_mapped_into_ipv6_is_judged_by_its_ipv4_form():
+    """Behind a dual-stack listener a call from this computer arrives as ::ffff:127.0.0.1. It is
+    this computer's, and a mapped address elsewhere is that machine's, as its IPv4 form is."""
+    here, tailnet, elsewhere = "::ffff:127.0.0.1", "::ffff:100.64.0.7", "::ffff:203.0.113.9"
+    assert api.from_tailnet_or_here(here) and api.from_tailnet_or_here(tailnet)
+    assert not api.from_tailnet_or_here(elsewhere)
+    # Tailscale connects from here and names the caller last; from elsewhere the header is ignored.
+    forwarded = [(b"x-forwarded-for", b"203.0.113.9")]
+    assert api.caller_address({"client": (here, 5), "headers": forwarded}) == "203.0.113.9"
+    assert api.caller_address({"client": (elsewhere, 5), "headers": [(b"x-forwarded-for", b"127.0.0.1")]}) == elsewhere
+    local = {"server": ("127.0.0.1", api.LOCAL_PORT), "headers": [(b"host", b"127.0.0.1:8812")]}
+    assert api.from_here({**local, "client": (here, 5)}, api.LOCAL_PORT)
+    assert not api.from_here({**local, "client": (elsewhere, 5)}, api.LOCAL_PORT)
+
+
 async def test_through_a_proxy_on_another_machine_the_event_api_stays_closed_and_mcp_open(bridge):
     _, app, _, _ = bridge
     async with from_address(app, "10.40.70.1") as c:  # nginx on the server, passing on a phone on the VPN
@@ -461,3 +476,16 @@ async def test_the_page_reads_sessions_off_the_event_loop(tmp_path, root, live):
         pending = await c.get("/api/v1/sessions/billing-ab/pending", headers=BEARER)
     assert [r.status_code for r in (listed, chosen, output, pending)] == [200, 200, 200, 200]
     assert on_loop == []
+
+
+async def test_a_page_the_bridge_serves_cannot_be_shown_inside_another_site(bridge, tmp_path):
+    # The phone page here; the sign-in page is held to the same in test_oauth.
+    server, _, _, _ = bridge
+    page = tmp_path / "ui"
+    page.mkdir()
+    (page / "index.html").write_text("<html>page</html>", encoding="utf-8", newline="")
+    async with client(build_app(server, ui_dir=page)) as c:
+        r = await c.get("/ui/")
+    assert r.status_code == 200 and "page" in r.text
+    assert "frame-ancestors 'none'" in r.headers.get("content-security-policy", "")
+    assert r.headers.get("x-frame-options") == "DENY"

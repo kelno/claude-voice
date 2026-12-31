@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import api, doctor, envfile, invocation, procs, restarts
 from .config import STATE_DIR
-from .server import Config, ConfigError, load_config, serve_forever
+from .server import TOKEN_FILE_NOTE, Config, ConfigError, load_config, serve_forever
 
 if TYPE_CHECKING:
     from . import permissions, waivers
@@ -114,7 +114,7 @@ def checks(
         add("project_root", root.is_dir(), f"projects under {root}", f"Make it with `mkdir -p {root}`.")
     if transport == "http" and "secret" not in names:
         token = env.get("CLAUDE_VOICE_TOKEN", "")
-        fix = f"Set CLAUDE_VOICE_TOKEN; see `{invocation.command()} check`."
+        fix = f"Set CLAUDE_VOICE_TOKEN; see `{invocation.command()} check`. {TOKEN_FILE_NOTE}"
         add("secret", len(token) >= 32, "a login secret is set", fix)
     if env.get("ANTHROPIC_API_KEY") and env.get("CLAUDE_VOICE_ALLOW_API_KEY") == "1":
         add("signed_in", True, "Claude Code uses the API key")
@@ -334,23 +334,74 @@ def _page_secret_state(env: Mapping[str, str]) -> tuple[str | None, str]:
     return unusable, unusable or "the phone page has its own secret"
 
 
-def page_secret_command(action: str, env: Mapping[str, str], terminal: str | None = None) -> int:
+def _open_terminal(place: str) -> tuple[Any, Any] | None:
+    """The terminal opened to write and to read, or None when there is none. A terminal can't
+    seek, so it is opened once each way."""
+    try:
+        out = open(place, "w", encoding="utf-8")  # noqa: SIM115 - closed by the caller  # newline: a terminal
+    except OSError:
+        return None
+    try:
+        return out, open(place, encoding="utf-8")  # noqa: SIM115 - closed by the caller
+    except OSError:
+        out.close()
+        return None
+
+
+def page_secret_command(
+    action: str,
+    env: Mapping[str, str],
+    terminal: str | None = None,
+    tailnet_name: Callable[[], str | None] | None = None,
+) -> int:
     """`page-secret new` shows a fresh secret once, on the terminal itself and never on stdout,
-    so neither a pipe nor a log can take it. `page-secret status` names any problem."""
-    from . import page_secret
+    so neither a pipe nor a log can take it. Above it is a code the phone scans to sign in
+    (ADR-CV-028). Inside tmux, which keeps a scrollback of its own, only the code is shown. After
+    Enter the screen is wiped. `page-secret status` names any problem."""
+    import time
+
+    from . import page_secret, tailnet
 
     path = _page_secret_path(env)
     if action == "status":
         problem = page_secret.PageSecret(path).problem()
         sys.stdout.write((problem or "the page secret is in place") + "\n")
         return 1 if problem else 0
-    try:
-        out = open(terminal or TERMINAL, "w", encoding="utf-8")  # noqa: SIM115 - closed below  # newline: a terminal
-    except OSError:
+    opened = _open_terminal(terminal or TERMINAL)
+    if opened is None:
         sys.stderr.write(f"claude-voice: `{page_secret.NEW}` runs only in a terminal the owner types in\n")
         return 1
-    with out:
-        page_secret.new(path, typed=True, out=out)
+    out, typed = opened
+    with out, typed:
+        # GNU screen keeps a scrollback of its own like tmux, and names its session in STY.
+        # RULE: inside gnu screen the command acts as inside tmux
+        in_tmux = bool(env.get("TMUX") or env.get("STY"))
+        # RULE: under tmux the command warns before it shows anything
+        if in_tmux:
+            out.write(page_secret.IN_TMUX + "\n")
+            out.flush()
+            if not typed.readline().endswith("\n"):
+                return 1
+        name = (tailnet_name or tailnet.own_name)()
+        # With neither the code nor the secret on the screen, a new secret would lock the owner out.
+        # RULE: inside tmux without a tailnet name no new secret is made
+        if in_tmux and not name:
+            out.write(page_secret.IN_TMUX_NO_NAME + "\n")
+            return 1
+        page_secret.new(
+            path,
+            typed=True,
+            out=out,
+            above=lambda made: page_secret.sign_in_code(made, name, now=time.time()),
+            show_secret=not in_tmux,
+        )
+        out.write(page_secret.ENTER + "\n")
+        out.flush()
+        try:
+            typed.readline()
+        finally:
+            # RULE: the screen and its scrollback are wiped after enter
+            out.write(page_secret.WIPE)
     return 0
 
 

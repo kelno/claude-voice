@@ -64,6 +64,7 @@ from . import (
     envfile,
     events,
     every_session,
+    features,
     fleet,
     folder_access,
     following,
@@ -135,6 +136,7 @@ from . import board as board_page  # the module; build_server's board is the wor
 from . import compacting as compactions  # the module; the sessions waiting to be compacted are `compacting`
 from . import inbox as inboxes  # the module; build_server's parameter is named inbox
 from .background_launcher import BackgroundLauncher, Launcher, Resumed, StartWatch
+from .connect import Connect
 from .grants import Grants
 from .harness.claude_code import ClaudeCode
 from .hook_socket import hook_listener
@@ -523,6 +525,16 @@ Missing tools
 """
 # The voice's default behaviour, one named rule each, so each can later be switched on or off.
 DEFAULT_RULES: dict[str, str] = {
+    "inner_flow": (
+        "Typical flow: list_projects -> create_session -> send_task -> poll session_recap until "
+        'status is no longer "running" -> tell the user the result. send_task returns immediately; '
+        "Claude may work for minutes. To continue a running session, attach_conversation with its id."
+    ),
+    "approve_pending": (
+        "When a recap shows pending_approvals, read the tool and its input to the user and call "
+        "approve only if they clearly say yes; otherwise call deny."
+    ),
+    "who_handles_what": "Call org_chart to know who handles what.",
     "read_next_step": "When a tool's answer says what to do next, read that step out to the user.",
     # RULE: after a question that asks for a yes the voice ends its turn
     "wait_for_yes": (
@@ -541,8 +553,7 @@ DEFAULT_RULES: dict[str, str] = {
     "delegate_unable": (
         "When the user asks for something you cannot do yourself, such as opening a file "
         "or running a command on the machine, never say you cannot. Send it at once to a "
-        "session that can, with send_task or message_active_session, and say briefly "
-        "that it was sent."
+        "session that can, and say briefly that it was sent."
     ),
     "answer_questions": (
         "When whats_new reports needs_answer, call list_pending_approvals and read out the "
@@ -561,10 +572,18 @@ def general_instructions(rules: Mapping[str, str] = DEFAULT_RULES) -> str:
 
 
 # Upstream's default rules are switched off here (UPSTREAM.md): the guide already says how the
-# relay treats next_step and what it passes on to a session, and one names send_task, retired here.
-# A rule the owner switches on is named in VOICE_RULES_ON.
+# relay treats next_step and what it passes on to a session, and most name tools retired or switched
+# off here. A rule the owner switches on is named in VOICE_RULES_ON.
 VOICE_RULES_ON: frozenset[str] = frozenset()
-INSTRUCTIONS = general_instructions({k: v for k, v in DEFAULT_RULES.items() if k in VOICE_RULES_ON})
+
+
+def kept_rules(rules_off: frozenset[str]) -> dict[str, str]:
+    """The default rules switched on here, less those of the groups the settings switched off."""
+    # RULE: a rule of a group that is off never reaches the voice
+    return {name: said for name, said in DEFAULT_RULES.items() if name in VOICE_RULES_ON and name not in rules_off}
+
+
+INSTRUCTIONS = general_instructions(kept_rules(frozenset()))
 # The owner's own rules for the voice live in a file outside the repository, cut to this size.
 OWN_RULES_BYTES = 8 * 1024
 OWN_RULES_HEADING = "The owner's own rules:"
@@ -574,12 +593,14 @@ class ConfigError(RuntimeError):
     pass
 
 
-def voice_instructions(file: Path | None) -> str:
+def voice_instructions(file: Path | None, rules_off: frozenset[str] = frozenset()) -> str:
     """The instructions to the voice: the general ones, then the owner's own file when one is set.
+    `rules_off` names default rules of switched-off groups, left out (ADR-CV-029).
     A file that cannot be read never stops the bridge; the log says what to do."""
+    general = general_instructions(kept_rules(rules_off))
     # RULE: without an owners rules file the voice gets the general rules only
     if file is None:
-        return INSTRUCTIONS
+        return general
     try:
         raw = file.read_bytes()
     # RULE: an owners rules file that cannot be read is logged and the bridge runs on
@@ -590,7 +611,7 @@ def voice_instructions(file: Path | None) -> str:
             file,
             exc.strerror or type(exc).__name__,
         )
-        return INSTRUCTIONS
+        return general
     # RULE: an owners rules file over eight kilobytes is cut
     if len(raw) > OWN_RULES_BYTES:
         log.warning(
@@ -604,9 +625,9 @@ def voice_instructions(file: Path | None) -> str:
     # A file saved on Windows ends its lines with a carriage return too; the voice gets plain line ends.
     own = raw.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not own:
-        return INSTRUCTIONS
+        return general
     # RULE: the owners own rules file reaches the voice
-    return f"{INSTRUCTIONS}\n{OWN_RULES_HEADING}\n{own}\n"
+    return f"{general}\n{OWN_RULES_HEADING}\n{own}\n"
 
 
 @dataclass
@@ -628,10 +649,19 @@ class Config:
     ui_dir: Path | None = None
     new_session_mode: str = "default"
     proof: bool = False  # a bridge for a test or a proof, which starts no plugins
+    # The apps that may sign in from outside, from the settings file the start already read.
+    connect: Connect = field(default_factory=Connect)
 
 
+#: Where the bridge and the phone hook read the secret. A session the bridge starts has none in its
+#: environment, on purpose, so the check run inside one must point here.
+TOKEN_FILE_NOTE = (
+    f"The bridge and the phone hook read it from {envfile.ENV_FILE.as_posix()}; a session the bridge starts "
+    "is given none, so inside one this check fails while the bridge is fine."
+)
 MAKE_TOKEN = (
-    "Make one with `export CLAUDE_VOICE_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')`."
+    "Make one with `export CLAUDE_VOICE_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')`. "
+    + TOKEN_FILE_NOTE
 )
 
 
@@ -734,7 +764,7 @@ def load_config(env: Mapping[str, str], transport: str, *, need_root: bool = Tru
     if transport == "http":
         _check_the_token(cfg.token)
     try:
-        config.load(config.FILE, own_clone=roles.own_clone(), env=env)
+        cfg.connect = config.load(config.FILE, own_clone=roles.own_clone(), env=env).connect
     except config.ConfigError as exc:
         # RULE: settings that cannot be read stop the bridge in one line before it starts
         raise ConfigError(str(exc)) from None
@@ -1403,6 +1433,10 @@ def _repos(given: config.Config | None, proof: bool) -> config.Config:
         # RULE: a proof bridge starts no plugins
         repos = replace(repos, plugins=[])
         log.info("a proof bridge starts no plugins")
+    # RULE: with plugins off no plugin is started
+    if "plugins" in repos.features_off:
+        log.info("plugins are switched off in the settings ([features] off), so none starts")
+        return replace(repos, plugins=[])
     return repos
 
 
@@ -1629,10 +1663,12 @@ def build_server(
     temp_watch = _temp_watch(temp_watch)
 
     def heard(sender: str, body: str) -> None:
-        """A reply is news for the phone page's stream, and waits in the mailbox for the voice."""
+        """A reply is news for the phone page's stream, and waits in the mailbox for the voice,
+        unless the settings switch the mailbox off; then only the page shows it."""
         watcher.record(sender, "reply", f"Reply from {sender}: {transcripts.clip(body, mailbox.CHARS)}")
-        # RULE: the mailbox keeps no reply while list_replies is switched off
-        if "list_replies" not in switched_off:  # the fork: nothing would ever read or delete it
+        # RULE: with the mailbox off no reply is kept
+        # The fork: nor while list_replies is switched off, since nothing would ever read or delete it.
+        if "mailbox" not in repos.features_off and "list_replies" not in switched_off:
             replies.put(sender, body)
 
     def with_replies(answer: dict[str, Any], sender: str, ack: list[int] | None = None) -> dict[str, Any]:
@@ -1707,6 +1743,8 @@ def build_server(
     def role_table() -> dict[str, dict[str, Any]]:
         return role_start.table(repos, roles_file)
 
+    claims_at = _door_path(claims_socket, repos.features_off)
+
     VOICE_STORE[:] = [manager.store]
     PRESENCE[:] = [presence or Presence()]
     tree_version: list[str] = []  # the last shape seen, so a change can be reported
@@ -1764,7 +1802,9 @@ def build_server(
     # the session a yes is for hears it; reachable is defined further down, and read at each yes
     told = _session_teller(lambda: reachable(), deliver, manager_delivery_seconds, in_flight)
     yes_on = _page_yes(oauth, watcher, repos.refused_yes)
-    refusals = _refusals(projects_dir, refusals_state, launched_roles, manager.store, count_refusal, told, yes_on)
+    refusals = _refusals(
+        projects_dir, refusals_state, launched_roles, manager.store, count_refusal, told, yes_on, repos.features_off
+    )
 
     async def wake_at_logon(was_live: set[str]) -> None:
         """First the sessions config.toml names to wake at every start, whether the bridge saw them
@@ -2163,7 +2203,7 @@ def build_server(
                 log.exception("the record socket could not open; refused calls are not queued")
         # RULE: the bridge opens the claims door and refuses a caller it did not start
         look = rebinder(asyncio.get_running_loop()).look
-        door = await _open_claims(manager.store, claims_socket, launched_roles, org_now, *holder_hooks, look=look)
+        door = await _open_claims(manager.store, claims_at, launched_roles, org_now, *holder_hooks, look=look)
         starting = None
         if plugins_behind and not plugins_started:
             plugins_started.append(True)
@@ -2955,7 +2995,7 @@ def build_server(
 
     # The guide, with the owner's own rules for the voice when a file holds them: the Claude app
     # doesn't pass the server's instructions to the model, so they reach it through the guide.
-    own_rules = voice_instructions(repos.voice_instructions_file)
+    own_rules = voice_instructions(repos.voice_instructions_file, features.rules_off(repos.features_off))
     relay_note_files = relay_notes.configured(repos.file)  # the owner's notes for relays (relay_notes.py)
     beads_dir = beads_store.configured(repos.file)  # a beads store fleet_recap carries on request (beads.py)
     across = fleet.Fleet()  # the other machines, filled in once they are started below
@@ -2986,15 +3026,15 @@ def build_server(
         # RULE: the tool list is marked stale at once whatever the sdk default
         cache_hints={"tools/list": CacheHint(ttl_ms=0, scope="private")},
     )
-    titled = titles.titled(mcp, titles.load())  # each tool's display title, from the shared table
+    # Each tool's display title, from the shared table; no tool of a group switched off is offered,
+    # nor one the fork switched off: its code stays, offered to no one.
+    titled = titles.titled(mcp, titles.load(), left_out=switched_off | features.tools_off(repos.features_off))
 
     def tool(**kwargs: Any) -> Callable[[Callable[..., Any]], Any]:
-        """Register a tool, unless the fork switched it off: then its code stays, offered to no one."""
+        """Register a tool, with the wait limit of this bridge in its description."""
         register = titled(**kwargs)
 
         def add(fn: Callable[..., Any]) -> Any:
-            if fn.__name__ in switched_off:
-                return fn
             out = register(fn)
             # RULE: a wait's description gives the limit the bridge is configured with
             added = mcp._tool_manager.get_tool(fn.__name__)
@@ -3110,7 +3150,8 @@ def build_server(
     def plugin_specs() -> list[config.PluginSpec]:
         """The plugins as the settings file names them now, so a tool added there is seen
         without restarting the bridge; the ones read at start when it is given or unreadable."""
-        if repo_config is not None or proof:
+        # RULE: off wins over every older key
+        if repo_config is not None or proof or "plugins" in repos.features_off:
             return repos.plugins
         try:
             return config.load(config.FILE, own_clone=roles.own_clone()).plugins
@@ -3153,8 +3194,10 @@ def build_server(
     watching_stalled, read_tmux = _stalled_parts(stalled_watch, stalled_tmux, stalled_settings.after_min, manager.clock)
 
     def managers_of(programme: org.Programme | None, rows: list[dict[str, Any]], place: Any) -> list[str]:
-        """The names the running sessions of `programme`'s manager role answer to."""
-        if programme is None:
+        """The names the running sessions of `programme`'s manager role answer to: none with roles
+        off, since a manager is a role (ADR-CV-029); the voice's own notices go on."""
+        # RULE: with roles off no manager is told
+        if programme is None or "roles" in repos.features_off:
             return []
 
         def leads(d: dict[str, Any]) -> bool:
@@ -4099,8 +4142,10 @@ def build_server(
     def check_dependencies() -> dict[str, Any]:
         """Which of the bridge's dependencies are missing, and the exact fix for each.
         With what each costs: Claude Code's sign-in, git, the GitHub CLI, uv, Tailscale, the tailnet
-        port, the status line figures, and the contribute session's clone."""
-        return doctor_report()
+        port, the status line figures, and the contribute session's clone.
+        `features_off` names the groups the settings switched off, so a missing tool is explained."""
+        # RULE: health and the dependency check name the groups that are off
+        return {**doctor_report(), "features_off": sorted(repos.features_off)}
 
     def roles_now() -> dict[str, Any]:
         live = {str(d.get("sessionId")): d for d in live_sessions()}
@@ -6644,6 +6689,7 @@ def build_server(
         reachable=reachable,
         address=address,
         tell_one=tell_one,
+        roles_off="roles" in repos.features_off,
     )
 
     @tool(annotations=READ_ONLY)
@@ -6916,6 +6962,7 @@ def build_server(
         return {
             **({"proof": True} if proof else {}),  # a proof bridge says so; the owner's says nothing
             "plugins": offered + failed,
+            "features_off": sorted(repos.features_off),  # the groups the settings switched off
             "developer_mode": developer_mode.state(),
             "now": {
                 "up_since": started_at,
@@ -7046,6 +7093,14 @@ def build_server(
         api.HUB.publish("active", None)
         log.info("active -> none by page")
 
+    def chosen() -> dict[str, Any] | None:
+        """The session the owner chose; None when there is none, or the chosen-session group is off,
+        so a choice kept from before is never used."""
+        # RULE: with the chosen session off no choice is read
+        if "chosen_session" in repos.features_off:
+            return None
+        return store.get_setting("active_session")
+
     @tool(annotations=READ_ONLY)
     def get_active_session() -> dict[str, Any]:
         """The session the owner chose to talk to: send there by default.
@@ -7120,7 +7175,7 @@ def build_server(
         The chosen one if `session` is left out, in `language` if given (e.g. "norsk"); the companion
         app's session page shows it too. Takes about ten seconds."""
         if not session:
-            session = str((store.get_setting("active_session") or {}).get("id") or "")
+            session = str((chosen() or {}).get("id") or "")
             if not session:
                 raise ToolError("No session is chosen; name one.")
         try:
@@ -7187,7 +7242,7 @@ def build_server(
             oauth.public_url,
             check_token,
             sessions=lambda: with_org(across.listing(fleet_recap())),
-            get_active=lambda: store.get_setting("active_session"),
+            get_active=chosen,
             set_active=set_active,
             clear_active=clear_active,
             output=lambda s, limit, after: (
@@ -7233,6 +7288,8 @@ def build_server(
             refused=getattr(refusals, "decide", None),
             offers=getattr(refusals, "offers", None),
             page_secret=oauth.page_secret,
+            switched_off=features.routes_off(repos.features_off),
+            features_off=repos.features_off,
         ).routes(mcp)
 
     mcp.feed_news = feed_news  # type: ignore[attr-defined]  # for tests
@@ -7296,7 +7353,7 @@ def build_app(
         app.mount("/ui", StaticFiles(directory=str(ui_dir), html=True), name="ui")
         # The plain address is what people type, so it leads to the page rather than "not found".
         app.router.routes.append(Route("/", lambda request: RedirectResponse("/ui/"), methods=["GET"]))
-    wrapped: ASGIApp = api.TailnetOnly(PublicClientMetadata(app))
+    wrapped: ASGIApp = api.NoFraming(api.CallerHere(api.TailnetOnly(PublicClientMetadata(app))))
     if ui_origins:
         from starlette.middleware.cors import CORSMiddleware
 
@@ -7341,12 +7398,16 @@ def _refusals(
     matched: Callable[[denials.Refusal], None],
     tell: Callable[[str, str], None],
     yes_on: bool | Callable[[], bool],
+    features_off: frozenset[str] = frozenset(),
 ) -> hook_records.Refusals | None:
-    """The owner's queue of refused calls, or None where the bridge was given no place for it.
+    """The owner's queue of refused calls, or None where the bridge was given no place for it,
+    or the settings switch the group `refused` off. Without a queue no socket takes the hook's
+    records, nothing is offered for a yes, and a refused call stays refused.
     The copies of Claude Code a session may run are found once, as the bridge starts; the
     owner's yeses are kept in the bridge's own database, and every one ends with a restart.
     Each matched refusal is also counted toward a stuck session."""
-    if state is None:
+    # RULE: with refused calls off no queue is kept
+    if state is None or "refused" in features_off:
         return None
     is_claude = hook_records.claude_check(procs.claude_copies())
     return hook_records.Refusals(
@@ -7438,6 +7499,12 @@ def _role_still_for(
     none of them runs, so the claim never lapses on a guess."""
     mine = _sessions_of(role, launched, rows)
     return min(_still_for(d, projects_dir, now) for d in mine) if mine else None
+
+
+def _door_path(path: Path | None, off: frozenset[str]) -> Path | None:
+    """Where the claims door opens: nowhere when the settings switch roles off (ADR-CV-029)."""
+    # RULE: with roles off the claims door never opens
+    return None if "roles" in off else path
 
 
 async def _open_claims(
@@ -7549,7 +7616,10 @@ def serve_forever(cfg: Config) -> None:
         static_token=token,
         access_ttl=cfg.access_ttl,
         page_secret=_served_page_secret(page_secret.PAGE_SECRET.expanduser()),
+        connect=cfg.connect,
     )
+    allowed = ", ".join(oauth.connect.names()) or "none"
+    log.info("connect: apps that may sign in from outside: %s (report only)", allowed)
     restart = restarts.restart_info(config.STATE_DIR)
     server = build_server(
         manager,

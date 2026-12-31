@@ -26,11 +26,12 @@ from typing import Any
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from . import answers, boxes, calllog, prompts
+from . import answers, boxes, calllog, connect, prompts
 from .hook_socket import HOOK_ROUTES, over_unix_socket
-from .page_secret import PageSecret
+from .page_secret import LINK_REFUSED, PageSecret, link_number
+from .tailnet import ip_of
 
 COOKIE = "cv_ui"
 #: The mark a bridge built without a page secret signs in under: a test bridge only.
@@ -79,11 +80,8 @@ def caller_address(scope: Scope) -> str:
 
 
 def from_tailnet_or_here(address: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(address)
-    except ValueError:
-        return False
-    return ip.is_loopback or any(ip in net for net in TAILNET)
+    ip = ip_of(address)
+    return ip is not None and (ip.is_loopback or any(ip in net for net in TAILNET))
 
 
 def from_private_network(address: str) -> bool:
@@ -126,6 +124,53 @@ class TailnetOnly:
         await self.app(scope, receive, send)
 
 
+class CallerHere:
+    """Marks, for the OAuth provider, whether a request comes from this computer, judged by the
+    connection's own address (ADR-CV-030). A call through the public address carries its caller."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        here = scope.get("type") == "http" and _loopback(caller_address(scope))
+        mark = connect.CALLER_HERE.set(here)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            connect.CALLER_HERE.reset(mark)
+
+
+#: Sent with every page, so no other site can show it inside its own page and steer clicks or
+#: typing into it unseen. The policy is the current way, the second header the older one.
+NO_FRAMING = ((b"content-security-policy", b"frame-ancestors 'none'"), (b"x-frame-options", b"DENY"))
+
+
+def _is_page(headers: list[tuple[bytes, bytes]]) -> bool:
+    return (_header(headers, b"content-type") or "").lower().startswith("text/html")
+
+
+class NoFraming:
+    """Marks every HTML page the bridge serves, the sign-in page and /ui/ among them, as one a
+    browser must never show inside another site's page."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def marked(message: Message) -> None:
+            if message["type"] == "http.response.start" and _is_page(list(message.get("headers", []))):
+                kept = [(k, v) for k, v in message["headers"] if k.lower() not in dict(NO_FRAMING)]
+                # RULE: a page the bridge serves cannot be shown inside another site
+                message = {**message, "headers": [*kept, *NO_FRAMING]}
+            await send(message)
+
+        await self.app(scope, receive, marked)
+
+
 LOCAL_NAMES = ("127.0.0.1", "localhost")
 #: The bridge's local port, bound to 127.0.0.1 only and never forwarded (ADR-CV-012).
 LOCAL_PORT = 8812
@@ -133,10 +178,8 @@ FORWARDING = (b"x-forwarded-for", b"forwarded")
 
 
 def _loopback(address: str) -> bool:
-    try:
-        return ipaddress.ip_address(address).is_loopback
-    except ValueError:
-        return False
+    ip = ip_of(address)
+    return ip is not None and ip.is_loopback
 
 
 def _header(headers: list[tuple[bytes, bytes]], wanted: bytes) -> str | None:
@@ -340,6 +383,8 @@ class EventApi:
         refused: Callable[[str, bool, str], tuple[int, dict[str, Any]]] | None = None,
         offers: Callable[[], list[dict[str, Any]]] | None = None,
         page_secret: PageSecret | None = None,
+        switched_off: dict[str, str] | None = None,
+        features_off: frozenset[str] = frozenset(),
     ) -> None:
         self.store = store
         # The fork's: the hook's answer to a background session's approval, given at once, or None
@@ -389,9 +434,48 @@ class EventApi:
         # The owner's yes or no for a refused call (hook_records.Refusals.decide); None without a queue.
         self.refused = refused
         self.offers = _or_else(offers, lambda: [])  # the refused calls offered for a yes, whole
+        # The routes of the groups switched off in the settings, each with its group (ADR-CV-029).
+        self.switched_off = switched_off or {}
+        self.features_off = features_off  # the groups themselves, for a part that is not a route
+
+    def _router(self, mcp: Any) -> Callable[..., Callable[[Any], Any]]:
+        """mcp.custom_route, except that a route of a group that is off gets the refusal instead."""
+
+        def route(path: str, methods: list[str]) -> Callable[[Any], Any]:
+            plain = mcp.custom_route(path, methods=methods)
+            group = self.switched_off.get(path)
+            # RULE: a route of a group that is off answers that it is switched off
+            if group is None:
+                return plain
+            return lambda _handler: plain(self._off(path, group))
+
+        return route
+
+    def _off(self, path: str, group: str) -> Callable[[Request], Awaitable[Response]]:
+        async def refuse(request: Request) -> Response:
+            signed_in = (
+                await self._allowed(request) if request.method == "GET" else not await self._change_allowed(request)
+            )
+            # RULE: a switched-off route answers only after sign-in
+            if not signed_in:
+                return JSONResponse({"error": "sign in first"}, 401)
+            self._log_off(f"{request.method} {path}")
+            error = f"{path} is switched off in the settings ([features] off names {group!r})"
+            return JSONResponse({"error": error, "switched_off": group}, 404)
+
+        return refuse
+
+    def _log_off(self, name: str) -> None:
+        """One call-log line for a request a switched-off group refused, as for any refusal."""
+        calls = self.calls()
+        if calls is None:
+            return
+        with contextlib.suppress(Exception):  # the log never stops an answer
+            # RULE: a refused route of an off group leaves one line in the call log
+            calls.end(calls.start(name, "page", None), "refused", "switched_off", 0)
 
     def routes(self, mcp: Any) -> None:
-        route = mcp.custom_route
+        route = self._router(mcp)
         route("/api/v1/signin", methods=["POST"])(self.signin)
         route("/api/v1/signout", methods=["POST"])(self.signout)
         route("/api/v1/sessions", methods=["GET"])(self.list_sessions)
@@ -454,6 +538,18 @@ class EventApi:
             return self.page_secret.matches(secret)
         return hmac.compare_digest(secret.encode(), self.login_secret.encode())
 
+    def _link_ok(self, code: str) -> bool:
+        """Whether a sign-in link holds under the current secret and has not been used; a link
+        that holds is used up here."""
+        now = self.store.clock()  # the wall clock the link's end time was written in
+        if self.page_secret is not None:
+            found = self.page_secret.link(code, now=now)
+        else:
+            found = link_number(self.login_secret, code, now=now)
+        # A forged or late link names a number too; it must not take it up from the real one.
+        # RULE: a link is marked used only after its hash and end time hold
+        return found is not None and self.store.use_link(*found)
+
     async def _allowed(self, request: Request) -> bool:
         return await self._bearer(request) or self._cookie(request)
 
@@ -482,18 +578,15 @@ class EventApi:
         # RULE: guessing the secret on the page stops after five wrong tries
         if len(self._failures) >= MAX_FAILURES:
             return JSONResponse({"error": "too many wrong tries; wait ten minutes"}, 429)
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        secret = str(body.get("secret", "")) if isinstance(body, dict) else ""
         problem = self._page_problem()
         if problem:
             return JSONResponse({"error": problem}, 503)
         mark = self._mark()
-        if not self._secret_ok(secret):
+        refused = await self._credentials_refused(request)
+        if refused:
+            # RULE: a wrong sign in link counts against the same five tries
             self._failures.append(now)
-            return JSONResponse({"error": "wrong secret"}, 401)
+            return JSONResponse({"error": refused}, 401)
         token = secrets.token_urlsafe(32)
         if not self.store.add_web_session(_hash(token), SIGN_IN_SECONDS, mark=mark):
             return JSONResponse({"error": "the page secret changed meanwhile; sign in again"}, 409)
@@ -508,6 +601,17 @@ class EventApi:
             path="/api",
         )
         return response
+
+    async def _credentials_refused(self, request: Request) -> str | None:
+        """Why the secret or sign-in link the page sent lets nobody in, or None when it holds."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        if "link" in body:  # a sign-in link from the code `page-secret new` draws (ADR-CV-028)
+            return None if self._link_ok(str(body["link"])) else LINK_REFUSED
+        return None if self._secret_ok(str(body.get("secret", ""))) else "wrong secret"
 
     async def signout(self, request: Request) -> Response:
         refused = await self._change_allowed(request)
@@ -817,6 +921,9 @@ class EventApi:
             return JSONResponse({"error": "sign in first"}, 401)
         body = await request.json()
         kind = body.get("kind")
+        not_held = self._not_held(kind)
+        if not_held is not None:
+            return not_held
         prompt: dict[str, Any] = {
             "id": secrets.token_hex(8),
             "session": str(body.get("session_id", "")),
@@ -831,10 +938,8 @@ class EventApi:
             # Boxes have their own log; a question gets one line here, never its text or options.
             # RULE: an opened question is logged with its id session and kind never its text
             log.info("prompt %s opened for %s: question", prompt["id"], boxes.shown(prompt["session"]))
-        elif kind == "approval":
-            self._approval(prompt, body)
         else:
-            return JSONResponse({"error": "kind is question or approval"}, 400)
+            self._approval(prompt, body)
         # The fork's: a background session's approval is answered here and now, and never enters the
         # book, so nothing else can see or answer it (blocked_calls.py).
         answer = await self.decide(prompt)
@@ -856,6 +961,16 @@ class EventApi:
         # The fork's approvals: no companion app waits for one, so none waits.
         # RULE: an approval the bridge does not answer goes to the screen at once
         return {"wait": False}
+
+    def _not_held(self, kind: Any) -> Response | None:
+        """Why the bridge holds no prompt of this kind, or None when it does."""
+        if kind not in ("question", "approval"):
+            return JSONResponse({"error": "kind is question or approval"}, 400)
+        # With questions switched off none is held: the hook steps aside and the terminal asks.
+        # RULE: with questions off a question stays at the terminal
+        if kind == "question" and "questions" in self.features_off:
+            return JSONResponse({"wait": False, "switched_off": "questions"})
+        return None
 
     @staticmethod
     def _question(body: dict[str, Any]) -> dict[str, Any]:
