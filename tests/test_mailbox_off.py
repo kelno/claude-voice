@@ -18,7 +18,7 @@ SHOWN = "Reply from fuel-mcp: Diesel is 21.90 today."
 
 
 @pytest.mark.parametrize("off", [frozenset({"mailbox"}), frozenset()])
-def test_the_mailbox_keeps_no_reply_while_it_is_off(tmp_path, root, live, monkeypatch, off):  # noqa: F811
+def test_with_the_mailbox_off_no_reply_is_kept(tmp_path, root, live, monkeypatch, off):  # noqa: F811
     monkeypatch.setattr(transcripts._courier, "on_reply", None)  # put back after the test
     store = Store(tmp_path / "b.db")
     build_server(
