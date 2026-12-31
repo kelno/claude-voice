@@ -7520,15 +7520,14 @@ async def _open_claims(
 
 
 def _refusal_queue(proof: bool) -> dict[str, Any]:
-    """Where the owner's bridge keeps refused calls' place, takes the hooks' records and opens the
-    claims door; none for a proof. The fork's: none at all, since the owner keeps the queue off (UPSTREAM.md).
-    The queue reads every recent transcript every few seconds to match PreToolUse records, which
-    the fork's hook never sends, and keeps each call's input meanwhile; the claims door goes with
-    the switched-off claims."""
+    """Where the owner's bridge keeps refused calls' place and takes the hooks' records; none for a proof."""
     if proof:
         return {}
-    # RULE: the served bridge keeps no refused call queue and opens no claims door
-    return {}  # served
+    return {
+        "refusals_state": config.STATE_DIR.expanduser() / "denials.json",
+        "record_socket": phone_hook.record_socket(),
+        "claims_socket": phone_hook.claims_socket(),
+    }
 
 
 def _served_page_secret(path: Path) -> page_secret.PageSecret | None:
