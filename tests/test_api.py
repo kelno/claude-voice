@@ -98,7 +98,7 @@ async def test_guessing_the_secret_on_the_page_stops_after_five_wrong_tries(brid
     assert codes[:5] == [401] * 5 and codes[5] == 429 and after.status_code == 429
 
 
-async def test_the_session_chosen_in_the_app_is_kept_and_shown_back(bridge):
+async def test_the_session_chosen_in_the_app_is_the_one_the_voice_talks_to(bridge):
     server, app, _, _ = bridge
     async with client(app) as c:
         put = await c.put("/api/v1/active", json={"session": "billing-ab"}, headers=BEARER)
@@ -106,9 +106,12 @@ async def test_the_session_chosen_in_the_app_is_kept_and_shown_back(bridge):
         active = (await c.get("/api/v1/active", headers=BEARER)).json()
     assert put.status_code == 200 and unknown.status_code == 404
     assert active["name"] == "billing-ab" and active["set_by"] == "page"
-    async with Client(server) as mcp:  # the fork has no tool for it: the relay never sees it
-        names = {t.name for t in (await mcp.list_tools()).tools}
-    assert not {"get_active_session", "set_active_session"} & names
+    async with Client(server) as mcp:
+        seen = (await mcp.call_tool("get_active_session", {})).structured_content
+        await mcp.call_tool("set_active_session", {"session": "billing-ab"})
+    assert seen["name"] == "billing-ab"
+    async with client(app) as c:
+        assert (await c.get("/api/v1/active", headers=BEARER)).json()["set_by"] == "voice"
 
 
 @pytest.mark.parametrize(

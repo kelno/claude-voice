@@ -91,7 +91,6 @@ def capped(tmp_path, made, starter, cap, kernel):
     m = SessionManager(Store(tmp_path / "b.db"), project_root=home, client_factory=FakeClaude())
     return build_server(
         m,
-        switched_off=frozenset(),  # start_role is switched off in the fork
         conversations=lambda **k: [],
         live_dir=live,
         start_background=starter,
@@ -295,7 +294,6 @@ async def heard_after_start(tmp_path, made, monkeypatch, chart):
     m = SessionManager(Store(tmp_path / "b.db"), project_root=home, client_factory=FakeClaude())
     server = build_server(
         m,
-        switched_off=frozenset(),  # start_role is switched off in the fork
         conversations=lambda **k: [],
         live_dir=live,
         start_background=Starter(live),
@@ -370,7 +368,6 @@ def gap_bridge(tmp_path, made, monkeypatch, launched=False, **extra):
     m = SessionManager(store, project_root=home, client_factory=FakeClaude())
     server = build_server(
         m,
-        switched_off=frozenset(),  # start_role is switched off in the fork
         conversations=lambda **k: [],
         live_dir=live,
         start_background=Starter(live),
@@ -457,7 +454,6 @@ def waking_bridge(tmp_path, folder, claude, live, deliver=None, fresh=None, **mo
     m = SessionManager(Store(_state() / "bridge.db"), project_root=tmp_path, client_factory=FakeClaude())
     server = build_server(
         m,
-        switched_off=frozenset(),  # start_role is switched off in the fork
         conversations=lambda **k: [],
         live_dir=tmp_path,
         start_background=fresh,

@@ -2,6 +2,7 @@ import asyncio
 import socket
 
 import httpx
+import offered_here
 import pytest
 import uvicorn
 from fakes import FakeClaude
@@ -27,9 +28,9 @@ def root(tmp_path):
     return r
 
 
-def make(tmp_path, root, claude):
+def make(tmp_path, root, claude, **options):
     m = SessionManager(Store(tmp_path / "bridge.db"), project_root=root, client_factory=claude)
-    return m, build_server(m)
+    return m, build_server(m, **options)
 
 
 async def call(client, name, **args):
@@ -39,7 +40,7 @@ async def call(client, name, **args):
 
 
 async def test_exposes_the_voice_control_tools(tmp_path, root):
-    m, server = make(tmp_path, root, FakeClaude())
+    m, server = make(tmp_path, root, FakeClaude(), repo_config=offered_here.settings())
     async with Client(server) as client:
         names = {t.name for t in (await client.list_tools()).tools}
     assert {
@@ -264,7 +265,7 @@ def test_public_url_comes_from_the_tunnel_host(tmp_path):
 
 
 async def test_status_tools_are_marked_read_only_so_clients_need_no_confirmation(tmp_path, root):
-    _, server = make(tmp_path, root, FakeClaude())
+    _, server = make(tmp_path, root, FakeClaude(), repo_config=offered_here.settings())
     async with Client(server) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
     read_only = {
@@ -304,7 +305,7 @@ async def test_status_tools_are_marked_read_only_so_clients_need_no_confirmation
 async def test_only_tools_the_owner_approves_each_time_are_marked_destructive(tmp_path, root):
     # The Claude app asks before every call to a destructive tool, whatever the owner set,
     # and MCP counts a tool that says nothing as destructive, so the rest say False.
-    _, server = make(tmp_path, root, FakeClaude())
+    _, server = make(tmp_path, root, FakeClaude(), repo_config=offered_here.settings())
     async with Client(server) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
     destructive = {"update_bridge"}
@@ -582,36 +583,19 @@ def test_the_log_is_kept_in_a_file_next_to_the_database(tmp_path):
     assert "claude_voice.oauth: oauth refresh ok for client abcdef12" in text
 
 
-async def test_a_switched_off_upstream_tool_is_offered_to_no_one_but_keeps_its_place(tmp_path, root):
-    # The fork keeps the code of upstream tools the owner switched off, close to upstream's, so a
-    # resync has less to replay; only their registration is skipped.
-    from claude_voice import titles
+async def test_an_upstream_tool_in_no_group_can_be_switched_off_and_keeps_its_place(tmp_path, root):
+    # The fork keeps the code of an upstream tool the owner switched off, close to upstream's, so a
+    # resync has less to replay. One in a group is switched off in the settings instead.
+    from claude_voice import features, titles
     from claude_voice.server import SWITCHED_OFF
 
     _, server = make(tmp_path, root, FakeClaude())
     async with Client(server) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-    assert SWITCHED_OFF == {
-        "get_active_session",
-        "set_active_session",
-        "refresh_session_summary",
-        "plugin_restart",
-        "developer_mode_request",
-        "developer_mode_confirm",
-        "developer_mode_off",
-        "plugin_approve_request",
-        "plugin_approve_confirm",
-        "org_chart",
-        "answer_question",
-        "list_pending_approvals",
-        "list_replies",
-        "claims_list",
-        "plugins_status",
-        "use_read_tool",
-        "start_role",
-    }
+    assert SWITCHED_OFF == {"refresh_session_summary"}
     assert not SWITCHED_OFF & names
     assert all(titles.load().get(name) for name in SWITCHED_OFF)
+    assert not SWITCHED_OFF & features.tools_off(frozenset(features.groups()))
 
 
 class HeldLook:

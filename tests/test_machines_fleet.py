@@ -36,14 +36,13 @@ async def hub_with_laptop(tmp_path, http=None):
     return laptop, deliver
 
 
-def the_hub(tmp_path, laptop, http=None, **options):
+def the_hub(tmp_path, laptop, http=None):
     return bridge_with(
         tmp_path / "hub-home",
         machines=[SPEC],
         machine_folder=tmp_path / "hub",
         http=http or laptop.http,
         whois=laptop.whois,
-        **options,
     )
 
 
@@ -184,7 +183,7 @@ async def test_a_session_on_another_machine_is_made_the_active_one_by_its_number
     laptop, _ = await hub_with_laptop(tmp_path)
     async with laptop:
         await approve(laptop, tmp_path / "hub")
-        hub = the_hub(tmp_path, laptop, switched_off=frozenset())  # set_active_session is off in the fork
+        hub = the_hub(tmp_path, laptop)
         listed = (await call(hub, "list_active_sessions")).structured_content["sessions"]
         there = next(s for s in listed if s["name"] == "laptop-a/mod")
         made = await call(hub, "set_active_session", session=f"nummer {there['number']}")

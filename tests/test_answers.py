@@ -11,7 +11,7 @@ from fakes import FakeClaude
 from live_files import live_session
 from mcp.client import Client
 
-from claude_voice import answers, prompts
+from claude_voice import answers, config, prompts
 from claude_voice.oauth import OAuthProvider
 from claude_voice.server import build_app, build_server
 from claude_voice.sessions import SessionManager
@@ -41,10 +41,10 @@ def question(multi=False):
 
 @pytest.fixture
 def server(tmp_path):
-    return build(tmp_path, frozenset())  # the fork switches answer_question off; these test upstream's code
+    return build(tmp_path)
 
 
-def build(tmp_path, switched_off):
+def build(tmp_path, off=frozenset()):
     (tmp_path / "home").mkdir()
     live = tmp_path / "live"
     live.mkdir()
@@ -70,7 +70,7 @@ def build(tmp_path, switched_off):
         live_dir=live,
         deliver=deliver,
         projects_dir=tmp_path / "projects",
-        switched_off=switched_off,
+        repo_config=config.Config(config.Repos(), config.Paths(None, None, None, None), None, features_off=off),
     )
 
 
@@ -283,17 +283,13 @@ async def test_a_message_to_a_session_waiting_on_a_box_says_what_it_waits_on(ser
     assert told["delivered"] is True
 
 
-async def test_a_message_says_nothing_of_the_box_while_answering_by_voice_is_off(tmp_path):
-    # The fork's default: the voice can't answer the box, so it isn't offered to read it out.
-    from claude_voice.server import SWITCHED_OFF
-
-    server = build(tmp_path, SWITCHED_OFF)
-    async with http(server) as h, Client(server) as c:
-        _, wait = await opened_and_waiting(h, question())
+@pytest.mark.parametrize("off", [frozenset(), frozenset({"questions"})])
+async def test_a_message_says_nothing_of_the_box_while_answering_by_voice_is_off(tmp_path, off):
+    # With `questions` off the voice can't answer the box, so it isn't offered to read it out.
+    async with Client(build(tmp_path, off)) as c:
         told = await call(c, "message_active_session", session="painter", message="also blue")
-        wait.cancel()
     assert told["delivered"] is True
-    assert "waiting_on" not in told and told.get("say") != answers.QUEUED
+    assert ("waiting_on" in told) is (told.get("say") == answers.QUEUED) is (not off)
 
 
 def test_a_box_no_hook_holds_is_read_from_the_transcript_and_a_busy_session_waits_on_nothing(tmp_path):

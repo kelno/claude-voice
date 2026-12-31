@@ -45,7 +45,6 @@ def bridge(tmp_path, behind, repo_config, started, proof=True):
         plugin_client=client,
         plugins_behind=behind,
         proof=proof,
-        switched_off=frozenset(),  # the fork switches plugin_restart off; these test upstream's code
     )
 
 

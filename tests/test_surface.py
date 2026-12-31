@@ -4,6 +4,7 @@ import json
 import os
 import time
 
+import offered_here
 import pytest
 from claude_agent_sdk import project_key_for_directory
 from fakes import FakeClaude
@@ -23,7 +24,13 @@ def world(tmp_path):
     for d in (root, projects):
         d.mkdir()
     m = SessionManager(Store(tmp_path / "b.db"), project_root=root, client_factory=FakeClaude())
-    srv = build_server(m, conversations=lambda **k: [], live_dir=tmp_path / "live", projects_dir=projects)
+    srv = build_server(
+        m,
+        conversations=lambda **k: [],
+        live_dir=tmp_path / "live",
+        projects_dir=projects,
+        repo_config=offered_here.settings(),
+    )
     return root, projects, srv
 
 

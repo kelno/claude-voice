@@ -42,6 +42,11 @@ NO_PATH_ENV = (
 )
 NO_BRIDGE_RECORDS = "the fork retired sessions run inside the bridge, and with them the bridge's own session records"
 
+NO_INNER_SESSIONS = (
+    "the fork retired sessions run inside the bridge: only attach_conversation is left of that group, reworked"
+    " to resume a session of its own, so the group stays on here (UPSTREAM.md)"
+)
+
 NOT_HERE = {
     "tests/test_api.py::test_the_phone_pages_stream_never_marks_a_reply_heard": MAILBOX,
     "tests/test_mailbox.py::test_whats_new_carries_unread_replies_even_without_a_cursor": MAILBOX,
@@ -59,6 +64,11 @@ NOT_HERE = {
     "tests/test_mailbox_sessions.py::test_an_ack_marks_only_the_replies_it_names": MAILBOX,
     "tests/test_mailbox_sessions.py::test_a_reply_from_a_session_under_an_older_name_still_reaches_whats_new": MAILBOX,
     "tests/test_mailbox_sessions.py::test_an_ack_on_one_sessions_tool_confirms_a_reply_from_any_session": MAILBOX,
+    "tests/test_features.py::test_with_the_mailbox_off_no_reply_is_kept": (
+        "hears the reply through whats_new, which the fork retired; tests/test_mailbox_off.py holds the rest"
+    ),
+    "tests/test_features.py::test_with_inner_sessions_off_no_session_runs_inside_the_bridge": NO_INNER_SESSIONS,
+    "tests/test_features.py::test_with_roles_off_a_session_that_is_no_role_still_starts": NO_INNER_SESSIONS,
     "tests/test_plugin_skill.py::test_no_file_links_to_the_old_skill_after_the_move": OLD_SKILL,
     "tests/test_stalled_bridge.py::test_an_approval_for_an_unknown_session_does_not_silence_the_others": NO_BROKER,
     "tests/test_ask.py::test_a_closed_bridge_record_never_stands_in_for_a_session_running_now": NO_BRIDGE_RECORDS,

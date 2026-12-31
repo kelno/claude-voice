@@ -32,6 +32,12 @@ from claude_voice.sessions import SessionManager
 from claude_voice.store import Store
 
 
+@pytest.fixture(autouse=True)
+def every_rule_on(monkeypatch):
+    """The fork keeps upstream's default rules for the voice off (VOICE_RULES_ON); on here, as upstream has them."""
+    monkeypatch.setattr(server, "VOICE_RULES_ON", frozenset(server.DEFAULT_RULES))
+
+
 def settings_with(tmp_path: Path, text: str) -> Path:
     file = tmp_path / "config.toml"
     file.write_text(text, encoding="utf-8", newline="")
@@ -156,10 +162,24 @@ async def looked_at(server_, seconds=3.0):
             if "garage_status" in names:
                 break
             await asyncio.sleep(0.05)
-        instructions = c.instructions or ""
+        # The fork's instructions only point to its guide, which holds what upstream's instructions do.
+        instructions = (await c.call_tool("guide", {})).structured_content["guide"]
         health = (await c.call_tool("health", {})).structured_content
         deps = (await c.call_tool("check_dependencies", {})).structured_content
     return names, instructions, health, deps
+
+
+FORKS_OWN = {
+    "close_folder",
+    "compact_after_turn",
+    "confirm_ask",
+    "confirm_check",
+    "confirm_link",
+    "follow_session",
+    "list_folders",
+    "open_folder",
+    "propose_session_name",
+}
 
 
 async def test_every_tool_belongs_to_exactly_one_group_or_the_core(tmp_path):
@@ -167,7 +187,8 @@ async def test_every_tool_belongs_to_exactly_one_group_or_the_core(tmp_path):
     names, *_ = await looked_at(bridge(tmp_path, with_garage(plugins=[]), []), seconds=0.1)
     groups = features.groups()
     owners = {name: [g for g, group in groups.items() if name in group.tools] for name in names}
-    assert {n for n, g in owners.items() if not g and n not in features.core()} == set()
+    # The fork's own tools and its renames are upstream's to place only if it takes them.
+    assert {n for n, g in owners.items() if not g and n not in features.core()} == FORKS_OWN
     assert {n for n, g in owners.items() if len(g) + (n in features.core()) > 1} == set()
 
 
@@ -270,7 +291,8 @@ async def test_a_route_of_a_group_that_is_off_answers_that_it_is_switched_off(tm
 async def test_with_the_chosen_session_off_no_choice_is_read(tmp_path):
     """A choice kept from before the group went off is never used: the page names none, and a
     summary with no session named asks for one."""
-    built, app = paged(tmp_path, frozenset({"chosen_session"}))
+    # The fork switches refresh_session_summary off by name (SWITCHED_OFF); on here.
+    built, app = paged(tmp_path, frozenset({"chosen_session"}), switched_off=frozenset())
     _, listed = await asked(app, BEARER)
     assert listed.status_code == 200 and listed.json()["active"] is None
     async with Client(built) as c:

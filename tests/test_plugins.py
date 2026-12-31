@@ -235,11 +235,10 @@ def bridge(tmp_path, specs, approve=True, factory=None):
         repo_config=repos,
         plugin_approvals=approvals,
         plugin_client=factory,
-        switched_off=frozenset(),  # the fork switches the plugin tools off; these test upstream's code
     )
 
 
-def bridge_with(tmp_path, machines, machine_folder, http, whois, **options):
+def bridge_with(tmp_path, machines, machine_folder, http, whois):
     """The bridge with other machines in its settings and nothing else."""
     store = Store(tmp_path / "b.db")
     (tmp_path / "home").mkdir(exist_ok=True)
@@ -253,7 +252,6 @@ def bridge_with(tmp_path, machines, machine_folder, http, whois, **options):
         machine_folder=machine_folder,
         machine_http=http,
         machine_whois=whois,
-        **options,
     )
 
 

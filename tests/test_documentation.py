@@ -115,6 +115,7 @@ def test_the_readme_lists_exactly_the_tools_the_bridge_offers(tmp_path):
     import asyncio
     import re
 
+    import offered_here
     from mcp.client import Client
 
     from claude_voice.server import build_server
@@ -123,7 +124,7 @@ def test_the_readme_lists_exactly_the_tools_the_bridge_offers(tmp_path):
 
     async def offered() -> set[str]:
         m = SessionManager(Store(tmp_path / "b.db"), project_root=tmp_path)
-        async with Client(build_server(m)) as client:
+        async with Client(build_server(m, repo_config=offered_here.settings())) as client:
             return {t.name for t in (await client.list_tools()).tools}
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")

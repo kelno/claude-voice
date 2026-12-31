@@ -96,7 +96,6 @@ def bridge_with(tmp_path, pids):
             org_folders=[],
             idle_watch=idle.Watch(state, clock=clock, hour=lambda t: 12),
             manager_delivery_seconds=0.05,
-            switched_off=frozenset(),  # the fork switches org_chart off; these test upstream's code
             **extra,
         )
         return server, clock

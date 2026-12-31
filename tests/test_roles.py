@@ -141,13 +141,12 @@ def world(tmp_path):
     return home, clone, live, table
 
 
-def bridge(tmp_path, world, starter, oauth=None, host=None, switched_off=frozenset()):
+def bridge(tmp_path, world, starter, oauth=None, host=None):
     home, _, live, table = world
     store = Store(tmp_path / "b.db")
     m = SessionManager(store, project_root=home, client_factory=FakeClaude())
     server = build_server(
         m,
-        switched_off=switched_off,  # start_role is switched off in the fork, and on for these tests
         oauth=oauth(store) if oauth else None,
         conversations=lambda **k: [],
         live_dir=live,
@@ -400,7 +399,6 @@ async def test_the_contribute_session_works_where_the_settings_say_and_sends_to_
     m = SessionManager(store, project_root=home, client_factory=FakeClaude())
     server = build_server(
         m,
-        switched_off=frozenset(),  # start_role is switched off in the fork
         conversations=lambda **k: [],
         live_dir=live,
         start_background=starter,

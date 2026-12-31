@@ -198,7 +198,6 @@ def voice(tmp_path, world):
         read_transcript=lambda s, d: [],
         deliver=deliver,
         org_folders=[],
-        switched_off=frozenset(),  # the fork switches org_chart and the chosen session off; these test upstream's code
     )
     return server, deliver
 
@@ -292,10 +291,11 @@ async def test_the_org_chart_is_only_read_and_only_after_signing_in(tmp_path, wo
 
 
 def test_the_voice_is_told_to_ask_the_org_chart_who_handles_what_once_it_is_switched_on():
-    from claude_voice.server import INSTRUCTIONS, SWITCHED_OFF
+    from claude_voice.server import DEFAULT_RULES, INSTRUCTIONS, VOICE_RULES_ON
 
-    # The fork's guide names org_chart only once the owner switches it on.
-    assert ("org_chart" in INSTRUCTIONS) == ("org_chart" not in SWITCHED_OFF)
+    # The fork's guide has upstream's rule about org_chart only once the owner switches that rule on.
+    assert "org_chart" in DEFAULT_RULES["who_handles_what"]
+    assert ("org_chart" in INSTRUCTIONS) == ("who_handles_what" in VOICE_RULES_ON)
 
 
 def keeper(tmp_path, world):

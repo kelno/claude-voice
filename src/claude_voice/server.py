@@ -244,41 +244,10 @@ from .tree import SessionTree, session_kind
 
 MIN_TOKEN_CHARS = 32
 READ_ONLY = ToolAnnotations(read_only_hint=True)
-# Upstream tools the owner switched off in the fork: their code stays, as close to upstream's as
-# it can be, but no client is offered them (UPSTREAM.md, "Upstream features, and how they're set here").
-SWITCHED_OFF = frozenset(
-    {
-        "get_active_session",
-        "set_active_session",
-        "refresh_session_summary",
-        # Upstream's plugin tools: this PC runs no plugins, so they would only lengthen the list.
-        "plugin_restart",
-        "developer_mode_request",
-        "developer_mode_confirm",
-        "developer_mode_off",
-        "plugin_approve_request",
-        "plugin_approve_confirm",
-        # Upstream's org chart, new at the 2026-11-12 resync: off until the owner decides.
-        "org_chart",
-        # Upstream's answering of a session's question by voice, new at the 2026-11-13 resync:
-        # off (owner, 2026-11-14), with upstream's list of what sessions wait on, which lists the
-        # questions; it also says what box holds up a session a message goes to.
-        "answer_question",
-        "list_pending_approvals",
-        # Upstream's voice mailbox, new at the 2026-11-19 resync: a session's reply to the courier
-        # waits until the voice confirms it heard it. Off (owner, 2026-11-19); its other half,
-        # whats_new, is retired here, and the fork's session tools don't take `ack`.
-        "list_replies",
-        # New at the 2026-12-21 resync, off (owner, 2026-12-22): the issues roles have claimed,
-        # what each plugin runs and needs, and a plugin's read-only tool that this call wasn't given.
-        "claims_list",
-        "plugins_status",
-        "use_read_tool",
-        # The contribute role: the owner builds pull requests to upstream in a session of their own,
-        # which reads the role's brief first (UPSTREAM.md, "How we check a pull request here").
-        "start_role",
-    }
-)
+# Upstream's tools are switched off by group, in the settings file (`[features] off`, features.toml).
+# This is for one that belongs to no group: its code stays, but no client is offered it
+# (UPSTREAM.md, "Upstream features, and how they're set here").
+SWITCHED_OFF = frozenset({"refresh_session_summary"})
 # Who started a turn, by the origin Claude Code records on the message that started it.
 STARTED_BY = {"human": "the owner typing", "peer": "another session", "task-notification": "a background task"}
 # Who wrote a message in a session, as a digest names them: the owner unless Claude Code says otherwise.
@@ -579,8 +548,9 @@ VOICE_RULES_ON: frozenset[str] = frozenset()
 
 def kept_rules(rules_off: frozenset[str]) -> dict[str, str]:
     """The default rules switched on here, less those of the groups the settings switched off."""
+    rules_off = rules_off | (DEFAULT_RULES.keys() - VOICE_RULES_ON)
     # RULE: a rule of a group that is off never reaches the voice
-    return {name: said for name, said in DEFAULT_RULES.items() if name in VOICE_RULES_ON and name not in rules_off}
+    return {name: sentence for name, sentence in DEFAULT_RULES.items() if name not in rules_off}
 
 
 INSTRUCTIONS = general_instructions(kept_rules(frozenset()))
@@ -1667,8 +1637,7 @@ def build_server(
         unless the settings switch the mailbox off; then only the page shows it."""
         watcher.record(sender, "reply", f"Reply from {sender}: {transcripts.clip(body, mailbox.CHARS)}")
         # RULE: with the mailbox off no reply is kept
-        # The fork: nor while list_replies is switched off, since nothing would ever read or delete it.
-        if "mailbox" not in repos.features_off and "list_replies" not in switched_off:
+        if "mailbox" not in repos.features_off:
             replies.put(sender, body)
 
     def with_replies(answer: dict[str, Any], sender: str, ack: list[int] | None = None) -> dict[str, Any]:
@@ -1774,8 +1743,8 @@ def build_server(
         threading.Thread(target=record, name="question-news", daemon=True).start()
 
     # the phone hook's open questions and approvals
-    # Answering a session's question by voice, with what goes with it, is on only with its tool.
-    answering_on = "answer_question" not in switched_off
+    # Answering a session's question by voice, with what goes with it, is on only with its group.
+    answering_on = "questions" not in repos.features_off
     prompt_book = prompts.Book(api.HUB.publish, waited_on=question_is_news)
     # A background session's permission prompt, answered at once: refused with how to ask the owner,
     # or let through once they confirmed its call (ADR-CV-115).
@@ -3027,7 +2996,7 @@ def build_server(
         cache_hints={"tools/list": CacheHint(ttl_ms=0, scope="private")},
     )
     # Each tool's display title, from the shared table; no tool of a group switched off is offered,
-    # nor one the fork switched off: its code stays, offered to no one.
+    # nor one of the fork's SWITCHED_OFF.
     titled = titles.titled(mcp, titles.load(), left_out=switched_off | features.tools_off(repos.features_off))
 
     def tool(**kwargs: Any) -> Callable[[Callable[..., Any]], Any]:
@@ -7262,8 +7231,7 @@ def build_server(
                 "warning": usage.warning(current),
                 "voice": usage.voice(store),
             },
-            # RULE: the event API starts no role while start_role is switched off
-            start_role=None if "start_role" in switched_off else launch_role,
+            start_role=launch_role,
             settings=start_settings,
             software=software_report.answer,
             work=lambda: {**board.report(), "developer_mode": developer_mode.state()},

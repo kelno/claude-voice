@@ -121,7 +121,6 @@ def make_bridge(tmp_path, pids, deliver, org_text=ORG, waiting_for="permission p
         stalled_watch=stalled.Watch(5, clock=clock, hour=lambda t: 12),
         stalled_tmux=tmux,
         **{"manager_delivery_seconds": 0.05, **extra},
-        switched_off=frozenset(),  # the fork switches list_pending_approvals off; these test upstream's code
     )
     return server, deliver, tmux, clock
 
@@ -164,12 +163,12 @@ async def test_with_roles_off_no_manager_is_told(tmp_path, pids, off):
     """A session placed as a manager hears of a waiting question only with roles on; the voice
     hears of it either way, and is not told that a manager was."""
     server, deliver, _, clock = make_bridge(tmp_path, pids, Delivered(), repo_config=switched(tmp_path, off))
-    cursor = (await call(server, "whats_new"))["cursor"]
+    cursor = server.feed_news()["cursor"]
     for _ in range(2):
         await asyncio.wait_for(server.stalled_check(), 5)
         await let_deliveries_finish()
         clock.now += 60
-    news = (await call(server, "whats_new", cursor=cursor))["events"]
+    news = server.feed_news(cursor)["events"]
     said = [e["text"] for e in news if e["kind"] == "stalled_prompt"]
     if off:
         assert deliver.sent == [] and len(said) == 1 and "manager" not in said[0]
