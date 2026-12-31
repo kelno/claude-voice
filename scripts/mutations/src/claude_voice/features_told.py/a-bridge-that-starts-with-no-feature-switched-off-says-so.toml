@@ -1,0 +1,5 @@
+[[rule]]
+name = "a bridge that starts with no feature switched off says so"
+file = "src/claude_voice/features_told.py"
+find = '^\s*log\.warning\("no feature is switched off: %s names none under \[features\] off, so all are on", config\.FILE\)$'
+replace = 'pass'

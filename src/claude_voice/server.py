@@ -65,6 +65,7 @@ from . import (
     events,
     every_session,
     features,
+    features_told,
     fleet,
     folder_access,
     following,
@@ -2153,6 +2154,7 @@ def build_server(
                 remember_copy=remember_copy,
                 record=watcher.record,
             )
+            features_told.say(repos.features_off)
             # What ran at the last look, read before the watcher's first look replaces it.
             was_live = watcher.last_seen_live()
             task = asyncio.create_task(watch())
