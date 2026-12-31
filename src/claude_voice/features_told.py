@@ -10,15 +10,14 @@ The fork's own.
 from __future__ import annotations
 
 import logging
-
-from . import config
+from pathlib import Path
 
 log = logging.getLogger("claude_voice")
 
 
-def say(off: frozenset[str]) -> None:
+def say(off: frozenset[str], file: Path | None) -> None:
     if off:
         log.info("switched off in the settings ([features] off): %s", ", ".join(sorted(off)))
     else:
         # RULE: a bridge that starts with no feature switched off says so
-        log.warning("no feature is switched off: %s names none under [features] off, so all are on", config.FILE)
+        log.warning("no feature is switched off: %s names none under [features] off, so all are on", file)

@@ -38,6 +38,8 @@ def test_the_bridge_names_the_features_that_are_off_as_it_starts(started):
     assert (logging.INFO, f"switched off in the settings ([features] off): {groups}") in said
 
 
-def test_a_bridge_that_starts_with_no_feature_switched_off_says_so(started):
-    [(level, text)] = started(config.Config(config.Repos(), config.Paths(None, None, None, None), None))
-    assert level == logging.WARNING and str(config.FILE) in text
+def test_a_bridge_that_starts_with_no_feature_switched_off_says_so(started, tmp_path):
+    """It names the file it read, which CLAUDE_VOICE_CONFIG may have set to another than the usual one."""
+    read = tmp_path / "elsewhere.toml"
+    [(level, text)] = started(config.load(read, env={}))
+    assert level == logging.WARNING and str(read) in text
